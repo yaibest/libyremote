@@ -1,0 +1,39 @@
+# libyremote
+
+YRemote 的引擎拆出来的库（2026-12-22，YRemote 的第 12 批 E1）：被控端、控制端、系统服务和显示画面的 CUI 部件。YRemote 和 ycode 都以 submodule 引用它（`third_party/libyremote`），不反过来。设计、实测、踩过的坑在 YRemote 的 `docs/`（`docs/design/embed.md` 是接法）；这里只放规则。
+
+## 库的规矩
+
+- **不认识具体的程序**：不定义 ybase 的 `YB_APP`，不写死程序名、数据目录、服务名。程序名、服务和管道的名字、launchd 的标签从 `yr_ident_get()` 取（`yremote/base/ident.h`，程序启动时 `yr_ident_set`）；数据目录由程序经各部分的 `*_cfg` / 选项传进来。协议里的名字（`yremote/1`、平台的型号 `yremote`、libnpf 的模块）属于协议，不算程序名。
+- **include 一律带 `yremote/` 前缀**：`#include "yremote/viewer/viewer.h"`。不带前缀的 `base/…`、`os/…` 是 ybase 的。`tools/check-deps.sh` 查这条。
+- **对外的接口**只有 `viewer.h`、`host.h`、`service.h`、`remote_view.h` 和它们要的 `proto/caps.h`、`proto/input.h`；其余头文件不保证稳定。符号一律 `yr_` 前缀。
+- `YREMOTE_*` 环境变量开关是调试用的，留在库里，名字不改。
+- 界面文字：库里的部件不自己写给人看的词（`remote_view` 没有文字）；以后的部件（标签条、控制中心）走 YKit 的多语言，词放在库自己的语言目录里。
+
+## 语言、依赖、约束
+
+和 YRemote 的 `CLAUDE.md` 相同：纯 C99（平台层在系统要求时用 Objective-C，COM 用 C），Apache-2.0，依赖只用宽松许可证；一切有上限、热路径不 malloc、不阻塞；解析外部输入的代码都有 fuzz target；性能结论要有测量数字。只看 GPL / AGPL 产品的文档，不看源码。
+
+依赖：程序带来 ybase、libnpf、libuv、yyjson、Monocypher、CUI、YKit（`cmake/deps.cmake` 是 YRemote 的做法）；库自己带 Opus 和 zstd（`third_party/`，vendored，`README.yremote.md` 记版本和改动），换了更新 `THIRD-PARTY-LICENSES.txt`。
+
+## 目录与分层
+
+| 层 | 目录 | 可以依赖 |
+|---|---|---|
+| 基础 | `src/yremote/base/`：带上限的字节缓冲、队列、按键表、编解码词汇、程序的身份（`ident.h`） | libc、ybase 的 base |
+| 协议 | `src/yremote/proto/`：被控端和控制端之间的全部约定 | base |
+| 平台 | `src/yremote/os/`：截屏、编解码、注入、服务、权限，文件按“能力_平台”命名；和 ybase 同名的头文件不放这里 | base、ybase 的 base 和 os |
+| 会话 | `src/yremote/session/`：libnpf 之上的连接、服务、流、档位、LTR | base、proto、os、libnpf |
+| 被控端 | `src/yremote/host/` | base、proto、os、session |
+| 服务 | `src/yremote/service/`：系统服务和会话进程、数据目录的设置 | base、proto、os、session、host |
+| 控制端核心 | `src/yremote/viewer/`；不碰 CUI | base、proto、os、session |
+| 界面 | `src/yremote/ui/`：CUI 部件 | base、proto、os、viewer、CUI、YKit |
+
+CMake 目标：每层一个静态库（`yr_base` … `yr_service`），程序链接 `yremote_core`（`yr_service`、`yr_host`、`yr_viewer`）和 `yremote_ui`。新文件放进所属的层并更新 `CMakeLists.txt`。
+
+## 构建与测试
+
+- `tests/run.sh`：分层检查、单元测试（ASan/UBSan）、fuzz 种子。单独构建时共用库从 `YREMOTE_DEPS_DIR` 找，默认是库所在的目录（程序的 `third_party/`）。
+- 改到解析外部输入的代码后跑 `tools/fuzz.sh 60 <目标>`。
+- 程序的端到端检查（服务、重连、文件、声音、多显示器）在 YRemote 的 `tests/run.sh`；改了库要在 YRemote 里跑一遍，Windows 在 102windev 上构建和跑单元测试（YRemote 的 `tools/win-build.sh`）。
+- 改库的流程：在 submodule 里提交、推送 `main`，再在 YRemote、ycode 里提交新的指针，两边钉同一个提交。

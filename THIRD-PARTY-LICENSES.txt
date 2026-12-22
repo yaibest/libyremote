@@ -1,0 +1,6 @@
+libyremote vendors these, as source (third_party/; each folder's README.yremote.md has the version and any change):
+
+- Opus (third_party/opus): BSD 3-Clause, Xiph.Org, Skype Limited, Octasic and the others named there. third_party/opus/COPYING.
+- zstd 1.5.6 (third_party/zstd): BSD 3-Clause, Meta Platforms, Inc. and affiliates. third_party/zstd/LICENSE.
+
+The libraries a program brings (ybase, libnpf, libuv, yyjson, Monocypher, CUI, YKit) are listed by that program.
