@@ -1,4 +1,5 @@
 #include "yremote/host/host.h"
+#include "yremote/host/mark.h"
 #include "yremote/host/uhost.h"
 #include "yremote/base/ident.h"
 #include "yremote/os/capture.h"
@@ -8,12 +9,14 @@
 #include "yremote/os/time.h"
 #include "yremote/os/video.h"
 #include "yremote/os/audio.h"
+#include "yremote/os/desk.h"
 #include "yremote/os/lockscreen.h"
 #include "yremote/os/inject.h"
 #include "yremote/proto/access.h"
 #include "yremote/proto/audio.h"
 #include "yremote/proto/frame.h"
 #include "yremote/proto/msg.h"
+#include "yremote/proto/npipe.h"
 #include "yremote/proto/policy.h"
 #include "yremote/session/auth.h"
 #include "yremote/proto/limits.h"
@@ -23,7 +26,6 @@
 #include <uv.h>
 #include <opus.h>
 
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +39,6 @@
 #define PW_TRY_US 60000000ull       /* an exchange is good for a minute, and for one answer */
 #define TAKEN_N 16
 #define TAKEN_US 600000000ull
-#define LOG_MAX (4u << 20)          /* the session log: past it, the file becomes .old (one kept) */
 #define THUMB_W 640                 /* the scroll estimate's thumbnail (plans/10 X1): 3 screen rows a row at 1080 */
 #define THUMB_H 360
 #define THUMB_SHIFT 96              /* rows either way from the round's first picture (288 screen rows at 1080) */
@@ -107,6 +108,7 @@ typedef struct conn {
     int noneway, nencode;
     uint64_t frames, bytes, keys, refreshes, busy, losses;
     uint64_t live_since_us;
+    int64_t since;                  /* the same as since_us, s since 1970 */
     uint8_t *out;
     size_t outcap;
     uv_thread_t decider;
@@ -151,7 +153,9 @@ struct yr_host {
     yr_limits limits;               /* how often the password may be tried (under the lock), kept in cfg.limits_path */
     uv_mutex_t limits_io;           /* one writer of that file */
     yr_grants grants;               /* one-time grants (proto/grant.h), under lock */
-    uv_mutex_t log_lock;
+    uint64_t who_at;                /* the viewers told and shown last (the tick's, as who and zh) */
+    char who[YR_WHO_JSON];
+    bool zh;
     /* sound (one Opus stream for every viewer granted it): started with the first, stopped after the last */
     uv_mutex_t aud_lock;            /* its starts and stops (taken before lock) */
     bool aud_running;
@@ -181,43 +185,16 @@ struct yr_host {
     uint32_t anchor_round;          /* the learner's round the anchor is of */
 };
 
-/* the session log: one JSON line, the file rotated once past LOG_MAX (bounded: two files) */
-static void log_line(yr_host *h, const char *fmt, ...) YB_PRINTF_FMT(2, 3);
-static void log_line(yr_host *h, const char *fmt, ...) {
-    if (!h->cfg.log_path) return;
-    char line[768];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(line, sizeof line, fmt, ap);
-    va_end(ap);
-    line[yb_utf8_trim(line, strlen(line))] = 0;
-    uv_mutex_lock(&h->log_lock);
-    FILE *f = yr_fopen(h->cfg.log_path, "a");
-    if (f && fseek(f, 0, SEEK_END) == 0 && ftell(f) > (long)LOG_MAX) {
-        fclose(f);
-        char old[1100];
-        yb_snprintf(old, sizeof old, "%s.old", h->cfg.log_path);
-        yr_rename(h->cfg.log_path, old);
-        f = yr_fopen(h->cfg.log_path, "a");
+/* the record (security.md "记录"): e with the device it is about, kept here or handed on */
+static void record(yr_host *h, const conn *c, yr_rec *e) {
+    if (c) {
+        yb_snprintf(e->dev, sizeof e->dev, "%s", c->dev);
+        yb_snprintf(e->peer, sizeof e->peer, "%s", c->peer);
+        yb_snprintf(e->name, sizeof e->name, "%s", c->hello.name);
     }
-    if (f) {
-        time_t now = time(NULL);
-        fprintf(f, "{\"t\":%lld,%s}\n", (long long)now, line);
-        fclose(f);
-    }
-    uv_mutex_unlock(&h->log_lock);
-}
-
-/* a JSON string's content: quotes, backslashes and control characters escaped (names come from viewers) */
-static void json_esc(const char *s, char *out, size_t cap) {
-    size_t k = 0;
-    for (; *s && k + 7 < cap; s++) {
-        unsigned char ch = (unsigned char)*s;
-        if (ch == '"' || ch == '\\') { out[k++] = '\\'; out[k++] = (char)ch; }
-        else if (ch < 0x20) k += (size_t)yb_snprintf(out + k, cap - k, "\\u%04x", ch);
-        else out[k++] = (char)ch;
-    }
-    out[k] = 0;
+    e->t = (int64_t)time(NULL);
+    if (h->cfg.records) yr_records_add(h->cfg.records, e);
+    else if (h->cfg.hooks.record) h->cfg.hooks.record(h->cfg.hooks.u, e);
 }
 
 /* ---- helpers ---- */
@@ -783,7 +760,10 @@ static unsigned password_check(yr_host *h, conn *c, const yr_session_info *si, c
     }
     uv_mutex_unlock(&h->lock);
     if (counted) limits_save(h);
-    if (wrong) log_line(h, "\"event\":\"wrong password\",\"device\":\"%s\",\"locked\":%d", c->dev, wait);
+    if (wrong) {
+        yr_rec e = { .kind = YR_REC_LOCKED, .secs = wait };
+        record(h, c, &e);
+    }
     return grant;
 }
 
@@ -968,14 +948,43 @@ static void u_broken(void *u, uint16_t uid, uint8_t cls) {
 
 static void u_hold(void *u, uint32_t channel, bool on) { yr_node_pause_channel(((yr_host *)u)->node, channel, on); }
 
+/* about viewer uid, if it is still here (its name copied off the lock's hold: the record is written without it) */
+static void record_of(yr_host *h, uint16_t uid, yr_rec *e) {
+    static const conn none;
+    conn *k = yb_malloc(sizeof *k);
+    *k = none;
+    uv_mutex_lock(&h->lock);
+    for (int i = 0; i < YR_HOST_CONNS; i++) {
+        conn *c = &h->conns[i];
+        if (!c->used || c->uid != uid) continue;
+        memcpy(k->dev, c->dev, sizeof k->dev);
+        memcpy(k->peer, c->peer, sizeof k->peer);
+        k->hello = c->hello;
+    }
+    uv_mutex_unlock(&h->lock);
+    record(h, k, e);
+    free(k);
+}
+
 static void u_event(void *u, uint16_t uid, const yr_up_event *e) {
     yr_host *h = u;
-    (void)uid;
+    bool image = (e->flags & YR_FILE_CLIP_IMAGE) != 0;   /* (a clipboard's picture is no file of the person's) */
+    if (!image && (e->kind == YR_XFER_SENT || e->kind == YR_XFER_RECEIVED || e->kind == YR_XFER_FAILED)) {
+        yr_rec r = { .kind = YR_REC_FILE, .out = e->out, .bytes = e->kind == YR_XFER_FAILED ? e->done : e->total };
+        yb_snprintf(r.what, sizeof r.what, "%s", e->path[0] ? e->path : e->name);
+        if (e->kind == YR_XFER_FAILED) yb_snprintf(r.why, sizeof r.why, "%s", e->why[0] ? e->why : "failed");
+        record_of(h, uid, &r);
+    }
     yr_xfer_ev ev = { e->kind, e->out, e->id, e->name, e->path[0] ? e->path : NULL, e->done, e->total, e->why[0] ? e->why : NULL, e->flags };
     if (h->cfg.hooks.file) h->cfg.hooks.file(h->cfg.hooks.u, &ev);
 }
 
-static void u_log(void *u, uint16_t uid, const char *line) { (void)u; (void)uid; (void)line; }
+/* what it says it did for a viewer: only what is its to say (not who came and went) */
+static void u_log(void *u, uint16_t uid, const char *line) {
+    yr_rec e;
+    if (!yr_rec_parse(line, strlen(line), &e) || e.kind < YR_REC_FILE || e.kind > YR_REC_FWD) return;
+    record_of(u, uid, &e);
+}
 
 /* what was taken back from this device lately (under the lock) */
 static unsigned taken_from(yr_host *h, const char *dev, uint64_t now) {
@@ -1100,6 +1109,7 @@ static void decide_run(void *arg) {
             for (int k = 0; k < hello.ndecode; k++)
                 c->can_444 |= hello.decode[k].codec == c->codec && hello.decode[k].chroma == YR_CHROMA_444;
     c->since_us = yr_now_us();
+    c->since = (int64_t)time(NULL);
     c->display = 0;   /* (the main one: see the welcome below) */
     if (have_si) { c->path = si.path; c->rtt_ms = si.rtt_ms; }
     c->live = true;   /* (so the source starts and gives its size) */
@@ -1191,11 +1201,8 @@ static void decide_run(void *arg) {
     if (rc == NPF_OK && h->cfg.hooks.viewers) h->cfg.hooks.viewers(h->cfg.hooks.u, n);
     if (rc == NPF_OK && cursor && ck) cursor_send(h, cursor, ck);   /* (the new viewer's first pointer) */
     if (rc == NPF_OK) {
-        char nm[200], pe[200];
-        json_esc(hello.name, nm, sizeof nm);
-        json_esc(c->peer, pe, sizeof pe);
-        log_line(h, "\"event\":\"start\",\"device\":\"%s\",\"peer\":\"%s\",\"name\":\"%s\",\"grant\":%u,\"password\":%s,\"path\":%d", c->dev, pe, nm,
-                 grant, h->cfg.access.has_password ? "true" : "false", c->path);
+        yr_rec e = { .kind = YR_REC_START, .way = c->way, .perms = grant, .path = c->path };
+        record(h, c, &e);
         uv_mutex_lock(&h->lock);
         c->live_since_us = yr_now_us();
         uv_mutex_unlock(&h->lock);
@@ -1347,6 +1354,12 @@ static void hook_channel_writable(void *u, uint32_t channel) {
     if (tool >= 0) yr_uhost_writable(h->uh, uid, tool_tag[tool]);
 }
 
+static void hook_host_ask(void *u, int what, uint32_t a, uint32_t b) {   /* (a window's click, through the service) */
+    if (a > INT32_MAX) return;
+    if (what == YR_NP_HOST_DROP) yr_host_drop(u, (int)a);
+    else if (what == YR_NP_HOST_TAKE) yr_host_revoke(u, (int)a, b);
+}
+
 /* ---- the tick: tiers, rates, idle connections, teardown ---- */
 
 static void conn_free(yr_host *h, conn *c) {
@@ -1356,11 +1369,10 @@ static void conn_free(yr_host *h, conn *c) {
     }
     if (c->live) {
         fprintf(stderr, "yremote host: %s gone: %s\n", c->peer[0] ? c->peer : "a viewer", c->why ? c->why : "closed");
-        char pe[200];
-        json_esc(c->peer, pe, sizeof pe);
-        log_line(h, "\"event\":\"end\",\"device\":\"%s\",\"peer\":\"%s\",\"seconds\":%.0f,\"why\":\"%s\",\"frames\":%llu,\"bytes\":%llu", c->dev, pe,
-                 c->live_since_us ? (double)(yr_now_us() - c->live_since_us) / 1e6 : 0, c->why ? c->why : "closed",
-                 (unsigned long long)c->frames, (unsigned long long)c->bytes);
+        yr_rec e = { .kind = YR_REC_END, .bytes = c->bytes };
+        if (c->live_since_us) e.secs = (int64_t)((yr_now_us() - c->live_since_us) / 1000000u);
+        yb_snprintf(e.why, sizeof e.why, "%s", c->why ? c->why : "closed");
+        record(h, c, &e);
     }
     /* (called with the engine's lock released: the encoder's close waits for its callbacks, which take the lock) */
     uv_mutex_lock(&c->enc_lock);
@@ -1620,6 +1632,31 @@ static void mute_apply(yr_host *h, bool off) {
     uv_mutex_unlock(&h->lock);
 }
 
+/* who is here, told when it changes and on the screen; every second (off: hidden, the host closes) */
+static void mark_act(void *u, int id, unsigned perms) {
+    if (perms) yr_host_revoke(u, id, perms);
+    else yr_host_drop(u, id);
+}
+static void who_apply(yr_host *h, uint64_t now, bool off) {
+    if (off) { if (h->cfg.mark) yr_mark_set(NULL, NULL, NULL); return; }
+    yr_who w[YR_WHO_MAX];
+    int n = yr_host_viewers(h, w, YR_WHO_MAX);
+    char js[YR_WHO_JSON];
+    size_t len = yr_who_write(w, n, js, sizeof js);
+    bool changed = len && strcmp(js, h->who);
+    if (changed) {
+        memcpy(h->who, js, len + 1);
+        if (h->cfg.hooks.who) h->cfg.hooks.who(h->cfg.hooks.u, js, len);
+    }
+    if (!changed && now - h->who_at < 1000000u) return;   /* (how long, on the mark) */
+    h->who_at = now;
+    if (h->cfg.mark) {
+        yr_mark_view v;
+        if (n) yr_host_mark_view(w, n, h->zh, &v);
+        yr_mark_set(n ? &v : NULL, mark_act, h);
+    }
+}
+
 static void tick_run(void *arg) {
     yr_host *h = arg;
     for (;;) {
@@ -1633,6 +1670,7 @@ static void tick_run(void *arg) {
         source_apply(h);
         audio_apply(h);
         mute_apply(h, false);
+        who_apply(h, now, false);
         for (int i = 0; i < YR_HOST_CONNS; i++) {
             conn *c = &h->conns[i];
             encoder_fit(h, c);
@@ -1688,7 +1726,6 @@ yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap) {
     h->src = c->source;
     uv_mutex_init(&h->lock);
     uv_mutex_init(&h->src_lock);
-    uv_mutex_init(&h->log_lock);
     uv_mutex_init(&h->ask_lock);
     uv_mutex_init(&h->aud_lock);
     uv_mutex_init(&h->stop_lock);
@@ -1696,7 +1733,7 @@ yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap) {
     for (int i = 0; i < YR_HOST_CONNS; i++) uv_mutex_init(&h->conns[i].enc_lock);
     h->nenc = yr_venc_caps(h->enc_caps, (int)YR_COUNT(h->enc_caps));
     static const yr_node_hooks hooks = { hook_session, hook_request, NULL, NULL, hook_channel_data, hook_channel_writable,
-                                         hook_channel_closed, hook_media_open, hook_media_frame, hook_media_closed, NULL };
+                                         hook_channel_closed, hook_media_open, hook_media_frame, hook_media_closed, NULL, hook_host_ask };
     yr_node_cfg nc = c->node;
     nc.host = true;
     nc.hooks = &hooks;
@@ -1721,6 +1758,9 @@ yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap) {
                             .event = u_event, .log = u_log, .u = h };
         h->uh = yr_uhost_open(&uc);
     }
+    char loc[32] = "";
+    yr_locale(loc, sizeof loc);
+    h->zh = !strncmp(loc, "zh", 2);
     uv_thread_create(&h->tick, tick_run, h);
     return h;
 }
@@ -1734,6 +1774,7 @@ void yr_host_close(yr_host *h) {
     uv_cond_signal(&h->stop_cv);
     uv_mutex_unlock(&h->stop_lock);
     uv_thread_join(&h->tick);
+    who_apply(h, 0, true);
     mute_apply(h, true);
     /* a bye to each viewer (transport.md): "update" asks them to come back, anything else ends it there */
     uint32_t chans[YR_HOST_CONNS];
@@ -1868,6 +1909,14 @@ uint32_t yr_host_send_file(yr_host *h, const char *path) {
     return ok;
 }
 
+/* a viewer's number for the other side of this header: which connection, and its uid, so that a click that comes late
+ * never lands on the next one */
+static int handle_of(yr_host *h, int i) { return h->conns[i].uid * YR_HOST_CONNS + i; }
+static conn *of_handle(yr_host *h, int slot) {   /* (under the lock) */
+    conn *c = slot >= 0 ? &h->conns[slot % YR_HOST_CONNS] : NULL;
+    return c && c->used && c->live && !c->dead && c->uid == slot / YR_HOST_CONNS ? c : NULL;
+}
+
 int yr_host_viewers(yr_host *h, yr_host_viewer *out, int max) {
     int n = 0;
     uint64_t now = yr_now_us();
@@ -1877,13 +1926,14 @@ int yr_host_viewers(yr_host *h, yr_host_viewer *out, int max) {
         if (!c->live || c->dead) continue;
         yr_host_viewer *v = &out[n++];
         memset(v, 0, sizeof *v);
-        v->slot = i;
+        v->slot = handle_of(h, i);
         yb_snprintf(v->name, sizeof v->name, "%s", c->hello.name);
         yb_snprintf(v->peer, sizeof v->peer, "%s", c->peer);
         v->grant = c->grant;
         v->way = c->way;
         v->mute = c->want_mute;
         v->lock = c->want_lock;
+        v->since = c->since;
         v->seconds = c->since_us && now > c->since_us ? (int)((now - c->since_us) / 1000000u) : 0;
     }
     uv_mutex_unlock(&h->lock);
@@ -1891,10 +1941,9 @@ int yr_host_viewers(yr_host *h, yr_host_viewer *out, int max) {
 }
 
 void yr_host_drop(yr_host *h, int slot) {
-    if (slot < 0 || slot >= YR_HOST_CONNS) return;
     uv_mutex_lock(&h->lock);
-    conn *c = &h->conns[slot];
-    uint32_t chan = c->used && c->live && !c->dead ? c->chan : 0;
+    conn *c = of_handle(h, slot);
+    uint32_t chan = c ? c->chan : 0;
     uv_mutex_unlock(&h->lock);
     if (chan) {   /* (a bye first, off the lock: the viewer ends it there and does not come back on its own) */
         uint8_t buf[16];
@@ -1902,23 +1951,21 @@ void yr_host_drop(yr_host *h, int slot) {
         if (n) yr_node_send(h->node, chan, buf, n);
     }
     uv_mutex_lock(&h->lock);
-    if (c->used && c->live && !c->dead) { c->dead = true; c->why = "this computer's person ended it"; }
+    c = of_handle(h, slot);
+    if (c) { c->dead = true; c->why = "this computer's person ended it"; }
     uv_mutex_unlock(&h->lock);
 }
 
 void yr_host_revoke(yr_host *h, int slot, unsigned perms) {
-    if (slot < 0 || slot >= YR_HOST_CONNS) return;
     if (perms & YR_PERM_VIEW) { yr_host_drop(h, slot); return; }
     uint32_t chan = 0, moves = 0, audio = 0, tools[TOOLS] = { 0 };
     uint16_t uid = 0;
     bool told = false;
     uv_mutex_lock(&h->lock);
-    conn *c = &h->conns[slot];
-    unsigned gone = c->used && c->live && !c->dead ? c->grant & perms : 0, now = 0;
-    char dev[YR_DEV_ID];
+    conn *c = of_handle(h, slot);
+    unsigned gone = c ? c->grant & perms : 0, now = 0;
     if (gone) {
         now = c->grant &= ~gone;
-        yb_snprintf(dev, sizeof dev, "%s", c->dev);
         taken_note(h, c->dev, gone, yr_now_us());
         chan = c->chan;
         uid = c->uid;
@@ -1949,7 +1996,8 @@ void yr_host_revoke(yr_host *h, int slot, unsigned perms) {
     }
     audio_apply(h);
     user_want(h);
-    log_line(h, "\"event\":\"taken back\",\"device\":\"%s\",\"perms\":%u,\"grant\":%u", dev, gone, now);
+    yr_rec e = { .kind = YR_REC_TAKEN, .perms = gone, .left = now };
+    record_of(h, uid, &e);
     fprintf(stderr, "yremote host: taken back %#x, %#x left\n", gone, now);
 }
 

@@ -10,11 +10,13 @@
 #include "yremote/os/clipboard.h"
 #include "yremote/os/cursor.h"
 #include "yremote/os/inject.h"
+#include "yremote/os/mark.h"
 #include "yremote/os/net.h"
 #include "yremote/os/spawn.h"
 #include "yremote/os/time.h"
 #include "yremote/os/desk.h"
 #include "yremote/proto/msg.h"
+#include "yremote/proto/npipe.h"
 
 #include <uv.h>
 
@@ -26,6 +28,7 @@ static struct {
     uv_mutex_t lock;
     char *clip_in;                /* the viewers' clipboard text, for the main loop to set */
     size_t clip_len;
+    yr_node *node;                /* the service's pipe, once it is up (before any viewer) */
 } G;
 
 /* decisions A2 (c): with no access password (host.c lets the password decide when there is one), the person at the
@@ -103,6 +106,18 @@ static void agent_clip(void *u, const char *text, size_t len) {
     uv_mutex_unlock(&G.lock);
 }
 
+/* (kept and shown by the service: this process may be the person's, and is one of several over time) */
+static void agent_record(void *u, const yr_rec *e) {
+    (void)u;
+    char line[YR_REC_LINE];
+    size_t n = yr_rec_write(e, line, sizeof line);
+    if (n && G.node) yr_node_pipe_post(G.node, YR_NP_POST_RECORD, line, n);
+}
+static void agent_who(void *u, const char *json, size_t len) {
+    (void)u;
+    if (G.node) yr_node_pipe_post(G.node, YR_NP_POST_WHO, json, len);
+}
+
 int yr_agent_run(const char *dir, const char *pipe, yr_source *src) { return yr_agent_run_as(dir, pipe, src, 0); }
 
 int yr_agent_run_as(const char *dir, const char *pipe, yr_source *src, int mode) {
@@ -126,7 +141,9 @@ int yr_agent_run_as(const char *dir, const char *pipe, yr_source *src, int mode)
     hc.screen_check = !src;
     hc.access = c.acc;
     hc.login = true;
-    hc.log_path = readable ? c.log_path : NULL;
+    hc.hooks.record = agent_record;
+    hc.hooks.who = agent_who;
+    hc.mark = !src;
     /* (macOS: the session process is the person's, root's folder is not for it: their own) */
     static char limits[1200];
     const char *home = getenv("HOME");
@@ -142,6 +159,7 @@ int yr_agent_run_as(const char *dir, const char *pipe, yr_source *src, int mode)
         yr_conf_free(&c);
         return 1;
     }
+    G.node = yr_host_node(h);
     yr_access_conf ac;
     if (yr_node_pipe_conf(yr_host_node(h), &ac)) yr_host_set_access(h, &ac);   /* (the service's) */
     else if (!readable) fprintf(stderr, "yremote agent: no settings from the service, none readable: unattended refused\n");
@@ -152,7 +170,7 @@ int yr_agent_run_as(const char *dir, const char *pipe, yr_source *src, int mode)
     int exit_code = 0;
     uint64_t desk_at = 0;
     while (!yr_node_lost(yr_host_node(h)) && !yr_service_stopping()) {
-        yr_sleep_us(100000);
+        yr_mark_pump(100);
         uint64_t tnow = yr_now_us();
         if (mode && tnow - desk_at >= 1000000u) {   /* (which desktop takes the input: the right kind of process for it) */
             desk_at = tnow;
@@ -185,6 +203,7 @@ int yr_agent_run_as(const char *dir, const char *pipe, yr_source *src, int mode)
     /* (the service stops: an update, a restart, the computer shutting down; the viewers are asked to come back) */
     if (yr_service_stopping() || exit_code) yr_host_set_bye(h, YR_BYE_UPDATE);   /* (another process takes over) */
     yr_host_close(h);
+    G.node = NULL;
     if (!src) yr_source_free(hc.source);
     yr_conf_free(&c);
     free(G.clip_in);

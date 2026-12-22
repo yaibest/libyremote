@@ -43,6 +43,9 @@ int unit_failures, unit_checks;
     X(scene_ack)          \
     X(session_xfer)       \
     X(session_relay)      \
+    X(relay_viewers)      \
+    X(proto_record)       \
+    X(session_records)    \
     VIDEO(X)
 
 #ifdef YR_HAVE_VIDEO

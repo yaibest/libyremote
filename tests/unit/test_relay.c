@@ -8,6 +8,7 @@
 #include "yremote/os/time.h"
 #include "yremote/proto/npipe.h"
 #include "yremote/session/node_relay.h"
+#include "yremote/session/records.h"
 
 #include <stdlib.h>
 #include <uv.h>
@@ -126,4 +127,109 @@ void test_session_relay(void) {
     CHECK_EQ(st.windows, 0);
     yr_relay_close(r);
     if (l) { yr_ipc_listener_stop(l); yr_ipc_listener_free(l); }
+}
+
+/* who is here, over the service: the session process tells and records, a window reads and asks; only the session process
+ * may tell, only an administrator's window clears */
+static struct { uv_mutex_t lock; int what; uint32_t a, b; } ASKED;
+static void asked(void *u, int what, uint32_t a, uint32_t b) {
+    (void)u;
+    uv_mutex_lock(&ASKED.lock);
+    ASKED.what = what;
+    ASKED.a = a;
+    ASKED.b = b;
+    uv_mutex_unlock(&ASKED.lock);
+}
+typedef struct { yr_ipc_listener *l; yr_relay *r; } two;
+static void accept_two(void *u) {   /* (the agent first, then the window) */
+    two *t = u;
+    yr_ipc *p = yr_ipc_accept(t->l);
+    if (p) yr_relay_attach(t->r, p);
+    p = yr_ipc_accept(t->l);
+    if (p) yr_relay_attach_ui(t->r, p);
+}
+
+void test_relay_viewers(void) {
+    char root[512], dir[600], sock[700], recp[700];
+    const char *tmp = getenv("TMPDIR") ? getenv("TMPDIR") : getenv("TEMP") ? getenv("TEMP") : "/tmp";
+    int tag = (int)(yr_now_us() % 100000);
+    yb_snprintf(root, sizeof root, "%s/yremote-rv-%d", tmp, tag);
+    yb_snprintf(dir, sizeof dir, "%s/npf", root);
+    yb_snprintf(recp, sizeof recp, "%s/records.jsonl", root);
+    yr_mkdir(root);
+#ifdef _WIN32
+    yb_snprintf(sock, sizeof sock, "yremote-rv-test-%d", tag);
+#else
+    yb_snprintf(sock, sizeof sock, "%s/ui.sock", root);
+#endif
+    uv_mutex_init(&ASKED.lock);
+    uint8_t psk[32];
+    yr_node_psk_from("yremote-relay-test", psk);
+    yr_node_cfg nc;
+    memset(&nc, 0, sizeof nc);
+    nc.data_dir = dir;
+    nc.direct_port = 7296;
+    nc.psk = psk;
+    char err[256] = "";
+    yr_relay *r = yr_relay_open(&nc, err, sizeof err);
+    yr_ipc_listener *l = yr_ipc_listen_users(sock, err, sizeof err);
+    CHECK(r && l);
+    if (!r || !l) return;
+    yr_records *rec = yr_records_open(recp);
+    yr_relay_set_records(r, rec);
+    two t = { l, r };
+    uv_thread_t th;
+    uv_thread_create(&th, accept_two, &t);
+    yr_sleep_us(100000);
+    static const yr_node_hooks agent_hooks = { .host_ask = asked }, none = { 0 };
+    yr_node *agent = yr_node_open(&(yr_node_cfg){ .pipe = sock, .hooks = &agent_hooks }, err, sizeof err);
+    CHECK(agent != NULL);
+    yr_sleep_us(100000);
+    yr_node *win = yr_node_open(&(yr_node_cfg){ .pipe = sock, .hooks = &none }, err, sizeof err);
+    CHECK(win != NULL);
+    uv_thread_join(&th);
+    if (agent && win) {
+        static const char who[] = "[{\"id\":21,\"name\":\"a\",\"grant\":3,\"since\":5}]", line[] = "{\"k\":\"start\",\"name\":\"a\"}";
+        yr_node_pipe_post(win, YR_NP_POST_WHO, "[{}]", 4);        /* (not a window's to say) */
+        yr_node_pipe_post(win, YR_NP_POST_RECORD, line, sizeof line - 1);
+        yr_node_pipe_post(agent, YR_NP_POST_WHO, who, sizeof who - 1);
+        yr_node_pipe_post(agent, YR_NP_POST_RECORD, line, sizeof line - 1);
+        yr_node_pipe_post(agent, YR_NP_POST_RECORD, "not one", 7);
+        yr_sleep_us(200000);
+        CHECK_EQ(yr_records_count(rec), 1);
+        char *js = NULL;
+        size_t len = 0;
+        int rc = yr_node_pipe_host(win, YR_NP_HOST_WHO, 0, 0, &js, &len);
+        /* (the tests' person is at this computer, or an administrator over ssh) */
+        CHECK_EQ(rc, 0);
+        CHECK(js && len == sizeof who - 1 && !strcmp(js, who));
+        free(js);
+        js = NULL;
+        CHECK_EQ(yr_node_pipe_host(win, YR_NP_HOST_RECORDS, 0, 10, &js, &len), 0);
+        yr_rec e;
+        CHECK(js && len && yr_rec_parse(js, len - 1, &e) && e.kind == YR_REC_START && !strcmp(e.name, "a"));
+        free(js);
+        CHECK_EQ(yr_node_pipe_host(win, YR_NP_HOST_TAKE, 21, 2, NULL, NULL), 0);
+        yr_sleep_us(100000);
+        uv_mutex_lock(&ASKED.lock);
+        CHECK(ASKED.what == YR_NP_HOST_TAKE && ASKED.a == 21 && ASKED.b == 2);
+        uv_mutex_unlock(&ASKED.lock);
+        rc = yr_node_pipe_host(win, YR_NP_HOST_CLEAR, 0, 0, NULL, NULL);
+        CHECK_EQ(yr_records_count(rec), rc == 0 ? 0 : 1);
+        CHECK(yr_node_pipe_host(agent, YR_NP_HOST_WHO, 0, 0, NULL, NULL) != 0);
+        yr_node_close(agent);   /* (gone: nobody is here any more) */
+        agent = NULL;
+        yr_sleep_us(200000);
+        CHECK_EQ(yr_node_pipe_host(win, YR_NP_HOST_WHO, 0, 0, &js, &len), 0);
+        CHECK_EQ(len, 0);
+        free(js);
+        CHECK(yr_node_pipe_host(win, YR_NP_HOST_DROP, 21, 0, NULL, NULL) != 0);
+    }
+    if (agent) yr_node_close(agent);
+    if (win) yr_node_close(win);
+    yr_sleep_us(100000);
+    yr_relay_close(r);
+    yr_records_close(rec);
+    yr_ipc_listener_stop(l);
+    yr_ipc_listener_free(l);
 }

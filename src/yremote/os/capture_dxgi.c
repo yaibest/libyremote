@@ -437,3 +437,5 @@ bool yr_capture_display_rect(int index, int32_t *x, int32_t *y, uint16_t *w, uin
     ReleaseSRWLockExclusive(&lk);
     return ok;
 }
+
+void yr_capture_hide(uint32_t window, bool on) { (void)window; (void)on; }   /* (a window says it itself: WDA_EXCLUDEFROMCAPTURE) */

@@ -188,6 +188,7 @@ static void hook(yr_npipe *n, const yr_np_msg *m) {
     }
     case YR_NP_EV_CHANNEL_OPEN: if (h->channel_open) h->channel_open(n->u, m->a, m->b, m->c, (int)m->d); break;
     case YR_NP_EV_MEDIA_OPEN: if (h->media_open) h->media_open(n->u, m->a, m->b, m->c, (int)m->d); break;
+    case YR_NP_EV_HOST: if (h->host_ask) h->host_ask(n->u, m->f1, m->a, m->b); break;
     default: break;   /* (an op this build does not know: ignored) */
     }
 }
@@ -584,4 +585,32 @@ uint64_t yr_npipe_number(yr_npipe *n, bool *online) {
     free((void *)r.data);
     if (online) *online = r.f1 != 0;
     return (uint64_t)r.a | (uint64_t)r.b << 32;
+}
+
+void yr_npipe_post(yr_npipe *n, int what, const char *text, size_t len) {
+    yr_np_msg m = { 0 };
+    m.op = YR_NP_POST;
+    m.f1 = (uint8_t)what;
+    m.data = (const uint8_t *)text;
+    m.len = len;
+    put(n, &m);
+}
+
+int yr_npipe_host(yr_npipe *n, int what, uint32_t a, uint32_t b, char **out, size_t *len) {
+    yr_np_msg m = { 0 }, r;
+    m.op = YR_NP_HOST;
+    m.f1 = (uint8_t)what;
+    m.a = a;
+    m.b = b;
+    if (out) *out = NULL;
+    if (len) *len = 0;
+    if (!call(n, &m, &r)) return NPF_EFAIL;
+    if (out && r.rc == NPF_OK) {
+        *out = yb_malloc(r.len + 1);
+        if (r.len) memcpy(*out, r.data, r.len);
+        (*out)[r.len] = 0;
+        if (len) *len = r.len;
+    }
+    free((void *)r.data);
+    return r.rc;
 }

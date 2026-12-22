@@ -29,6 +29,7 @@
 @property(nonatomic) BOOL refined;                    /* the still picture given again once (REFINE_NS) */
 @property(nonatomic, strong) dispatch_source_t repeat;
 @property(nonatomic, strong) dispatch_queue_t q;      /* the capture's queue: frames and the repeat run there */
+@property(nonatomic) CGDirectDisplayID display;
 @end
 
 @implementation YRCapture
@@ -69,6 +70,57 @@
     fprintf(stderr, "yremote capture: stopped: %s\n", error.localizedDescription.UTF8String);
 }
 @end
+
+/* the windows left out (yr_capture_hide) and the captures running, to tell them; under @synchronized(hide_lock()) */
+#define HIDE_MAX 8
+static uint32_t hidden[HIDE_MAX];
+static NSHashTable<YRCapture *> *running;
+static id hide_lock(void) {
+    static id l;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ l = [NSObject new]; running = [NSHashTable weakObjectsHashTable]; });
+    return l;
+}
+
+static NSArray<SCWindow *> *hidden_of(SCShareableContent *c) {
+    NSMutableArray<SCWindow *> *out = [NSMutableArray array];
+    @synchronized(hide_lock()) {
+        for (SCWindow *w in c.windows)
+            for (int i = 0; i < HIDE_MAX; i++) if (hidden[i] && w.windowID == hidden[i]) [out addObject:w];
+    }
+    return out;
+}
+
+void yr_capture_hide(uint32_t window, bool on) {
+    @synchronized(hide_lock()) {
+        int at = -1;
+        for (int i = 0; i < HIDE_MAX; i++) {
+            if (hidden[i] == window) { hidden[i] = 0; at = i; }
+            else if (!hidden[i] && at < 0) at = i;
+        }
+        if (on && at >= 0) hidden[at] = window;
+        if (!running.count) return;   /* (a capture started later looks by itself) */
+    }
+    if (!on) return;   /* (a window gone needs no new filter) */
+    /* (listing the windows may take seconds: not waited for; the system's list has the window a moment after it is up) */
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
+                                                     completionHandler:^(SCShareableContent *c, NSError *x) {
+            if (!c) { fprintf(stderr, "yremote capture: a window cannot be left out: %s\n", x.localizedDescription.UTF8String); return; }
+            NSArray<SCWindow *> *out = hidden_of(c);
+            NSArray<YRCapture *> *all;
+            @synchronized(hide_lock()) { all = running.allObjects; }
+            for (YRCapture *o in all)
+                for (SCDisplay *d in c.displays) {
+                    if (d.displayID != o.display) continue;
+                    [o.stream updateContentFilter:[[SCContentFilter alloc] initWithDisplay:d excludingWindows:out]
+                                completionHandler:^(NSError *y) {
+                        if (y) fprintf(stderr, "yremote capture: a window cannot be left out: %s\n", y.localizedDescription.UTF8String);
+                    }];
+                }
+        }];
+    });
+}
 
 struct yr_capture {
     YRCapture *obj;   /* (ARC: kept by this struct through a retained bridge) */
@@ -182,11 +234,12 @@ yr_capture *yr_capture_start(int index, uint16_t max_w, uint16_t max_h, uint16_t
         if (mode) CGDisplayModeRelease(mode);
         int native_w = pw, native_h = ph;
         fit_box(native_w, native_h, max_w, max_h, &pw, &ph);
-        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:d excludingWindows:@[]];
+        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:d excludingWindows:hidden_of(c)];
         SCStreamConfiguration *cfg = config_for(pw, ph, fps);
         YRCapture *obj = [YRCapture new];
         obj.fn = fn;
         obj.u = u;
+        obj.display = d.displayID;
         obj.stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:obj];
         dispatch_queue_t q = dispatch_queue_create("yremote.capture", DISPATCH_QUEUE_SERIAL);
         obj.q = q;
@@ -203,6 +256,18 @@ yr_capture *yr_capture_start(int index, uint16_t max_w, uint16_t max_h, uint16_t
         if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)WAIT_S * NSEC_PER_SEC)) || se) {
             yb_snprintf(err, errcap, "%s", se ? se.localizedDescription.UTF8String : "the capture did not start");
             return NULL;
+        }
+        bool late;   /* (a window hidden while this started: its filter does not know it) */
+        @synchronized(hide_lock()) {
+            [running addObject:obj];
+            int nh = 0;
+            for (int i = 0; i < HIDE_MAX; i++) nh += hidden[i] != 0;
+            late = nh > (int)hidden_of(c).count;
+        }
+        for (int i = 0; late && i < HIDE_MAX; i++) {
+            uint32_t wn;
+            @synchronized(hide_lock()) { wn = hidden[i]; }
+            if (wn) { yr_capture_hide(wn, true); break; }
         }
         obj.repeat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);   /* (on the capture's queue) */
         dispatch_source_set_timer(obj.repeat, dispatch_time(DISPATCH_TIME_NOW, (int64_t)TICK_NS), TICK_NS, TICK_NS / 10);
@@ -248,6 +313,7 @@ void yr_capture_stop(yr_capture *c) {
         [c->obj.stream stopCaptureWithCompletionHandler:^(NSError *x) { dispatch_semaphore_signal(sem); }];
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)WAIT_S * NSEC_PER_SEC));
         YRCapture *obj = c->obj;
+        @synchronized(hide_lock()) { [running removeObject:obj]; }
         if (obj.repeat) dispatch_source_cancel(obj.repeat);
         if (obj.q) dispatch_sync(obj.q, ^{   /* (after a tick or a frame still running there: none come after) */
             if (obj.last) CVPixelBufferRelease(obj.last);

@@ -6,6 +6,7 @@
 
 #include "yremote/os/ipc.h"
 #include "yremote/session/node.h"
+#include "yremote/session/records.h"
 
 typedef struct yr_relay yr_relay;
 
@@ -28,6 +29,8 @@ bool yr_relay_attach_ui(yr_relay *r, yr_ipc *p);
 bool yr_relay_wait_detached(yr_relay *r, int ms);
 /* the access password settings each session process is sent first (it may not read the service's folder) */
 void yr_relay_set_conf(yr_relay *r, const yr_access_conf *c);
+/* where what the session process records is kept, and read from by the windows; the caller's, longer than r. NULL: nowhere */
+void yr_relay_set_records(yr_relay *r, yr_records *rec);
 void yr_relay_stats_get(yr_relay *r, yr_relay_stats *s);
 yr_node *yr_relay_node(yr_relay *r);
 void yr_relay_close(yr_relay *r);

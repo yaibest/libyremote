@@ -8,6 +8,7 @@
 #include "yremote/os/clipboard.h"
 #include "yremote/os/cursor.h"
 #include "yremote/os/inject.h"
+#include "yremote/os/mark.h"
 #include "yremote/os/ipc.h"
 #include "yremote/os/net.h"
 #include "yremote/os/time.h"
@@ -398,14 +399,17 @@ int yr_granted_run(const yr_granted_opts *o) {
     hc.grant_only = true;
     hc.screen_check = !o->source;
     static char logp[1100];
-    yb_snprintf(logp, sizeof logp, "%s/sessions.log", o->dir ? o->dir : ".");
-    hc.log_path = logp;
+    yb_snprintf(logp, sizeof logp, "%s/records.jsonl", o->dir ? o->dir : ".");
+    yr_records *rec = yr_records_open(logp);
+    hc.records = rec;
+    hc.mark = !o->source;
     hc.fec = 1;
     hc.files_dir = o->files_dir;
     char err[256] = "";
     yr_host *h = yr_host_open(&hc, err, sizeof err);
     if (!h) {
         fprintf(stderr, "yremote granted host: %s\n", err);
+        yr_records_close(rec);
         if (!o->source) yr_source_free(hc.source);
         return 1;
     }
@@ -424,7 +428,7 @@ int yr_granted_run(const yr_granted_opts *o) {
     bool platform = o->platform_json || o->pipe;
     tell_viewers(h, last_viewers, sizeof last_viewers);
     for (;;) {
-        yr_sleep_us(100000);
+        yr_mark_pump(100);
         char *in[IN_LINES], *out[OUT_LINES];
         int nin, nout;
         bool done;
@@ -477,6 +481,7 @@ int yr_granted_run(const yr_granted_opts *o) {
         }
     }
     yr_host_close(h);
+    yr_records_close(rec);
     if (!o->source) yr_source_free(hc.source);
     if (gl) { yr_ipc_listener_stop(gl); uv_thread_join(&rt); yr_ipc_listener_free(gl); }
     uv_mutex_lock(&G.lock);

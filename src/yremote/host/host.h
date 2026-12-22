@@ -11,8 +11,10 @@
 #include "yremote/proto/grant.h"
 #include "yremote/proto/scroll.h"
 #include "yremote/proto/input.h"
+#include "yremote/proto/record.h"
 #include "yremote/os/audio.h"
 #include "yremote/session/node.h"
+#include "yremote/session/records.h"
 #include "yremote/session/xfer.h"
 
 #include <stdbool.h>
@@ -71,6 +73,11 @@ typedef struct {
     /* a file's progress, arrival or failure (session/xfer.h), from the files engine's thread. In the user's
      * process (host/uhost.h), which also puts what comes for the clipboard on it: its words only */
     void (*file)(void *u, const yr_xfer_ev *e);
+    /* something for the record (proto/record.h), when cfg.records is NULL: this process is not the one that keeps it.
+     * Any thread */
+    void (*record)(void *u, const yr_rec *e);
+    /* the viewers changed: the list as JSON (proto/record.h yr_who_write; "[]" nobody). The tick's thread */
+    void (*who)(void *u, const char *json, size_t len);
     void *u;
 } yr_host_hooks;
 
@@ -89,8 +96,8 @@ typedef struct {
                                      * password set it gives that too, unless access.owner_free (security-review-2 V2) */
     yr_access_conf access;          /* the password, the tools opened... (proto/access.h) */
     bool login;                     /* this host reaches the logon screen (the service's session process): YR_PERM_LOGIN */
-    /* the session log (security.md "记录"): one JSON line when a viewer comes and when it goes; NULL none */
-    const char *log_path;
+    yr_records *records;            /* where the record (security.md "记录") is kept; the caller's, longer than the host. NULL: hooks.record */
+    bool mark;                      /* the mark on the screen while someone is here (os/mark.h): the program that is the host shows it */
     const char *limits_path;        /* the wrong passwords counted (proto/limits.h), over restarts; NULL: in memory only */
     int fec;                        /* -1 automatic, 0 off, 1 on (default: on, ratio by tier) */
     const char *files_dir;          /* files the viewers send land here: NULL the person's downloads */
@@ -119,15 +126,7 @@ typedef struct {
 void yr_host_stats_get(yr_host *h, yr_host_stats *s);
 
 /* the viewers now (plans/11 T6: the window's banner): who, what each was given, what each asked, for how long */
-typedef struct {
-    int slot;                        /* for yr_host_drop */
-    char name[64];                   /* its device's name (its hello's) */
-    char peer[96];                   /* its number or its key's start, "-" a direct one */
-    unsigned grant;                  /* YR_PERM_* */
-    int way;                         /* how it was let in (proto/access.h YR_WAY_*) */
-    bool mute, lock;                 /* it asked this computer's speakers muted, its screen locked at the end */
-    int seconds;
-} yr_host_viewer;
+typedef yr_who yr_host_viewer;       /* (slot: for yr_host_drop, yr_host_revoke; a later viewer has another) */
 int yr_host_viewers(yr_host *h, yr_host_viewer *out, int max);
 void yr_host_drop(yr_host *h, int slot);   /* that viewer's connection ended (at the next tick) */
 /* some of what a viewer was granted taken back (YR_PERM_*; view: the same as yr_host_drop): what is going on stops, it is

@@ -80,31 +80,31 @@ endfunction()
 set(S ${L}/src/yremote)
 set(YR_BASE ${S}/base/ident.c ${S}/base/yrutil.c ${S}/base/ring.c ${S}/base/keys.c)
 set(YR_PROTO)
-foreach(f msg frame input caps policy platform npipe files audio recent lists keymap scroll grant access upipe limits)
+foreach(f msg frame input caps policy platform npipe files audio recent lists keymap scroll grant access upipe limits record)
     list(APPEND YR_PROTO ${S}/proto/${f}.c)
 endforeach()
 set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}/session/node_pipe.c
-    ${S}/session/node_relay.c ${S}/session/xfer.c)
+    ${S}/session/node_relay.c ${S}/session/xfer.c ${S}/session/records.c)
 set(YR_SERVICE ${S}/service/conf.c ${S}/service/service.c ${S}/service/agent.c ${S}/service/granted.c ${S}/service/user_host.c)
-set(YR_HOST ${S}/host/host.c ${S}/host/uhost.c ${S}/host/source_screen.c ${S}/host/source_test.c)
+set(YR_HOST ${S}/host/host.c ${S}/host/mark.c ${S}/host/uhost.c ${S}/host/source_screen.c ${S}/host/source_test.c)
 set(YR_VIEWER ${S}/viewer/viewer.c)
 
 if(APPLE)
     set(yr_os files time_posix files_posix video_vt.m capture_sck.m desk_mac.m ask_mac.m fetch_mac.m net_posix font_mac.m
         inject_mac clipboard_mac.m cursor_mac.m ipc_posix spawn_posix person_mac.m svc_posix progdir_posix admin_posix keygrab_mac.m audio_mac.m
-        audio_ring lockscreen_none)
+        audio_ring lockscreen_none mark mark_mac.m)
     set(YR_OS_LIBS "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework Accelerate"
         "-framework Foundation" "-framework ScreenCaptureKit" "-framework CoreGraphics" "-framework CoreText"
         "-framework Cocoa" "-framework ApplicationServices" "-framework AudioToolbox" "-framework CoreAudio"
         "-framework Security")
 elseif(WIN32)
     set(yr_os files time_win files_win net_win desk_win ask_win fetch_win inject_win clipboard_win cursor_win font_win
-        video_mf capture_dxgi ipc_win spawn_win person_win svc_win progdir_win admin_win keygrab_win audio_wasapi audio_ring lockscreen_win)
+        video_mf capture_dxgi ipc_win spawn_win person_win svc_win progdir_win admin_win keygrab_win audio_wasapi audio_ring lockscreen_win mark mark_win)
     set(YR_OS_LIBS ws2_32 iphlpapi bcrypt user32 gdi32 ole32 oleaut32 mfplat mfuuid mf strmiids d3d11 dxgi dxguid winmm
         advapi32 wtsapi32 userenv windowscodecs shell32 winhttp)
 else()
     set(yr_os files time_posix files_posix net_posix video_none capture_none ask_none fetch_none ipc_posix spawn_posix person_none
-        svc_posix progdir_posix admin_posix keygrab_none audio_none lockscreen_none)
+        svc_posix progdir_posix admin_posix keygrab_none audio_none lockscreen_none mark mark_none)
     set(YR_OS_LIBS)
 endif()
 set(YR_OS)
@@ -159,7 +159,7 @@ endif()
 if(YREMOTE_LIB_TESTS)
     set(T ${L}/tests/unit)
     set(YR_UNIT ${T}/main.c ${T}/test_base.c ${T}/test_proto.c ${T}/test_policy.c ${T}/test_auth.c ${T}/test_xfer.c
-        ${T}/test_relay.c ${T}/test_access.c ${T}/test_recent.c ${T}/test_grant.c ${L}/tests/app.c)
+        ${T}/test_relay.c ${T}/test_access.c ${T}/test_recent.c ${T}/test_grant.c ${T}/test_record.c ${L}/tests/app.c)
     if(APPLE OR WIN32)
         list(APPEND YR_UNIT ${T}/test_video.c)
     endif()

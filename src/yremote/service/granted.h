@@ -25,7 +25,7 @@
 
 struct yr_source;
 typedef struct {
-    const char *dir;              /* its libnpf identity, its session log (<dir>/sessions.log) */
+    const char *dir;              /* its libnpf identity, its record (<dir>/records.jsonl) */
     const char *platform_json;    /* the platform's config (proto/platform.h), NULL: direct only */
     size_t platform_len;
     uint16_t direct_port;         /* direct: its port (0: none) */

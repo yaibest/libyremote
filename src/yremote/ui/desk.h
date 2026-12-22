@@ -160,6 +160,7 @@ const char *yr_desk_state_text(const yr_desk_conn *c);
 const char *yr_desk_why_text(const char *why);
 const char *yr_desk_path_text(int path);
 void yr_desk_perms_text(char *out, size_t cap, unsigned perms);   /* YR_PERM_* named: "control, files" */
+void yr_desk_size_text(char *out, size_t cap, uint64_t bytes);   /* "1.2 MB" */
 /* a file's line for people (sent, received, why not): the page's card, and the program's for its host's files */
 void yr_desk_file_text(char *out, size_t cap, const yr_xfer_ev *e);
 

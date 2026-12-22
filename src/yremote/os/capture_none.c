@@ -16,3 +16,5 @@ int yr_capture_resize(yr_capture *c, uint16_t max_w, uint16_t max_h, uint16_t *w
 void yr_capture_stop(yr_capture *c) { (void)c; }
 int yr_capture_moves(yr_capture *c, yr_move *out, int max) { (void)c; (void)out; (void)max; return 0; }
 bool yr_capture_allowed(bool ask) { (void)ask; return true; }
+
+void yr_capture_hide(uint32_t window, bool on) { (void)window; (void)on; }

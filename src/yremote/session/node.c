@@ -605,4 +605,8 @@ bool yr_node_lost(yr_node *n) { return n->pipe && yr_npipe_lost(n->pipe); }
 bool yr_node_pipe_conf(yr_node *n, yr_access_conf *out) {
     return n->pipe && yr_npipe_conf(n->pipe, out);
 }
+void yr_node_pipe_post(yr_node *n, int what, const char *text, size_t len) { if (n->pipe) yr_npipe_post(n->pipe, what, text, len); }
+int yr_node_pipe_host(yr_node *n, int what, uint32_t a, uint32_t b, char **out, size_t *len) {
+    return n->pipe ? yr_npipe_host(n->pipe, what, a, b, out, len) : NPF_EUNAVAIL;
+}
 void yr_node_pipe_release(yr_node *n) { if (n->pipe) yr_npipe_release(n->pipe); }

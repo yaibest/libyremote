@@ -84,7 +84,7 @@ bool yr_conf_load(const char *dir, yr_conf *c) {
         if (!c->platform_len) { free(c->platform); c->platform = NULL; }
     }
     yr_conf_access_load(c->dir, &c->acc, &c->pw_old);
-    yb_snprintf(c->log_path, sizeof c->log_path, "%s/sessions.log", c->dir);
+    yb_snprintf(c->log_path, sizeof c->log_path, "%s/records.jsonl", c->dir);
     yb_snprintf(c->npf_dir, sizeof c->npf_dir, "%s/host-npf", c->dir);
     yb_snprintf(p, sizeof p, "%s/agent-as-user", c->dir);
     c->agent_as_user = yr_exists(p) != 0;

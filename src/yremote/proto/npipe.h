@@ -41,6 +41,9 @@ enum {
                              *   a platform request on the service's node: account_get, device_list
                              *   (an administrator's), account_login, account_logout (one with the rights now); answered when the platform answers (10 s at most waited) */
     YR_NP_PAUSE,            /*   a channel, f1: its bytes stop coming (the peer's sends then wait) or go on */
+    YR_NP_POST,             /*   the session process tells: f1 YR_NP_POST_*, data */
+    YR_NP_HOST,             /* = a window asks about the viewers of this computer (the person at it, an administrator):
+                             *   f1 YR_NP_HOST_*, a, b -> rc, data */
     YR_NP_REPLY = 32,       /* service -> agent: rc, a, b, f1, data as the call says */
     /* service -> agent: the node's hooks */
     YR_NP_EV_SESSION = 40,  /* a session, f1 up */
@@ -58,7 +61,17 @@ enum {
     YR_NP_EV_CHANNEL_OPEN,  /* a session, b service, c channel, d tag */
     YR_NP_EV_MEDIA_OPEN,    /* a session, b service, c media, d tag */
     YR_NP_EV_SENT,          /* a channel, b bytes: of a client's SENDs, now libnpf's (YR_NP_CREDIT) */
+    YR_NP_EV_HOST,          /* a window's YR_NP_HOST_DROP or _TAKE, for the session process: f1 which, a, b */
 };
+
+enum { YR_NP_POST_WHO = 1,      /* the viewers now: proto/record.h yr_who_write */
+       YR_NP_POST_RECORD };     /* one record's line, the service's to keep */
+enum { YR_NP_HOST_WHO = 1,      /* -> data the last YR_NP_POST_WHO ("" none came) */
+       YR_NP_HOST_RECORDS,      /* a skipped, b at most -> data the newest records' lines */
+       YR_NP_HOST_CLEAR,        /* the records dropped (with an administrator's rights now) */
+       YR_NP_HOST_DROP,         /* a the viewer (yr_who.slot): ended */
+       YR_NP_HOST_TAKE };       /* a the viewer, b YR_PERM_*: taken back */
+#define YR_NP_RECORDS_MAX (256u << 10)   /* of records in one reply */
 
 /* a client's bytes on one channel not yet told sent: past it yr_node_send says NPF_EBUSY, below half channel_writable
  * comes. The service keeps what libnpf has no room for: with a client that does not count, up to YR_NP_KEEP, then the

@@ -37,6 +37,9 @@ yr_capture *yr_capture_start(int index, uint16_t max_w, uint16_t max_h, uint16_t
  * when this system cannot (then stop and start again) */
 int yr_capture_resize(yr_capture *c, uint16_t max_w, uint16_t max_h, uint16_t *w, uint16_t *h);
 void yr_capture_stop(yr_capture *c);
+/* a window of this process left out of every capture of it, or in again (macOS: ScreenCaptureKit's window number; the
+ * mark's, the privacy screen's); any thread, takes effect soon. Nothing elsewhere */
+void yr_capture_hide(uint32_t window, bool on);
 /* the parts of the display that moved into the picture being handed to fn (Desktop Duplication's move rects: a scroll,
  * a window dragged), in base/move.h's units; called inside fn, on the capture's thread. 0 where the system does not
  * say (macOS) */

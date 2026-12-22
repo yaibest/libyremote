@@ -32,6 +32,8 @@ uint64_t yr_npipe_account(yr_npipe *n);
 int yr_npipe_pairing(yr_npipe *n, const char *set, char *out, size_t cap);
 /* waits for the service's answer (as call() does) and calls fn before it returns */
 int yr_npipe_request(yr_npipe *n, const char *type, const char *json, bool key_proof, yr_node_reply_fn fn, void *u);
+void yr_npipe_post(yr_npipe *n, int what, const char *text, size_t len);
+int yr_npipe_host(yr_npipe *n, int what, uint32_t a, uint32_t b, char **out, size_t *len);
 /* a window's viewer (the service's instance does the connecting) */
 uint32_t yr_npipe_connect_direct(yr_npipe *n, const char *host, uint16_t port, const uint8_t psk[32], char *err, size_t errcap);
 uint32_t yr_npipe_connect_number(yr_npipe *n, uint64_t number, const char *password, char *err, size_t errcap);

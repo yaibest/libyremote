@@ -704,7 +704,7 @@ static void immersive_overlays(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_sta
         }
 }
 
-static void size_text(char *out, size_t cap, uint64_t n) {   /* (decimal, as Finder and the browsers do) */
+void yr_desk_size_text(char *out, size_t cap, uint64_t n) {   /* (decimal, as Finder and the browsers do) */
     static const char *const u[] = { "B", "KB", "MB", "GB", "TB", "PB" };
     double v = (double)n;
     int i = 0;
@@ -809,7 +809,7 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
         if (ask && c->v) {
             const kit_palette *pl = kit_pal();
             char t[260], sz[32], n1[128];
-            size_text(sz, sizeof sz, as);
+            yr_desk_size_text(sz, sizeof sz, as);
             yb_snprintf(n1, sizeof n1, "%s", c->name);
             YRD_F(t, sizeof t, YRD_file_ask, KIT_TS("who", n1), KIT_TS("name", an), KIT_TS("size", sz));
             cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_END, .justify = CUI_JUSTIFY_END, .pad = 14)

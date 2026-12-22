@@ -118,13 +118,15 @@ static int service_once(const yr_service_opts *o) {
     yr_relay *relay = yr_relay_open(&nc, err, sizeof err);
     if (!relay) { slog("libnpf: %s", err); yr_conf_free(&c); return 1; }
     yr_relay_set_conf(relay, &c.acc);
+    yr_records *rec = yr_records_open(c.log_path);
+    yr_relay_set_records(relay, rec);
     char pipe[1100];
     yr_conf_agent_pipe(c.dir, pipe, sizeof pipe);
     uv_mutex_init(&child_lock);
     /* (agent-as-user: the person's process must reach the pipe; only the one this service started is let in, by pid) */
     yr_ipc_listener *l = c.agent_as_user && o->console_session ? yr_ipc_listen_users(pipe, err, sizeof err)
                                                                : yr_ipc_listen(pipe, o->system_only, err, sizeof err);
-    if (!l) { slog("the pipe: %s", err); yr_relay_close(relay); yr_conf_free(&c); return 1; }
+    if (!l) { slog("the pipe: %s", err); yr_relay_close(relay); yr_records_close(rec); yr_conf_free(&c); return 1; }
     acceptor a = { relay, l, false };
 #ifdef __APPLE__
     a.console_agents = o->system_only;
@@ -218,6 +220,7 @@ static int service_once(const yr_service_opts *o) {
     yr_ipc_listener_free(l);
     if (ul) { yr_ipc_listener_stop(ul); uv_thread_join(&uat); yr_ipc_listener_free(ul); }
     yr_relay_close(relay);
+    yr_records_close(rec);
     yr_conf_free(&c);
     uv_mutex_destroy(&child_lock);
     return again ? SVC_AGAIN : 0;

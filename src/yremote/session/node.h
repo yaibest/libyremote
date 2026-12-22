@@ -40,6 +40,9 @@ typedef struct {
                         uint32_t lost_before);
     void (*media_closed)(void *u, uint32_t media);
     void (*service_end)(void *u, uint32_t service);   /* (its main channel closed: viewer and host) */
+    /* over the service's pipe only: a window asks this session process to end a viewer or take permissions back
+     * (proto/npipe.h YR_NP_HOST_DROP, _TAKE) */
+    void (*host_ask)(void *u, int what, uint32_t a, uint32_t b);
 } yr_node_hooks;
 
 typedef struct {
@@ -174,6 +177,10 @@ int yr_node_request(yr_node *n, const char *type, const char *json, bool key_pro
 bool yr_node_lost(yr_node *n);
 /* over the pipe: the service's access password settings (the first thing it sends): false when none came */
 bool yr_node_pipe_conf(yr_node *n, yr_access_conf *out);
+/* the session process tells the service (YR_NP_POST_*) */
+void yr_node_pipe_post(yr_node *n, int what, const char *text, size_t len);
+/* a window asks about this computer's viewers (YR_NP_HOST_*): 0 or an NPF_E*; *out what came (free it), NULL not wanted */
+int yr_node_pipe_host(yr_node *n, int what, uint32_t a, uint32_t b, char **out, size_t *len);
 void yr_node_pipe_release(yr_node *n);   /* the hooks held (pipe_hold) start now */
 
 /* a key from a passphrase, for the lab and tests (direct mode): BLAKE2b of it */

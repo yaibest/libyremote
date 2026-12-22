@@ -75,6 +75,9 @@ struct yr_relay {
     chan chans[CHANS];
     bool closing;
     yr_access_conf acc;
+    yr_records *rec;
+    char who[YR_WHO_JSON + 1];     /* the viewers as the session process last told */
+    size_t nwho;
     uint64_t events, calls, overflows, refused;
 };
 
@@ -626,6 +629,42 @@ static void serve(yr_relay *r, int ci, const yr_np_msg *m) {
         if (rc != NPF_OK) { free(b); reply(r, ci, m->id, rc, 0, 0, 0, NULL, 0); }
         break;
     }
+    case YR_NP_POST:   /* (the session process's word on who is here and what they did) */
+        if (!agent) { refuse(r); break; }
+        if (m->f1 == YR_NP_POST_WHO && m->len <= YR_WHO_JSON) {
+            uv_mutex_lock(&r->lock);
+            if (m->len) memcpy(r->who, m->data, m->len);
+            r->nwho = m->len;
+            uv_mutex_unlock(&r->lock);
+        } else if (m->f1 == YR_NP_POST_RECORD && r->rec) {
+            yr_rec e;
+            if (yr_rec_parse((const char *)m->data, m->len, &e)) yr_records_add(r->rec, &e);
+        }
+        break;
+    case YR_NP_HOST: {
+        uv_mutex_lock(&r->lock);
+        bool here = r->c[ci].console || r->c[ci].admin || r->c[ci].elevated, ok = here && !agent;
+        if (m->f1 == YR_NP_HOST_CLEAR) ok = !agent && r->c[ci].elevated;   /* (what someone did here is not for them to wipe) */
+        uv_mutex_unlock(&r->lock);
+        if (!ok) { refuse(r); reply(r, ci, m->id, NPF_EFORBIDDEN, 0, 0, 0, NULL, 0); break; }
+        if (m->f1 == YR_NP_HOST_WHO) {
+            char who[YR_WHO_JSON];
+            uv_mutex_lock(&r->lock);
+            size_t n2 = r->nwho;
+            memcpy(who, r->who, n2);
+            uv_mutex_unlock(&r->lock);
+            reply(r, ci, m->id, NPF_OK, 0, 0, 0, who, n2);
+        } else if (m->f1 == YR_NP_HOST_RECORDS && r->rec) {
+            char *b = yb_malloc(YR_NP_RECORDS_MAX);
+            size_t n2 = yr_records_lines(r->rec, m->a > YR_RECS_MAX ? YR_RECS_MAX : (int)m->a, m->b > YR_RECS_MAX ? YR_RECS_MAX : (int)m->b, b, YR_NP_RECORDS_MAX);
+            reply(r, ci, m->id, NPF_OK, (uint32_t)yr_records_count(r->rec), 0, 0, b, n2);
+            free(b);
+        } else if (m->f1 == YR_NP_HOST_CLEAR && r->rec) reply(r, ci, m->id, yr_records_clear(r->rec) ? NPF_OK : NPF_EFAIL, 0, 0, 0, NULL, 0);
+        else if (m->f1 == YR_NP_HOST_DROP || m->f1 == YR_NP_HOST_TAKE)
+            reply(r, ci, m->id, ev_to(r, AGENT, YR_NP_EV_HOST, m->a, m->b, 0, 0, m->f1, 0, NULL, 0) ? NPF_OK : NPF_EUNAVAIL, 0, 0, 0, NULL, 0);
+        else reply(r, ci, m->id, NPF_EUNAVAIL, 0, 0, 0, NULL, 0);
+        break;
+    }
     case YR_NP_CONNECT_DIRECT:
     case YR_NP_CONNECT_NUMBER: {   /* (a window's viewer: the peer is its own from now on) */
         char err[200] = "";
@@ -689,6 +728,7 @@ static void forget(yr_relay *r, int ci) {
     for (wmsg *w = c->head; w;) { wmsg *x = w->next; free(w); w = x; }
     c->head = c->tail = NULL;
     c->nq = c->qbytes = 0;
+    if (ci == AGENT) r->nwho = 0;   /* (nobody is here without it) */
     uv_cond_broadcast(&c->wcv);
     uv_cond_broadcast(&r->dcv);
     uv_mutex_unlock(&r->lock);
@@ -846,6 +886,8 @@ void yr_relay_set_conf(yr_relay *r, const yr_access_conf *c) {
     r->acc = *c;
     uv_mutex_unlock(&r->lock);
 }
+
+void yr_relay_set_records(yr_relay *r, yr_records *rec) { r->rec = rec; }   /* (before anyone is attached) */
 
 void yr_relay_stats_get(yr_relay *r, yr_relay_stats *s) {
     uv_mutex_lock(&r->lock);
