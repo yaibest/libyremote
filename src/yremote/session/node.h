@@ -51,6 +51,14 @@ typedef struct {
     size_t platform_len;
     bool relays_only;              /* tests: never P2P */
     const char *app_name, *app_ver;
+    /* a host's enrolment: the serial libnpf gives the platform, which gives one number a serial. NULL: the computer's
+     * own (libnpf's: one number a computer), unless the program is not the platform's model (yr_ident's id other than
+     * "yremote": ycode's desk agent): then its id. Else "<serial_tag>-<hash of it and data_dir>": a number of its own.
+     * serial_test: a test's: a made-up hardware fingerprint too (the platform's limits for this computer, and its
+     * number, left to the person's YRemote). YREMOTE_DATA_DIR set (a test's folder): serial_test with tag "test".
+     * YREMOTE_NPF_SERIAL: that serial, over all of it */
+    const char *serial_tag;
+    bool serial_test;
     /* a session process (host.md): no libnpf here, every call over the service's pipe of this name (os/ipc.h) */
     const char *pipe;
     bool pipe_hold;                /* the pipe's hooks wait for yr_node_pipe_release (settings first: yr_node_pipe_conf) */
@@ -118,6 +126,9 @@ void yr_node_session_peer(yr_node *n, uint32_t session, char *out, size_t cap);
 
 /* platform: this node's number (0 none yet) and whether it is online */
 uint64_t yr_node_number(yr_node *n, bool *online);
+/* platform, a host: why the platform will not have it now (yr_status_refusal's YR_REFUSED_*, why its words); over the
+ * service's pipe: YR_REFUSED_NONE (the service's own page says). Builds libnpf's status: not each frame */
+int yr_node_refused(yr_node *n, char *why, size_t cap);
 /* platform: the account logged in here (0 none): a host's owner, a viewer's account */
 uint64_t yr_node_account(yr_node *n);
 

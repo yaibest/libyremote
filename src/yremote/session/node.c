@@ -5,6 +5,9 @@
 #include "yremote/proto/platform.h"
 #include "yremote/proto/policy.h"
 #include "yremote/proto/npipe.h"
+#include "yremote/proto/lists.h"
+
+#include "base/sha256.h"
 
 #include <monocypher.h>
 #include <npf.h>
@@ -139,6 +142,7 @@ yr_node *yr_node_open(const yr_node_cfg *c, char *err, size_t errcap) {
     n->hooks = *c->hooks;
     n->u = c->u;
     n->host = c->host;
+    char serial[80], hw[96];   /* (a host's enrolment, below: npf_create copies them) */
     npf_callbacks cb;
     npf_callbacks_init(&cb);
     cb.user = n;
@@ -185,6 +189,28 @@ yr_node *yr_node_open(const yr_node_cfg *c, char *err, size_t errcap) {
             su.machine_peers = 1;
             su.hw_info = getenv("YREMOTE_NPF_HW_INFO");
             su.serial = getenv("YREMOTE_NPF_SERIAL");
+            /* (serial, hw: the function's own, npf_create copies them) */
+            const char *tag = c->serial_tag;
+            bool test = c->serial_test;
+            const char *dd = getenv("YREMOTE_DATA_DIR");
+            if (!tag && dd && *dd) { tag = "test"; test = true; }   /* (a test's folder: never the computer's number) */
+            if (!tag && strcmp(yr_ident_get()->id, "yremote")) tag = yr_ident_get()->id;   /* (another program: its own) */
+            if (!su.serial && tag) {
+                yb_sha256 h;
+                unsigned char d[32];
+                yb_sha256_init(&h);
+                yb_sha256_add(&h, tag, strlen(tag));
+                yb_sha256_add(&h, "|", 1);
+                yb_sha256_add(&h, c->data_dir ? c->data_dir : "", c->data_dir ? strlen(c->data_dir) : 0);
+                yb_sha256_done(&h, d);
+                size_t o = (size_t)yb_snprintf(serial, sizeof serial, "%.24s-", tag);
+                for (int i = 0; i < 12 && o + 2 < sizeof serial; i++, o += 2) yb_snprintf(serial + o, sizeof serial - o, "%02x", d[i]);
+                su.serial = serial;
+                if (test && !su.hw_info) {   /* (vendor items: the board's stand-ins, the same for this folder) */
+                    yb_snprintf(hw, sizeof hw, "test-%02x%02x%02x%02x|%s", d[12], d[13], d[14], d[15], serial);
+                    su.hw_info = hw;
+                }
+            }
         }
     }
     npf_options o;
@@ -408,6 +434,16 @@ uint64_t yr_node_number(yr_node *n, bool *online) {
     if (npf_node_get(n->n, &ni) != NPF_OK) { if (online) *online = false; return 0; }
     if (online) *online = ni.online != 0;
     return ni.number;
+}
+
+int yr_node_refused(yr_node *n, char *why, size_t cap) {
+    if (cap) why[0] = 0;
+    if (n->pipe || !n->n) return YR_REFUSED_NONE;
+    char *js = npf_status_json(n->n);
+    if (!js) return YR_REFUSED_NONE;
+    int r = yr_status_refusal(js, strlen(js), why, cap);
+    npf_free(js);
+    return r;
 }
 
 uint64_t yr_node_account(yr_node *n) {
