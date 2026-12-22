@@ -1,0 +1,289 @@
+/* A host only grants let in (granted.h). */
+#include "yremote/service/granted.h"
+#include "yremote/service/service.h"
+#include "yremote/base/yrutil.h"
+#include "yremote/host/host.h"
+#include "yremote/host/source.h"
+#include "yremote/os/clipboard.h"
+#include "yremote/os/cursor.h"
+#include "yremote/os/inject.h"
+#include "yremote/os/net.h"
+#include "yremote/os/time.h"
+#include "yremote/proto/grant.h"
+#include "yremote/proto/msg.h"
+
+#include <uv.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <io.h>
+#define rd _read
+#define wr _write
+#else
+#include <unistd.h>
+#define rd read
+#define wr write
+#endif
+
+#define IN_LINES 16                  /* asks waiting for the loop; one more: dropped (a program asks one at a time) */
+#define OUT_LINES 16                 /* gives waiting to be written (the share codes come on libnpf's thread) */
+
+static struct {
+    uv_mutex_t lock;                 /* everything here */
+    char *in[IN_LINES];
+    int nin;
+    bool in_done;                    /* the input ended */
+    char *out[OUT_LINES];
+    int nout;
+    char *clip_in;
+    size_t clip_len;
+    int out_fd;
+} G;
+
+static void push(char **q, int *n, int cap, char *line) {   /* (under G.lock) the newest kept; full: the oldest goes */
+    if (*n == cap) { free(q[0]); memmove(q, q + 1, sizeof *q * (size_t)(cap - 1)); (*n)--; }
+    q[(*n)++] = line;
+}
+
+static void reader(void *arg) {
+    int fd = *(int *)arg;
+    char buf[YR_GRANT_MSG_MAX + 2];
+    size_t len = 0;
+    bool skipping = false;           /* a line past the limit: dropped up to its end */
+    for (;;) {
+        char c[512];
+        int n = (int)rd(fd, c, sizeof c);
+        if (n <= 0) break;
+        for (int i = 0; i < n; i++) {
+            if (c[i] == '\n') {
+                if (!skipping && len) {
+                    uv_mutex_lock(&G.lock);
+                    push(G.in, &G.nin, IN_LINES, yb_strndup(buf, len));
+                    uv_mutex_unlock(&G.lock);
+                }
+                len = 0;
+                skipping = false;
+            } else if (!skipping) {
+                if (len == YR_GRANT_MSG_MAX) { skipping = true; len = 0; continue; }
+                buf[len++] = c[i];
+            }
+        }
+    }
+    uv_mutex_lock(&G.lock);
+    G.in_done = true;
+    uv_mutex_unlock(&G.lock);
+}
+
+static void say(const char *line, size_t n) {   /* (the loop's thread) a line out; a program gone: dropped */
+    char *s = yb_malloc(n + 1);
+    memcpy(s, line, n);
+    s[n] = '\n';
+    size_t off = 0;
+    while (off < n + 1) {
+        int w = (int)wr(G.out_fd, s + off, (unsigned)(n + 1 - off));
+        if (w <= 0) break;
+        off += (size_t)w;
+    }
+    free(s);
+}
+
+/* ---- the host's hooks (as the session process's, agent.c) ---- */
+
+static void g_inject(void *u, const yr_input *e) {
+    (void)u;
+    yr_inj j;
+    memset(&j, 0, sizeof j);
+    j.display = e->display;
+    switch (e->type) {
+    case YR_IN_MOVE: j.kind = YR_INJ_MOVE; j.x = e->x; j.y = e->y; break;
+    case YR_IN_BUTTON: j.kind = YR_INJ_BUTTON; j.button = e->button; j.down = e->down; break;
+    case YR_IN_WHEEL: j.kind = YR_INJ_WHEEL; j.dx = e->dx; j.dy = e->dy; j.precise = e->precise; break;
+    case YR_IN_KEY: j.kind = YR_INJ_KEY; j.usage = e->usage; j.down = e->down; break;
+    case YR_IN_TEXT: j.kind = YR_INJ_TEXT; j.text = e->text; j.len = (int)e->text_len; break;
+    case YR_IN_RELEASE_ALL: yr_inject_release_all(); return;
+    default: return;
+    }
+    yr_inject(&j);
+}
+
+static void g_viewers(void *u, int n) { (void)u; if (!n) yr_inject_release_all(); }
+
+static void g_clip(void *u, const char *text, size_t len) {
+    (void)u;
+    uv_mutex_lock(&G.lock);
+    free(G.clip_in);
+    G.clip_in = yb_strndup(text, len);
+    G.clip_len = len;
+    uv_mutex_unlock(&G.lock);
+}
+
+/* ---- the grants ---- */
+
+typedef struct { yr_ggive give; } share_wait;
+
+static void give_done(share_wait *w) {   /* the answer queued for the loop (any thread) */
+    char line[YR_GRANT_MSG_MAX + 1];
+    size_t n = yr_ggive_json(&w->give, line, sizeof line);
+    memset(w, 0, sizeof *w);
+    free(w);
+    uv_mutex_lock(&G.lock);
+    if (n) push(G.out, &G.nout, OUT_LINES, yb_strndup(line, n));
+    uv_mutex_unlock(&G.lock);
+    memset(line, 0, sizeof line);
+}
+
+static void on_share(void *u, const char *code, const char *why) {   /* (libnpf's thread) */
+    share_wait *w = u;
+    if (code) yb_snprintf(w->give.code, sizeof w->give.code, "%s", code);
+    else if (!w->give.has_psk) {   /* no code and no direct way: refused (the grant left to expire) */
+        w->give.ok = false;
+        yb_snprintf(w->give.why, sizeof w->give.why, "%s", why && *why ? why : "platform");
+        memset(w->give.token, 0, sizeof w->give.token);
+    }
+    give_done(w);
+}
+
+static void ask(yr_host *h, const yr_granted_opts *o, const yr_gask *a) {
+    yr_grant g;
+    memset(&g, 0, sizeof g);
+    yr_random(g.token, sizeof g.token);
+    memcpy(g.key, a->key, sizeof g.key);
+    g.perms = (a->perms & YR_PERM_ALL) | YR_PERM_VIEW;
+    g.expires_us = yr_now_us() + YR_GRANT_TTL_S * 1000000ull;
+    share_wait *w = yb_calloc(1, sizeof *w);
+    w->give.id = a->id;
+    w->give.ok = true;
+    memcpy(w->give.token, g.token, sizeof g.token);
+    w->give.perms = g.perms;
+    w->give.ttl_s = YR_GRANT_TTL_S;
+    if (o->direct_port && o->psk) {
+        w->give.port = o->direct_port;
+        memcpy(w->give.psk, o->psk, 32);
+        w->give.has_psk = true;
+    }
+    bool online = false;
+    w->give.number = o->platform_json ? yr_node_number(yr_host_node(h), &online) : 0;
+    yr_host_grant(h, &g);
+    memset(&g, 0, sizeof g);
+    if (w->give.number && online) {   /* the platform: a share code for this session, once (the reply comes on_share) */
+        if (yr_node_share_once(yr_host_node(h), YR_GRANT_TTL_S, a->who, on_share, w) == 0) return;
+        w->give.number = 0;
+    }
+    on_share(w, NULL, o->platform_json ? "platform" : "off");   /* (no code: the direct way alone, or why not) */
+}
+
+static void tell_viewers(yr_host *h, char *last, size_t cap) {
+    yr_host_viewer hv[YR_GRANT_VIEWERS_MAX];
+    int n = yr_host_viewers(h, hv, YR_GRANT_VIEWERS_MAX);
+    yr_gviewers v;
+    memset(&v, 0, sizeof v);
+    for (int i = 0; i < n && i < YR_GRANT_VIEWERS_MAX; i++) {
+        yb_snprintf(v.v[v.n].name, sizeof v.v[v.n].name, "%s", hv[i].name);
+        v.v[v.n].grant = hv[i].grant;
+        v.v[v.n].seconds = 0;          /* (the time not compared: told when who or what changes) */
+        v.n++;
+    }
+    char line[YR_GRANT_MSG_MAX + 1];
+    size_t len = yr_gviewers_json(&v, line, sizeof line);
+    if (!len || (strlen(last) == len && !memcmp(last, line, len))) return;
+    yb_snprintf(last, cap, "%s", line);
+    say(line, len);
+}
+
+int yr_granted_run(const yr_granted_opts *o) {
+    memset(&G, 0, sizeof G);
+    uv_mutex_init(&G.lock);
+    G.out_fd = o->out_fd >= 0 ? o->out_fd : 1;
+    static int in_fd;
+    in_fd = o->in_fd >= 0 ? o->in_fd : 0;
+    yr_host_cfg hc;
+    memset(&hc, 0, sizeof hc);
+    hc.node.data_dir = o->dir;
+    hc.node.direct_port = o->direct_port;
+    hc.node.psk = o->psk;
+    hc.node.platform_json = o->platform_json;
+    hc.node.platform_len = o->platform_len;
+    hc.node.app_name = o->app_name;
+    static char name[128];
+    yr_host_name(name, sizeof name);
+    hc.name = name;
+    hc.source = o->source ? o->source : yr_source_screen();
+    hc.hooks.inject = g_inject;
+    hc.hooks.viewers = g_viewers;
+    hc.hooks.clip = g_clip;
+    hc.grant_only = true;
+    hc.screen_check = !o->source;
+    static char logp[1100];
+    yb_snprintf(logp, sizeof logp, "%s/sessions.log", o->dir ? o->dir : ".");
+    hc.log_path = logp;
+    hc.fec = 1;
+    hc.files_dir = o->files_dir;
+    char err[256] = "";
+    yr_host *h = yr_host_open(&hc, err, sizeof err);
+    if (!h) {
+        fprintf(stderr, "yremote granted host: %s\n", err);
+        if (!o->source) yr_source_free(hc.source);
+        return 1;
+    }
+    uv_thread_t rt;
+    uv_thread_create(&rt, reader, &in_fd);   /* (not joined: it may sit in read() until the process ends) */
+    int64_t seen = yr_clip_count(), ours = seen;
+    int kind = -1;
+    uint64_t last_clip = 0, last_v = 0;
+    char last_viewers[YR_GRANT_MSG_MAX + 1] = "";
+    tell_viewers(h, last_viewers, sizeof last_viewers);
+    for (;;) {
+        yr_sleep_us(100000);
+        char *in[IN_LINES], *out[OUT_LINES];
+        int nin, nout;
+        bool done;
+        uv_mutex_lock(&G.lock);
+        nin = G.nin; memcpy(in, G.in, sizeof *in * (size_t)nin); G.nin = 0;
+        nout = G.nout; memcpy(out, G.out, sizeof *out * (size_t)nout); G.nout = 0;
+        done = G.in_done;
+        char *clip = G.clip_in;
+        size_t clip_len = G.clip_len;
+        G.clip_in = NULL;
+        uv_mutex_unlock(&G.lock);
+        for (int i = 0; i < nout; i++) { say(out[i], strlen(out[i])); memset(out[i], 0, strlen(out[i])); free(out[i]); }
+        for (int i = 0; i < nin; i++) {
+            yr_gask a;
+            int k = yr_gmsg_parse(in[i], strlen(in[i]), &a, NULL, NULL);
+            if (k == YR_GMSG_ASK) ask(h, o, &a);
+            else if (strstr(in[i], "\"msg\":\"drop\"")) {   /* (every viewer: the program's "end it") */
+                yr_host_viewer hv[YR_HOST_CONNS];
+                int nv = yr_host_viewers(h, hv, YR_HOST_CONNS);
+                for (int v = 0; v < nv; v++) yr_host_drop(h, hv[v].slot);
+            }
+            free(in[i]);
+        }
+        if (done || yr_service_stopping()) break;
+        int ck = yr_cursor_kind();
+        if (ck != kind) { kind = ck; yr_host_cursor(h, ck); }
+        if (clip) { ours = seen = yr_clip_set_text(clip, clip_len); free(clip); }
+        uint64_t now = yr_now_us();
+        if (now - last_clip >= 500000u) {
+            last_clip = now;
+            int64_t n = yr_clip_count();
+            if (n != seen) {
+                seen = n;
+                static char text[YR_CLIP_INLINE + 1];
+                int len = n != ours ? yr_clip_text(text, sizeof text) : -1;
+                if (len > 0) yr_host_clip(h, text, (size_t)len);
+            }
+        }
+        if (now - last_v >= 1000000u) { last_v = now; tell_viewers(h, last_viewers, sizeof last_viewers); }
+    }
+    yr_host_close(h);
+    if (!o->source) yr_source_free(hc.source);
+    uv_mutex_lock(&G.lock);
+    for (int i = 0; i < G.nin; i++) free(G.in[i]);
+    for (int i = 0; i < G.nout; i++) free(G.out[i]);
+    G.nin = G.nout = 0;
+    free(G.clip_in);
+    G.clip_in = NULL;
+    uv_mutex_unlock(&G.lock);
+    return 0;
+}

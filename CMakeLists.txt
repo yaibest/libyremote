@@ -85,7 +85,7 @@ foreach(f msg frame input caps policy platform npipe files audio recent lists ke
 endforeach()
 set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}/session/node_pipe.c
     ${S}/session/node_relay.c ${S}/session/xfer.c)
-set(YR_SERVICE ${S}/service/conf.c ${S}/service/service.c ${S}/service/agent.c)
+set(YR_SERVICE ${S}/service/conf.c ${S}/service/service.c ${S}/service/agent.c ${S}/service/granted.c)
 set(YR_HOST ${S}/host/host.c ${S}/host/source_screen.c ${S}/host/source_test.c)
 set(YR_VIEWER ${S}/viewer/viewer.c)
 

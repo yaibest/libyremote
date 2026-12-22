@@ -6,7 +6,7 @@ YRemote 的引擎拆出来的库（2026-12-22，YRemote 的第 12 批 E1）：�
 
 - **不认识具体的程序**：不定义 ybase 的 `YB_APP`，不写死程序名、数据目录、服务名。程序名、服务和管道的名字、launchd 的标签从 `yr_ident_get()` 取（`yremote/base/ident.h`，程序启动时 `yr_ident_set`）；数据目录由程序经各部分的 `*_cfg` / 选项传进来。协议里的名字（`yremote/1`、平台的型号 `yremote`、libnpf 的模块）属于协议，不算程序名。
 - **include 一律带 `yremote/` 前缀**：`#include "yremote/viewer/viewer.h"`。不带前缀的 `base/…`、`os/…` 是 ybase 的。`tools/check-deps.sh` 查这条。
-- **对外的接口**只有 `viewer.h`、`host.h`、`service.h`、`remote_view.h` 和它们要的 `proto/caps.h`、`proto/input.h`；其余头文件不保证稳定。符号一律 `yr_` 前缀。
+- **对外的接口**只有 `viewer.h`、`host.h`、`service.h`、`service/granted.h`（只认凭据的被控端，ycode 的 `--desk-agent` 用）、`remote_view.h` 和它们要的 `proto/caps.h`、`proto/input.h`、`proto/grant.h`；其余头文件不保证稳定。符号一律 `yr_` 前缀。
 - `YREMOTE_*` 环境变量开关是调试用的，留在库里，名字不改。
 - 界面文字：库里的部件不自己写给人看的词（`remote_view` 没有文字）；以后的部件（标签条、控制中心）走 YKit 的多语言，词放在库自己的语言目录里。
 
