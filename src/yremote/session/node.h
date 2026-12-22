@@ -140,6 +140,8 @@ uint64_t yr_node_account(yr_node *n);
 int yr_node_pairing_get(yr_node *n, char *out, size_t cap);
 /* a new one (8 .. 127 bytes): the old stops working for new pairings, the pinned peers are kept */
 int yr_node_pairing_set(yr_node *n, const char *password);
+/* platform, a host: every pairing forgotten (their sessions end): 0 or an NPF_E* */
+int yr_node_pairings_clear(yr_node *n);
 /* this node's identity key (libnpf's X25519 public key, the one a host sees in yr_session_info.key): false when it has
  * none (direct only, the service's pipe) */
 bool yr_node_self_key(yr_node *n, uint8_t key[32]);

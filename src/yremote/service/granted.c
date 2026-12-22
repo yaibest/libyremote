@@ -123,6 +123,22 @@ static void g_clip(void *u, const char *text, size_t len) {
 
 typedef struct { yr_ggive give; } share_wait;
 
+/* the platform's way in (the loop's): the node's pairing password while grants may use it */
+static struct { char code[17]; uint64_t until; bool dirty; } PW;
+
+/* nobody watching and no grant waiting: a password nobody knows, libnpf's pairings removed (the loop's) */
+static void pw_retire(yr_host *h) {
+    if (!PW.code[0] || yr_now_us() <= PW.until) return;
+    uint8_t r[16];
+    char none[33];
+    yr_random(r, sizeof r);
+    for (int i = 0; i < 16; i++) yb_snprintf(none + 2 * i, 3, "%02x", r[i]);
+    yr_node_pairing_set(yr_host_node(h), none);
+    yr_node_pairings_clear(yr_host_node(h));
+    memset(none, 0, sizeof none);
+    memset(&PW, 0, sizeof PW);
+}
+
 static void give_done(share_wait *w) {   /* the answer queued for the loop (any thread) */
     char line[YR_GRANT_MSG_MAX + 1];
     size_t n = yr_ggive_json(&w->give, line, sizeof line);
@@ -167,14 +183,28 @@ static void ask(yr_host *h, const yr_granted_opts *o, const yr_gask *a) {
     w->give.number = o->platform_json ? yr_node_number(yr_host_node(h), &online) : 0;
     yr_host_grant(h, &g);
     memset(&g, 0, sizeof g);
-    if (w->give.number && online) {   /* the platform: a share code for this session, once (the reply comes on_share) */
-        if (yr_node_share_once(yr_host_node(h), YR_GRANT_TTL_S, a->who, on_share, w) == 0) return;
-        w->give.number = 0;
-    }
+    if (w->give.number && online) {
+        /* the platform: the node's pairing password, a new one unless one was made within the last grant's life (two
+         * asks close together share it; nobody else ever learns it). libnpf's pairing it makes is removed once nobody
+         * watches (pairings_clear): no lasting pairing here, and the grant is still asked every time */
+        uint64_t now = yr_now_us();
+        if (!PW.code[0] || now > PW.until) {
+            static const char alpha[] = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+            uint8_t r[16];
+            yr_random(r, sizeof r);
+            for (int i = 0; i < 16; i++) PW.code[i] = alpha[r[i] % (sizeof alpha - 1)];
+            PW.code[16] = 0;
+            memset(r, 0, sizeof r);
+            if (yr_node_pairing_set(yr_host_node(h), PW.code) != 0) { PW.code[0] = 0; w->give.number = 0; }
+        }
+        PW.until = now + YR_GRANT_TTL_S * 1000000ull;
+        if (PW.code[0]) yb_snprintf(w->give.code, sizeof w->give.code, "%s", PW.code);
+    } else w->give.number = 0;
+    if (w->give.number) { give_done(w); return; }
     on_share(w, NULL, o->platform_json ? "platform" : "off");   /* (no code: the direct way alone, or why not) */
 }
 
-static void tell_viewers(yr_host *h, char *last, size_t cap) {
+static int tell_viewers(yr_host *h, char *last, size_t cap) {   /* the viewers now */
     yr_host_viewer hv[YR_GRANT_VIEWERS_MAX];
     int n = yr_host_viewers(h, hv, YR_GRANT_VIEWERS_MAX);
     yr_gviewers v;
@@ -187,9 +217,10 @@ static void tell_viewers(yr_host *h, char *last, size_t cap) {
     }
     char line[YR_GRANT_MSG_MAX + 1];
     size_t len = yr_gviewers_json(&v, line, sizeof line);
-    if (!len || (strlen(last) == len && !memcmp(last, line, len))) return;
+    if (!len || (strlen(last) == len && !memcmp(last, line, len))) return n;
     yb_snprintf(last, cap, "%s", line);
     say(line, len);
+    return n;
 }
 
 int yr_granted_run(const yr_granted_opts *o) {
@@ -274,7 +305,11 @@ int yr_granted_run(const yr_granted_opts *o) {
                 if (len > 0) yr_host_clip(h, text, (size_t)len);
             }
         }
-        if (now - last_v >= 1000000u) { last_v = now; tell_viewers(h, last_viewers, sizeof last_viewers); }
+        if (now - last_v >= 1000000u) {
+            last_v = now;
+            int nv = tell_viewers(h, last_viewers, sizeof last_viewers);
+            if (o->platform_json && nv == 0) pw_retire(h);
+        }
     }
     yr_host_close(h);
     if (!o->source) yr_source_free(hc.source);

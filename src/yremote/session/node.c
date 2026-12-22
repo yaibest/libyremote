@@ -474,6 +474,12 @@ int yr_node_pairing_set(yr_node *n, const char *password) {
     return npf_pairing_password_set(n->n, password, err, sizeof err);
 }
 
+int yr_node_pairings_clear(yr_node *n) {
+    if (n->pipe || !n->platform) return NPF_EUNAVAIL;
+    int rc = npf_pairing_remove(n->n, 0);
+    return rc == NPF_ENOENT ? 0 : rc;
+}
+
 bool yr_node_self_key(yr_node *n, uint8_t key[32]) {
     memset(key, 0, 32);
     if (n->pipe || !n->platform) return false;
