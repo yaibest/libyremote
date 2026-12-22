@@ -1,0 +1,164 @@
+/* yr_desk (YRemote docs/design/embed.md, ycode plan 19 D4a): the control page and its connections, the same in every
+ * program that shows remote computers -- YRemote's window and ycode's remote desktop page. A program keeps one yr_desk,
+ * says what is its own through yr_desk_host (how a tab is named, how a connection is opened again, where the "+" for
+ * another device goes, ...), and calls, each frame:
+ *
+ *   yr_desk_page(ui, d, w, h, immersive)   the page: the bar (the computer in front, +, the state, the security card,
+ *                                          the control center) and the picture with its cards
+ *   yr_desk_rows(ui, d, "conn", shown)     the sessions' rows (a sidebar's section), true when one was chosen
+ *   yr_desk_banner(ui, w, viewers, n, ...) the "this computer is being viewed" band (a host's), its height
+ *   yr_desk_frame(ui, d)                   after the frame: connections closed, the clipboard both ways, the keys' grab
+ *
+ * and its key hook asks yr_desk_key first. What a feature needs of the program is a hook; a feature whose hook the
+ * program leaves NULL is not shown (YR_DESK_F_* says the rest). The words are the library's catalog (YKit's i18n:
+ * kit_tr_yremote_desk, src/yremote/ui/locales), in the language the program set (kit_tr_set_locale).
+ *
+ * Threads: the UI thread, except where a field says it is written on libnpf's or the decoder's (under d->lock). */
+#ifndef YR_DESK_H
+#define YR_DESK_H
+
+#include "yremote/ui/remote_view.h"
+#include "yremote/viewer/viewer.h"
+#include "yremote/proto/keymap.h"
+
+#include <cui/cui.h>
+#include <cui/cui_app.h>
+#include <uv.h>
+
+#define YR_DESK_CONNS 8               /* computers connected to at once (architecture.md "上限"); one more: not opened */
+#define YR_DESK_HOST_VERSION 1        /* yr_desk_host's version: a hook added later is used only by a program that says
+                                       * a version that has it (yr_desk_host.version) */
+
+/* what the program lets the page do beyond its hooks (yr_desk_host.features; YR_DESK_F_ALL every one) */
+enum {
+    YR_DESK_F_FULLSCREEN = 1,         /* the window's fullscreen (the control center's Window, the immersive bar) */
+    YR_DESK_F_SEND_FILE = 2,          /* send a file (the control center's Tools, files dropped on the page) */
+    YR_DESK_F_RELAY = 4,              /* "this time through the relay" (the quality's last item) */
+    YR_DESK_F_ALL = 7
+};
+
+typedef struct {
+    bool used;
+    bool closing;                     /* closed by the page's buttons: done after the frame (it still draws this one) */
+    yr_viewer *v;
+    char name[128];                   /* the other computer's name (its welcome's: written on libnpf's thread, d->lock) */
+    char target[128];                 /* the program's name for where it went (its recent list's key, its cards') */
+    yr_remote_view view;
+    int state;
+    char why[200];
+    bool was_live;                    /* live once: a later "connecting" is a reconnect (the last picture kept) */
+    char file_line[200];              /* the file going now, or the last one (d->lock: the files thread) */
+    int file_pct;                     /* (d->lock) 0..100; -1 none going */
+    double file_t;
+    char file_seen[200];
+    uint64_t rate_frames, rate_bytes; /* the picture's rate, from the stats once a second */
+    double rate_t;
+    float fps, mbps;
+    uint8_t codec, chroma;            /* what the welcome said */
+    yr_viewer_cfg vc;                 /* how it was opened (its strings this slot's own, below) */
+    bool relayed;                     /* opened again through the relay only, this time */
+    int want_display;                 /* that display once live (a tab of its own); -1 none */
+    double live_since;
+    float volume;                     /* its sound here, 0..1 (0: off) */
+    /* a made-up session (a program's demo: no viewer; its picture the host's paint hook, its numbers these) */
+    bool demo;
+    int demo_rtt, demo_path, demo_look;
+    double demo_live_at;
+    /* (the slot's copies of vc's strings) */
+    char s_dir[1100], s_host[128], s_access[128], s_grant[65], s_password[128];
+    uint8_t s_psk[32];
+} yr_desk_conn;
+
+struct yr_desk;
+typedef struct {
+    int version;                      /* YR_DESK_HOST_VERSION when written */
+    void *u;
+    cui_app *app;                     /* the window (fullscreen, file dialogs, its native window for the keys' grab) */
+    unsigned features;                /* YR_DESK_F_* */
+    yr_keymap *keymap;                /* what a key here is sent as (the program's, kept by it); NULL as it is */
+    void (*keymap_changed)(void *u);  /* the control center changed *keymap's preset: the program saves it */
+    bool *sidebar;                    /* the program's sidebar shown; NULL: none (no "show the sidebar" button) */
+    /* a tab's name for the computer (the program's note for it); NULL: c->name */
+    void (*title)(void *u, const yr_desk_conn *c, char *out, size_t cap);
+    /* a made-up session's picture (c->demo): painted into r; NULL none */
+    void (*paint)(void *u, cui_ctx *ui, cui_rect r, const yr_desk_conn *c);
+    /* the "+" menu's "connect another computer" and the sessions' "+"; NULL: not shown */
+    void (*new_device)(void *u);
+    /* the ended card's "try again"; NULL: opened again as it was */
+    void (*try_again)(void *u, int slot);
+    /* the slot (opened again, another display, through the relay) needs a new way in: the program gets one and calls
+     * yr_desk_open / yr_desk_reopen_with; NULL: the slot's own (its keys pinned, its key kept) */
+    void (*renew)(void *u, int slot, int display, bool relay);
+    /* the program's way to open a viewer (YRemote: its service's instance first); NULL: yr_viewer_open */
+    yr_viewer *(*open_viewer)(void *u, yr_viewer_cfg *vc, char *err, size_t cap);
+    void (*front_changed)(void *u, int slot);   /* a session came to the front (the program shows the page) */
+    void (*closed)(void *u, int slot);          /* a session ended here (the slot is free now) */
+    void (*rename)(void *u, int slot);          /* a session row's "rename"; NULL: not shown */
+    void (*home)(void *u);                      /* the fullscreen edge's "all devices"; NULL: not shown */
+    /* the clipboard: this computer's text, files or image that changed, also for the program's other side (YRemote: its
+     * host's viewers); NULL none */
+    void (*clip_out)(void *u, const char *text, size_t len);
+    void (*clip_out_file)(void *u, const char *path, uint16_t flags);
+    const char *clip_dir;             /* a folder for the clipboard's images as files (the files channel's) */
+    /* a key before the page's (the program's own capture: YRemote's key mapping recorder): true taken; NULL none */
+    bool (*key_first)(void *u, int code, bool down, int mods);
+    bool (*grab_wanted)(void *u);     /* the keys' grab wanted for the program's own reasons (the recorder); NULL no */
+} yr_desk_host;
+
+typedef struct yr_desk {
+    yr_desk_host host;
+    yr_desk_conn conns[YR_DESK_CONNS];
+    int front;                        /* index into conns, -1 none */
+    bool clip_on;                     /* the clipboard both ways (the control center's Tools) */
+    bool stats_corner;                /* the details in the picture's corner (a click on the signal) */
+    uv_mutex_t lock;                  /* the fields above that say so, and the clipboard's mailbox */
+    /* (the clipboard: what came from the other side, for the UI thread to set; and what was ours) */
+    char *clip_in;
+    size_t clip_in_len;
+    char *clip_image;
+    char *clip_files[16];
+    int nclip_files;
+    bool clip_files_done;
+    int64_t clip_ours, clip_seen;
+    uint64_t clip_poll;
+    int clip_out_n;
+    bool grab, grab_tried_once;
+    double grab_tried;
+} yr_desk;
+
+void yr_desk_init(yr_desk *d, const yr_desk_host *h);
+void yr_desk_free(yr_desk *d);               /* every session closed */
+
+/* a session in a free slot, in front: vc's strings copied (the caller's may go), its hooks the desk's. name: shown
+ * until the welcome names it; target: the program's key. -1: none free (or vc NULL) */
+int yr_desk_open(yr_desk *d, const yr_viewer_cfg *vc, const char *name, const char *target);
+/* the slot opened again with a new way in (yr_desk_host.renew's answer): display -1 as it was */
+void yr_desk_reopen_with(yr_desk *d, int slot, const yr_viewer_cfg *vc, int display, bool relay);
+void yr_desk_reopen(yr_desk *d, int slot, bool relay);          /* through renew, or its own way */
+int yr_desk_add_display(yr_desk *d, int slot, int display);     /* another tab for that display: its slot, -1 */
+void yr_desk_close(yr_desk *d, int slot);
+void yr_desk_close_later(yr_desk *d, int slot);                 /* after this frame */
+void yr_desk_front_set(yr_desk *d, int slot);                   /* the others paused */
+int yr_desk_count(const yr_desk *d);
+bool yr_desk_key(yr_desk *d, int code, bool down, int mods);    /* the program's key hook: true taken */
+void yr_desk_frame(cui_ctx *ui, yr_desk *d);                    /* after the program's frame */
+void yr_desk_copy_text(yr_desk *d, const char *text);           /* onto this clipboard, not sent back as ours */
+/* the program's other side's clipboard (YRemote: its host's viewers'), into the same mailbox: any thread */
+void yr_desk_clip_text(yr_desk *d, const char *text, size_t len);
+
+bool yr_desk_clip_file(yr_desk *d, const yr_xfer_ev *e);   /* true: a clipboard's (kept here) */
+
+/* the page and its parts (desk_page.c) */
+void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive);
+bool yr_desk_rows(cui_ctx *ui, yr_desk *d, const char *prefix, bool page_shown);
+void yr_desk_stats(const yr_desk_conn *c, yr_viewer_stats *st);  /* a session's numbers (a demo's made-up ones) */
+const char *yr_desk_state_text(const yr_desk_conn *c);
+const char *yr_desk_why_text(const char *why);
+const char *yr_desk_path_text(int path);
+
+/* the band over a host's window while someone views it: count of them (nv of them listed: who, what each may, for how
+ * long); drop(u, slot) ends one, NULL when this window cannot (the "disconnect all" greyed). Its height, 0 nobody */
+typedef struct { int slot; char name[64], peer[96]; unsigned grant; bool mute, lock; int seconds; } yr_desk_viewer;
+float yr_desk_banner(cui_ctx *ui, float w, const yr_desk_viewer *vs, int nv, int count, void (*drop)(void *u, int slot), void *u);
+
+#endif

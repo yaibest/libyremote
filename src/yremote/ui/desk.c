@@ -1,0 +1,448 @@
+/* yr_desk's connections, keys and clipboard (desk.h); the page is desk_page.c. Moved from YRemote's src/app/main.c
+ * (plan 12 E4 / ycode plan 19 D4a), unchanged in what it does. */
+#include "yremote/ui/desk.h"
+#include "yremote/ui/desk_words.h"
+#include "yremote/base/yrutil.h"
+#include "yremote/os/clipboard.h"
+#include "yremote/os/files.h"
+#include "yremote/os/keygrab.h"
+#include "yremote/os/net.h"
+#include "yremote/os/time.h"
+#include "yremote/proto/files.h"
+#include "yremote/proto/msg.h"
+
+#include "base/util.h"
+#include "os/wake.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CLIP_FILES_AUTO (20u << 20)   /* copied files sent by themselves up to this much in all (decisions A4: bigger not) */
+
+/* ---- the files engine's events, as a line for the card over the picture ---- */
+
+static int file_pct(const yr_xfer_ev *e) {
+    if (e->kind != YR_XFER_SENDING && e->kind != YR_XFER_RECEIVING) return -1;
+    return e->total ? (int)(e->done * 100 / e->total) : 0;
+}
+
+static void file_text(char *out, size_t cap, const yr_xfer_ev *e) {
+    const char *n = e->name ? e->name : "";
+    switch (e->kind) {
+    case YR_XFER_SENDING:
+    case YR_XFER_RECEIVING:
+        YRD_F(out, cap, YRD_file_sending, KIT_TS("name", n), KIT_TN("percent", e->total ? (int)(e->done * 100 / e->total) : 0));
+        break;
+    case YR_XFER_SENT: YRD_F(out, cap, YRD_file_sent, KIT_TS("name", n)); break;
+    case YR_XFER_RECEIVED: YRD_F(out, cap, YRD_file_received, KIT_TS("name", n)); break;
+    default: YRD_F(out, cap, YRD_file_failed, KIT_TS("name", n), KIT_TS("why", e->why)); break;
+    }
+}
+
+/* ---- the clipboard (input.md "剪贴板") ---- */
+
+bool yr_desk_clip_file(yr_desk *d, const yr_xfer_ev *e) {
+    if (!(e->flags & (YR_FILE_CLIP_IMAGE | YR_FILE_CLIP_FILES))) return false;
+    if (e->kind != YR_XFER_RECEIVED || e->out || !e->path) return true;
+    uv_mutex_lock(&d->lock);
+    if (e->flags & YR_FILE_CLIP_IMAGE) { free(d->clip_image); d->clip_image = yb_strndup(e->path, strlen(e->path)); }
+    else {
+        if (d->clip_files_done) {   /* (a new batch) */
+            for (int i = 0; i < d->nclip_files; i++) free(d->clip_files[i]);
+            d->nclip_files = 0;
+            d->clip_files_done = false;
+        }
+        if (d->nclip_files < YR_CLIP_FILES_MAX) d->clip_files[d->nclip_files++] = yb_strndup(e->path, strlen(e->path));
+        if (e->flags & YR_FILE_CLIP_LAST) d->clip_files_done = true;
+    }
+    uv_mutex_unlock(&d->lock);
+    yb_wake_ui();
+    return true;
+}
+
+void yr_desk_clip_text(yr_desk *d, const char *text, size_t len) {
+    uv_mutex_lock(&d->lock);
+    free(d->clip_in);
+    d->clip_in = yb_strndup(text, len);
+    d->clip_in_len = len;
+    uv_mutex_unlock(&d->lock);
+    yb_wake_ui();
+}
+
+void yr_desk_copy_text(yr_desk *d, const char *text) { d->clip_ours = d->clip_seen = yr_clip_set_text(text, strlen(text)); }
+
+static yr_desk_conn *front_ctl(yr_desk *d) {   /* the computer in front, when it may take the clipboard */
+    yr_desk_conn *c = d->front >= 0 ? &d->conns[d->front] : NULL;
+    return c && c->used && c->v && c->view.control ? c : NULL;
+}
+
+/* this computer's clipboard has copied files or an image: sent as such (the computer in front, the program's side) */
+static bool clip_send_files_or_image(yr_desk *d) {
+    char *paths[YR_CLIP_FILES_MAX];
+    int n = yr_clip_files(paths, YR_CLIP_FILES_MAX);
+    yr_desk_conn *f = front_ctl(d);
+    if (n > 0) {
+        unsigned long long total = 0;
+        for (int i = 0; i < n; i++) { long long s = yr_file_size(paths[i]); total += s > 0 ? (unsigned long long)s : 0; }
+        bool all_files = true;
+        for (int i = 0; i < n; i++) all_files &= yr_file_size(paths[i]) >= 0;   /* (folders: not yet) */
+        if (total <= CLIP_FILES_AUTO && all_files)
+            for (int i = 0; i < n; i++) {
+                uint16_t fl = YR_FILE_CLIP_FILES | (i == n - 1 ? YR_FILE_CLIP_LAST : 0);
+                if (d->host.clip_out_file) d->host.clip_out_file(d->host.u, paths[i], fl);
+                if (f) yr_viewer_send_clip(f->v, paths[i], fl);
+            }
+        for (int i = 0; i < n; i++) free(paths[i]);
+        return true;
+    }
+    uint8_t *png = NULL;
+    size_t len = yr_clip_image(&png);
+    if (!len) return false;
+    if (!d->host.clip_dir) { free(png); return true; }
+    char dir[1100], p[1200];   /* (the image as a file for the files engine: a few kept, the oldest written over) */
+    yb_snprintf(dir, sizeof dir, "%s/clipboard-out", d->host.clip_dir);
+    yr_mkdir(dir);
+    yb_snprintf(p, sizeof p, "%s/clipboard-%d.png", dir, d->clip_out_n++ % 4);
+    FILE *fp = yr_fopen(p, "wb");
+    bool ok = fp && fwrite(png, 1, len, fp) == len;
+    if (fp) ok = fclose(fp) == 0 && ok;
+    free(png);
+    if (ok) {
+        if (d->host.clip_out_file) d->host.clip_out_file(d->host.u, p, YR_FILE_CLIP_IMAGE);
+        if (f) yr_viewer_send_clip(f->v, p, YR_FILE_CLIP_IMAGE);
+    }
+    return true;
+}
+
+/* the UI thread: what came in put on the clipboard */
+static void clip_apply(yr_desk *d) {
+    uv_mutex_lock(&d->lock);
+    char *in = d->clip_in;
+    size_t in_len = d->clip_in_len;
+    d->clip_in = NULL;
+    char *img = d->clip_image;
+    d->clip_image = NULL;
+    const char *files[YR_CLIP_FILES_MAX];
+    int nf = 0;
+    if (d->clip_files_done && d->nclip_files) {
+        for (int i = 0; i < d->nclip_files; i++) files[nf++] = d->clip_files[i];
+        d->nclip_files = 0;   /* (the strings freed below) */
+        d->clip_files_done = false;
+    }
+    uv_mutex_unlock(&d->lock);
+    if (in && d->clip_on) d->clip_ours = d->clip_seen = yr_clip_set_text(in, in_len);
+    free(in);
+    if (img) {
+        FILE *f = yr_fopen(img, "rb");
+        long long sz = yr_file_size(img);
+        if (f && d->clip_on && sz > 0 && sz <= (long long)YR_CLIP_IMAGE_MAX) {
+            uint8_t *b = yb_malloc((size_t)sz);
+            if (fread(b, 1, (size_t)sz, f) == (size_t)sz) d->clip_ours = d->clip_seen = yr_clip_set_image(b, (size_t)sz);
+            free(b);
+        }
+        if (f) fclose(f);
+        yr_remove(img);   /* (an image is not kept as a file) */
+        free(img);
+    }
+    if (nf) {
+        if (d->clip_on) d->clip_ours = d->clip_seen = yr_clip_set_files(files, nf);
+        for (int i = 0; i < nf; i++) free((char *)files[i]);
+    }
+    /* what changed here, out (twice a second) */
+    uint64_t now = yr_now_us();
+    if (now - d->clip_poll > 500000u) {
+        d->clip_poll = now;
+        int64_t n = yr_clip_count();
+        if (n != d->clip_seen && !d->clip_on) d->clip_seen = d->clip_ours = n;   /* (off: what was copied meanwhile not sent later) */
+        if (n != d->clip_seen) {
+            d->clip_seen = n;
+            static char text[YR_CLIP_INLINE + 1];
+            bool other = n != d->clip_ours && clip_send_files_or_image(d);   /* (files or an image: not as text too) */
+            int len = n != d->clip_ours && !other ? yr_clip_text(text, sizeof text) : -1;
+            if (len > 0) {
+                if (d->host.clip_out) d->host.clip_out(d->host.u, text, (size_t)len);
+                yr_desk_conn *f = front_ctl(d);
+                if (f) yr_viewer_clip(f->v, text, (size_t)len);
+            }
+        }
+    }
+}
+
+/* ---- a session's hooks (libnpf's thread, the decoder's, the files') ---- */
+
+typedef struct { yr_desk *d; int slot; } hook_u;
+static hook_u HOOK_U[YR_DESK_CONNS];   /* (one desk a program: the hooks' u, by slot) */
+static yr_desk *THE_DESK;
+
+static void conn_picture(void *u, yr_vpic *pic, const yr_pic_meta *m) {
+    hook_u *h = u;
+    yr_remote_view_put(&h->d->conns[h->slot].view, pic, m);
+}
+
+static void conn_welcome(void *u, const yr_welcome *w) {
+    hook_u *h = u;
+    yr_desk_conn *c = &h->d->conns[h->slot];
+    c->view.control = (w->grant & YR_PERM_CONTROL) != 0;
+    c->codec = w->codec;
+    c->chroma = w->chroma;
+    c->view.host_os = w->os;   /* (the key mapping's "auto": a byte, read by the UI thread) */
+    uv_mutex_lock(&h->d->lock);   /* (the UI reads the name: libnpf's thread writes it once) */
+    if (w->name[0]) yb_snprintf(c->name, sizeof c->name, "%s", w->name);
+    uv_mutex_unlock(&h->d->lock);
+    yb_wake_ui();
+}
+
+static void conn_file(void *u, const yr_xfer_ev *e) {
+    hook_u *h = u;
+    yr_desk_conn *c = &h->d->conns[h->slot];
+    if (yr_desk_clip_file(h->d, e) && (e->flags & YR_FILE_CLIP_IMAGE)) return;
+    uv_mutex_lock(&h->d->lock);
+    file_text(c->file_line, sizeof c->file_line, e);
+    c->file_pct = file_pct(e);
+    uv_mutex_unlock(&h->d->lock);
+    yb_wake_ui();
+}
+
+static void conn_clip(void *u, const char *text, size_t len) { hook_u *h = u; yr_desk_clip_text(h->d, text, len); }
+static void conn_displays(void *u) { (void)u; yb_wake_ui(); }   /* (the bar's display menu follows) */
+
+static void conn_cursor(void *u, int kind) {
+    hook_u *h = u;
+    h->d->conns[h->slot].view.cursor_kind = kind;
+    yb_wake_ui();
+}
+
+static void conn_state(void *u, int st, const char *why) {
+    hook_u *h = u;
+    yr_desk_conn *c = &h->d->conns[h->slot];
+    c->state = st;   /* (an int: read by the UI, written here: a torn read shows an old state for a frame) */
+    if (st == YR_VS_LIVE) c->was_live = true;
+    yb_snprintf(c->why, sizeof c->why, "%s", why ? why : "");
+    yb_wake_ui();
+}
+
+/* ---- the sessions ---- */
+
+void yr_desk_init(yr_desk *d, const yr_desk_host *h) {
+    memset(d, 0, sizeof *d);
+    d->host = *h;
+    d->front = -1;
+    d->clip_on = true;
+    uv_mutex_init(&d->lock);
+    d->clip_seen = d->clip_ours = yr_clip_count();   /* (what was copied before the start is not sent) */
+    THE_DESK = d;
+    for (int i = 0; i < YR_DESK_CONNS; i++) { HOOK_U[i].d = d; HOOK_U[i].slot = i; }
+}
+
+void yr_desk_free(yr_desk *d) {
+    for (int i = 0; i < YR_DESK_CONNS; i++) yr_desk_close(d, i);
+    uv_mutex_lock(&d->lock);
+    free(d->clip_in);
+    free(d->clip_image);
+    for (int i = 0; i < d->nclip_files; i++) free(d->clip_files[i]);
+    d->clip_in = d->clip_image = NULL;
+    d->nclip_files = 0;
+    uv_mutex_unlock(&d->lock);
+    if (d->grab_tried_once) yr_keygrab_stop();
+    if (THE_DESK == d) THE_DESK = NULL;
+}
+
+int yr_desk_count(const yr_desk *d) {
+    int n = 0;
+    for (int i = 0; i < YR_DESK_CONNS; i++) n += d->conns[i].used;
+    return n;
+}
+
+void yr_desk_front_set(yr_desk *d, int i) {
+    if (d->front >= 0 && d->front != i && d->conns[d->front].used && d->conns[d->front].view.focused) {
+        d->conns[d->front].view.focused = false;
+        yr_remote_view_release(&d->conns[d->front].view);
+    }
+    for (int k = 0; k < YR_DESK_CONNS; k++) {
+        if (!d->conns[k].used || !d->conns[k].v) continue;
+        yr_viewer_pause(d->conns[k].v, k != i);   /* (not in front: paused, its display kept; app.md "同时连多台") */
+    }
+    d->front = i;
+    if (i >= 0 && d->host.front_changed) d->host.front_changed(d->host.u, i);
+}
+
+/* vc into the slot: its strings the slot's copies, its hooks the desk's */
+static void take_cfg(yr_desk *d, int slot, const yr_viewer_cfg *vc) {
+    yr_desk_conn *c = &d->conns[slot];
+    if (&c->vc != vc) c->vc = *vc;
+    if (vc->node.data_dir && vc->node.data_dir != c->s_dir) { yb_snprintf(c->s_dir, sizeof c->s_dir, "%s", vc->node.data_dir); }
+    if (vc->node.data_dir) c->vc.node.data_dir = c->s_dir;
+    if (vc->direct_host && vc->direct_host != c->s_host) yb_snprintf(c->s_host, sizeof c->s_host, "%s", vc->direct_host);
+    if (vc->direct_host) c->vc.direct_host = c->s_host;
+    if (vc->psk && vc->psk != c->s_psk) memcpy(c->s_psk, vc->psk, 32);
+    if (vc->psk) c->vc.psk = c->s_psk;
+    if (vc->access_password && vc->access_password != c->s_access) yb_snprintf(c->s_access, sizeof c->s_access, "%s", vc->access_password);
+    c->vc.access_password = vc->access_password ? c->s_access : NULL;
+    if (vc->grant && vc->grant != c->s_grant) yb_snprintf(c->s_grant, sizeof c->s_grant, "%.64s", vc->grant);
+    c->vc.grant = vc->grant ? c->s_grant : NULL;
+    if (vc->password && vc->password != c->s_password) yb_snprintf(c->s_password, sizeof c->s_password, "%s", vc->password);
+    c->vc.password = vc->password ? c->s_password : NULL;
+    c->vc.hooks.file = conn_file;
+    c->vc.hooks.picture = conn_picture;
+    c->vc.hooks.state = conn_state;
+    c->vc.hooks.welcome = conn_welcome;
+    c->vc.hooks.clip = conn_clip;
+    c->vc.hooks.cursor = conn_cursor;
+    c->vc.hooks.displays = conn_displays;
+    c->vc.hooks.u = &HOOK_U[slot];
+}
+
+static void open_slot(yr_desk *d, int slot) {
+    yr_desk_conn *c = &d->conns[slot];
+    char err[256] = "";
+    yr_viewer_cfg vc = c->vc;
+    c->v = d->host.open_viewer ? d->host.open_viewer(d->host.u, &vc, err, sizeof err) : yr_viewer_open(&vc, err, sizeof err);
+    c->view.v = c->v;
+    if (!c->v) { c->state = YR_VS_CLOSED; yb_snprintf(c->why, sizeof c->why, "%s", err); }
+    /* (a code and a grant are used once: the keys are pinned now, or a new grant comes) */
+    memset(c->s_password, 0, sizeof c->s_password);
+    memset(c->s_grant, 0, sizeof c->s_grant);
+    c->vc.password = NULL;
+    c->vc.grant = NULL;
+}
+
+static int free_slot(const yr_desk *d) {
+    for (int i = 0; i < YR_DESK_CONNS; i++) if (!d->conns[i].used) return i;
+    return -1;
+}
+
+static void slot_new(yr_desk *d, int slot, const char *name, const char *target) {
+    yr_desk_conn *c = &d->conns[slot];
+    memset(c, 0, sizeof *c);
+    yr_remote_view_init(&c->view);
+    c->view.keymap = d->host.keymap;
+    c->used = true;
+    yb_snprintf(c->name, sizeof c->name, "%s", name ? name : "");
+    yb_snprintf(c->target, sizeof c->target, "%s", target ? target : "");
+    c->file_pct = -1;
+    c->want_display = -1;
+    c->volume = 1;
+}
+
+int yr_desk_open(yr_desk *d, const yr_viewer_cfg *vc, const char *name, const char *target) {
+    int slot = free_slot(d);
+    if (slot < 0 || !vc) return -1;
+    slot_new(d, slot, name, target);
+    take_cfg(d, slot, vc);
+    open_slot(d, slot);
+    yr_desk_front_set(d, slot);
+    return slot;
+}
+
+void yr_desk_reopen_with(yr_desk *d, int slot, const yr_viewer_cfg *vc, int display, bool relay) {
+    yr_desk_conn *c = &d->conns[slot];
+    if (slot < 0 || slot >= YR_DESK_CONNS || !c->used) return;
+    if (c->v) yr_viewer_close(c->v);
+    c->v = NULL;
+    c->view.v = NULL;
+    if (vc) take_cfg(d, slot, vc);
+    c->vc.node.relays_only = relay || getenv("YREMOTE_RELAYS_ONLY");
+    c->relayed = relay;
+    if (display >= 0) c->want_display = display;
+    c->state = YR_VS_CONNECTING;
+    c->why[0] = 0;
+    open_slot(d, slot);
+}
+
+void yr_desk_reopen(yr_desk *d, int slot, bool relay) {
+    if (slot < 0 || slot >= YR_DESK_CONNS || !d->conns[slot].used) return;
+    if (d->host.renew) { d->host.renew(d->host.u, slot, -1, relay); return; }
+    yr_desk_reopen_with(d, slot, NULL, -1, relay);
+}
+
+int yr_desk_add_display(yr_desk *d, int i, int display) {
+    yr_desk_conn *o = &d->conns[i];
+    int slot = free_slot(d);
+    if (i < 0 || i >= YR_DESK_CONNS || !o->used || slot < 0) return -1;
+    yr_desk_conn *c = &d->conns[slot];
+    slot_new(d, slot, o->name, o->target);
+    c->volume = 0;   /* (the first tab plays the sound: one is enough) */
+    c->want_display = display;
+    if (d->host.renew) {   /* (a new way in for it: the program's) */
+        c->vc = o->vc;
+        take_cfg(d, slot, &o->vc);
+        c->state = YR_VS_CONNECTING;
+        yr_desk_front_set(d, slot);
+        d->host.renew(d->host.u, slot, display, false);
+        return slot;
+    }
+    take_cfg(d, slot, &o->vc);
+    /* (its own libnpf folder, a copy of the first's: the same keys pinned; direct keys need nothing more) */
+    char dir[1100];
+    yb_snprintf(dir, sizeof dir, "%s~%d", o->s_dir[0] ? o->s_dir : ".", slot);
+    if (o->s_dir[0] && !yr_exists(dir)) yr_copy_tree(o->s_dir, dir, 0);
+    yb_snprintf(c->s_dir, sizeof c->s_dir, "%s", dir);
+    c->vc.node.data_dir = c->s_dir;
+    c->vc.password = NULL;
+    open_slot(d, slot);
+    yr_desk_front_set(d, slot);
+    return slot;
+}
+
+void yr_desk_close(yr_desk *d, int i) {
+    if (i < 0 || i >= YR_DESK_CONNS) return;
+    yr_desk_conn *c = &d->conns[i];
+    if (!c->used) return;
+    if (c->v) yr_viewer_close(c->v);
+    yr_remote_view_free(&c->view, cui_app_ui(NULL));
+    c->used = false;
+    memset(c->s_psk, 0, sizeof c->s_psk);
+    memset(c->s_access, 0, sizeof c->s_access);
+    if (d->front == i) {
+        d->front = -1;
+        for (int k = 0; k < YR_DESK_CONNS; k++) if (d->conns[k].used) { yr_desk_front_set(d, k); break; }
+    }
+    if (d->host.closed) d->host.closed(d->host.u, i);
+}
+
+void yr_desk_close_later(yr_desk *d, int i) {
+    if (i >= 0 && i < YR_DESK_CONNS && d->conns[i].used) d->conns[i].closing = true;
+}
+
+/* ---- keys ---- */
+
+bool yr_desk_key(yr_desk *d, int code, bool down, int mods) {
+    if (d->host.key_first && d->host.key_first(d->host.u, code, down, mods)) return true;
+    /* (Control-Option-Command, all three down: the keys come back here; input.md "快捷键直通") */
+    if ((mods & (CUI_MOD_CTRL | CUI_MOD_ALT | CUI_MOD_SUPER)) == (CUI_MOD_CTRL | CUI_MOD_ALT | CUI_MOD_SUPER) && down) {
+        if (d->front >= 0 && d->conns[d->front].used && d->conns[d->front].view.focused) {
+            d->conns[d->front].view.focused = false;
+            yr_remote_view_release(&d->conns[d->front].view);
+            return true;
+        }
+    }
+    if (d->front < 0 || !d->conns[d->front].used) return false;
+    return yr_remote_view_key(&d->conns[d->front].view, code, down);
+}
+
+static bool on_grab(void *u, int code, bool down, int mods) { (void)u; return THE_DESK && yr_desk_key(THE_DESK, code, down, mods); }
+
+/* each frame: the grab on while the front computer's picture has the keys (or the program wants it); macOS: started
+ * once Accessibility is there (asked by the program) */
+static void keygrab_follow(yr_desk *d) {
+    double now = (double)yr_now_us() / 1e6;
+    if (!d->grab && now - d->grab_tried > 3 && d->host.app) {
+        d->grab_tried = now;
+        d->grab_tried_once = true;
+        d->grab = yr_keygrab_start(cui_app_native_window(d->host.app), on_grab, NULL);
+    }
+    bool want = d->host.grab_wanted && d->host.grab_wanted(d->host.u);
+    if (d->front >= 0 && d->conns[d->front].used) {
+        const yr_remote_view *v = &d->conns[d->front].view;
+        want = want || (v->focused && v->control && !v->view_only);
+    }
+    yr_keygrab_set(want);
+}
+
+void yr_desk_frame(cui_ctx *ui, yr_desk *d) {
+    (void)ui;
+    for (int i = 0; i < YR_DESK_CONNS; i++) if (d->conns[i].used && d->conns[i].closing) yr_desk_close(d, i);   /* (after the frame that drew it) */
+    clip_apply(d);
+    keygrab_follow(d);
+}

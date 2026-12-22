@@ -148,9 +148,10 @@ target_link_libraries(yr_service PUBLIC yr_host)
 add_library(yremote_core INTERFACE)
 target_link_libraries(yremote_core INTERFACE yr_service yr_host yr_viewer)
 if(YREMOTE_LIB_UI AND TARGET cui)
-    add_library(yremote_ui STATIC ${S}/ui/remote_view.c)
+    # the picture (remote_view) and the control page (desk: its words are YKit's i18n, tools/gen-i18n.sh)
+    add_library(yremote_ui STATIC ${S}/ui/remote_view.c ${S}/ui/desk.c ${S}/ui/desk_page.c ${S}/ui/desk_table.c)
     yr_layer(yremote_ui)
-    target_link_libraries(yremote_ui PUBLIC yr_viewer cui)
+    target_link_libraries(yremote_ui PUBLIC yr_viewer cui ykit)
 endif()
 
 # ---- tests (YRemote's build runs them too) ----
