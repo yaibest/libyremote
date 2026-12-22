@@ -1,4 +1,7 @@
 /* os/ipc.h on POSIX: a Unix domain socket. name is the socket's path (at most 103 bytes). */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE   /* struct ucred (SO_PEERCRED) */
+#endif
 #include "yremote/os/ipc.h"
 #include "yremote/base/yrutil.h"
 
