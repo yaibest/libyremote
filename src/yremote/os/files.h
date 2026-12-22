@@ -30,6 +30,10 @@ long long yr_file_size(const char *path);
 int yr_remove(const char *path);
 /* the person's downloads folder (where received files go) into out */
 void yr_downloads_dir(char *out, size_t cap);
+#ifdef _WIN32
+/* %ProgramData%, as the system says it (not the environment: a program run as an administrator got the person's) */
+void yr_program_data_dir(char *out, size_t cap);
+#endif
 /* whether path exists (a file or a folder) */
 int yr_exists(const char *path);   /* 0600 on POSIX; nothing on Windows (the profile folder is the user's) */
 

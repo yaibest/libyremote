@@ -220,6 +220,36 @@ unsigned long yr_ipc_peer_pid(yr_ipc *p) {
     return pid;
 }
 
+/* the client's token (impersonated for a moment), a query handle; NULL */
+static HANDLE client_token(yr_ipc *p) {
+    if (!p || !p->server || !ImpersonateNamedPipeClient(p->h)) return NULL;
+    HANDLE tok = NULL;
+    BOOL got = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_DUPLICATE, TRUE, &tok);
+    RevertToSelf();
+    return got ? tok : NULL;
+}
+
+bool yr_ipc_peer_is_elevated(yr_ipc *p) {
+    HANDLE tok = client_token(p), dup = NULL;
+    if (!tok) return false;
+    BYTE sid[SECURITY_MAX_SID_SIZE];
+    DWORD sl = sizeof sid;
+    BOOL member = FALSE;
+    /* (UAC's filtered token has Administrators for denying only: not a member) */
+    bool ok = CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, sid, &sl) && DuplicateToken(tok, SecurityIdentification, &dup) &&
+              CheckTokenMembership(dup, sid, &member) && member;
+    if (dup) CloseHandle(dup);
+    CloseHandle(tok);
+    return ok;
+}
+
+bool yr_ipc_peer_is_console(yr_ipc *p) {
+    ULONG s = 0;
+    DWORD con = WTSGetActiveConsoleSessionId();
+    if (p && p->server && con != 0xFFFFFFFF && GetNamedPipeClientSessionId(p->h, &s) && s == con) return true;
+    return yr_ipc_peer_ok(p) || yr_ipc_peer_is_elevated(p);
+}
+
 /* the client's token (impersonated for a moment), or its linked one when UAC filtered it: in Administrators? */
 bool yr_ipc_peer_is_admin(yr_ipc *p) {
     if (!p || !p->server || !ImpersonateNamedPipeClient(p->h)) return false;

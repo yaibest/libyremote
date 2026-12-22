@@ -5,6 +5,9 @@
 #endif
 #include <windows.h>
 #include <aclapi.h>
+#include <initguid.h>
+#include <knownfolders.h>
+#include <shlobj.h>
 #include <stdbool.h>
 #include <sddl.h>
 #include "yremote/base/yrutil.h"
@@ -85,6 +88,13 @@ long long yr_file_size(const char *path) {
     BOOL ok = w && GetFileAttributesExW(w, GetFileExInfoStandard, &a) && !(a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
     free(w);
     return ok ? (long long)(((unsigned long long)a.nFileSizeHigh << 32) | a.nFileSizeLow) : -1;
+}
+
+void yr_program_data_dir(char *out, size_t cap) {
+    PWSTR w = NULL;
+    if (SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, NULL, &w) != S_OK || !w || !WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL))
+        yb_snprintf(out, cap, "C:\\ProgramData");
+    CoTaskMemFree(w);
 }
 
 void yr_downloads_dir(char *out, size_t cap) {

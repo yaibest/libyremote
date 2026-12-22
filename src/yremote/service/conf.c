@@ -35,6 +35,8 @@ bool yr_conf_load(const char *dir, yr_conf *c) {
     yb_snprintf(c->npf_dir, sizeof c->npf_dir, "%s/host-npf", c->dir);
     yb_snprintf(p, sizeof p, "%s/agent-as-user", c->dir);
     c->agent_as_user = yr_exists(p) != 0;
+    yb_snprintf(p, sizeof p, "%s/owner-no-password", c->dir);
+    c->owner_free = yr_exists(p) != 0;
     yb_snprintf(p, sizeof p, "%s/direct-key", c->dir);
     f = yr_fopen(p, "rb");
     if (f) {
@@ -74,8 +76,9 @@ void yr_conf_service_dir(char *out, size_t cap) {
     const char *d = getenv("YREMOTE_SERVICE_DIR");
     if (d && *d) { yb_snprintf(out, cap, "%s", d); return; }
 #ifdef _WIN32
-    const char *pd = getenv("ProgramData");
-    yb_snprintf(out, cap, "%s\\%s", pd && *pd ? pd : "C:\\ProgramData", sys_dir());
+    char pd[600];   /* (asked of the system: the environment is whoever's started this) */
+    yr_program_data_dir(pd, sizeof pd);
+    yb_snprintf(out, cap, "%s\\%s", pd, sys_dir());
 #elif defined(__APPLE__)
     yb_snprintf(out, cap, "/Library/Application Support/%s", sys_dir());
 #else
@@ -94,8 +97,22 @@ void yr_conf_agent_pipe(const char *dir, char *out, size_t cap) {
         yb_snprintf(out, cap, "%s-agent-%08x", yr_ident_get()->id, h);
     } else yb_snprintf(out, cap, "%s-agent", yr_ident_get()->id);
 #else
-    yb_snprintf(out, cap, "%s/agent.sock", dir);
+    /* (the installed service's: the session process is the person's LaunchAgent, which cannot enter root's 0700 folder;
+     * who connects is checked, ipc.h yr_ipc_peer_is_console_agent) */
+    const char *d = getenv("YREMOTE_SERVICE_DIR");
+    char sd[1100];
+    yr_conf_service_dir(sd, sizeof sd);
+    if (!(d && *d) && !strcmp(dir, sd)) yb_snprintf(out, cap, "/var/run/%s-agent.sock", yr_ident_get()->id);
+    else yb_snprintf(out, cap, "%s/agent.sock", dir);
 #endif
+}
+
+bool yr_conf_set_owner_free(const char *dir, bool on) {
+    char p[1100];
+    yb_snprintf(p, sizeof p, "%s/owner-no-password", dir);
+    if (!on) { yr_remove(p); return !yr_exists(p); }
+    FILE *f = yr_fopen(p, "wb");
+    return f && fclose(f) == 0;
 }
 
 bool yr_conf_rekey_ask(const char *dir) {

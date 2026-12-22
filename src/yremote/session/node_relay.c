@@ -40,7 +40,9 @@ typedef struct {
     size_t nq, qbytes;
     uv_cond_t wcv;
     uint32_t gen;                  /* counts its attachments: a late reply to the one before is dropped */
-    bool admin;                    /* an administrator's window: may log the service into an account (REQUEST) */
+    bool admin;                    /* an administrator's window: may read the service's account (REQUEST) */
+    bool elevated;                 /* with an administrator's rights now: may change it (login, logout) */
+    bool console;                  /* the person at this computer: may read and renew the temporary code (PAIRING) */
 } client;
 
 typedef struct { uint32_t id; uint8_t kind; uint8_t owner; } owned;
@@ -56,6 +58,7 @@ struct yr_relay {
     owned own[OWNED];
     bool closing;
     bool has_pw;
+    bool owner_free;               /* the owner's devices need no password */
     uint8_t conf[48];              /* salt + key */
     uint64_t events, calls, overflows, refused;
 };
@@ -319,10 +322,10 @@ static void request_back(void *u, bool ok, const char *reply_json) {
     free(b);
 }
 
-static bool request_allowed(const char *type) {   /* (what a window or the session process may ask the service's node) */
-    static const char *const ok[] = { "account_login", "account_logout", "account_get", "device_list" };
-    for (size_t i = 0; i < sizeof ok / sizeof ok[0]; i++) if (!strcmp(type, ok[i])) return true;
-    return false;
+/* what a window or the session process may ask the service's node: 0 not, 1 reading, 2 changing whose this computer is */
+static int request_kind(const char *type) {
+    if (!strcmp(type, "account_get") || !strcmp(type, "device_list")) return 1;
+    return !strcmp(type, "account_login") || !strcmp(type, "account_logout") ? 2 : 0;
 }
 
 static bool check(yr_relay *r, int ci, uint8_t kind, uint32_t id) {
@@ -438,6 +441,10 @@ static void serve(yr_relay *r, int ci, const yr_np_msg *m) {
     case YR_NP_PAIRING: {   /* (the temporary code: the person at this computer reads it to the viewer, or renews it) */
         char pw[160] = "";
         int rc;
+        uv_mutex_lock(&r->lock);
+        bool here = agent || r->c[ci].console;
+        uv_mutex_unlock(&r->lock);
+        if (!here) { refuse(r); reply(r, ci, m->id, NPF_EFORBIDDEN, 0, 0, 0, NULL, 0); break; }   /* (another user of this computer: V8) */
         if (m->f1) {
             if (m->len >= 8 && m->len < sizeof pw) { memcpy(pw, m->data, m->len); pw[m->len] = 0; rc = yr_node_pairing_set(n, pw); }
             else rc = NPF_EINVAL;
@@ -453,9 +460,12 @@ static void serve(yr_relay *r, int ci, const yr_np_msg *m) {
         const char *type = (const char *)m->data;
         size_t tl = m->len ? strnlen(type, m->len) : 0;
         uv_mutex_lock(&r->lock);
-        bool may = agent || r->c[ci].admin;   /* (an account owns this computer: only an administrator chooses it) */
+        /* (an account owns this computer: an administrator chooses it, and shows it with UAC / the password first: a
+         * program of theirs running without must not log an attacker's account in, security-review-2 V3) */
+        int kind = m->len && tl < m->len && tl <= 31 ? request_kind(type) : 0;
+        bool may = kind == 2 ? r->c[ci].elevated : agent || r->c[ci].admin || r->c[ci].elevated;
         uv_mutex_unlock(&r->lock);
-        if (!may || !m->len || tl >= m->len || tl > 31 || !request_allowed(type)) {
+        if (!may || !kind) {
             refuse(r);
             reply(r, ci, m->id, NPF_EFORBIDDEN, 0, 0, 0, NULL, 0);
             break;
@@ -591,7 +601,9 @@ static void reap(yr_relay *r, int ci) {
     uv_mutex_unlock(&r->lock);
 }
 
-static void start(yr_relay *r, int ci, yr_ipc *p, bool admin) {
+static void start(yr_relay *r, int ci, yr_ipc *p) {
+    bool admin = ci != AGENT && yr_ipc_peer_is_admin(p), elevated = ci != AGENT && yr_ipc_peer_is_elevated(p),
+         here = ci != AGENT && yr_ipc_peer_is_console(p);
     uv_mutex_lock(&r->lock);
     client *c = &r->c[ci];
     uint32_t gen = c->gen;   /* (kept over the reset: a late reply to the one before must not match) */
@@ -600,16 +612,19 @@ static void start(yr_relay *r, int ci, yr_ipc *p, bool admin) {
     c->live = true;
     c->gen = gen + 1;
     c->admin = admin;
+    c->elevated = elevated;
+    c->console = here;
     c->p = p;
     uv_cond_init(&c->wcv);
     r->args[ci].r = r;
     r->args[ci].ci = ci;
     bool has = r->has_pw;
+    bool of = r->owner_free;
     uint8_t conf[48];
     memcpy(conf, r->conf, sizeof conf);
     uv_mutex_unlock(&r->lock);
     /* (first: the session process gets the access password; a window only that the service is there) */
-    if (ci == AGENT) ev_to(r, AGENT, YR_NP_EV_CONF, 0, 0, 0, 0, has, 0, has ? conf : NULL, has ? sizeof conf : 0);
+    if (ci == AGENT) ev_to(r, AGENT, YR_NP_EV_CONF, of, 0, 0, 0, has, 0, has ? conf : NULL, has ? sizeof conf : 0);
     else ev_to(r, ci, YR_NP_EV_CONF, 0, 0, 0, 0, 0, 0, NULL, 0);
     uv_thread_create(&c->writer, writer_run, &r->args[ci]);
     uv_thread_create(&c->reader, reader_run, &r->args[ci]);
@@ -621,7 +636,7 @@ void yr_relay_attach(yr_relay *r, yr_ipc *p) {
     uv_mutex_unlock(&r->lock);
     if (old) { yr_ipc_shutdown(old); yr_relay_wait_detached(r, 5000); }
     reap(r, AGENT);
-    start(r, AGENT, p, false);
+    start(r, AGENT, p);
 }
 
 bool yr_relay_attach_ui(yr_relay *r, yr_ipc *p) {
@@ -631,7 +646,7 @@ bool yr_relay_attach_ui(yr_relay *r, yr_ipc *p) {
     for (int i = 1; i <= YR_RELAY_CLIENTS && ci < 0; i++) if (!r->c[i].used) ci = i;
     uv_mutex_unlock(&r->lock);
     if (ci < 0) { yr_ipc_close(p); return false; }   /* (full: this window opens its own instance) */
-    start(r, ci, p, yr_ipc_peer_is_admin(p));
+    start(r, ci, p);
     return true;
 }
 
@@ -669,8 +684,9 @@ yr_relay *yr_relay_open(const yr_node_cfg *c, char *err, size_t errcap) {
     return r;
 }
 
-void yr_relay_set_conf(yr_relay *r, bool has_pw, const uint8_t salt[16], const uint8_t key[32]) {
+void yr_relay_set_conf(yr_relay *r, bool has_pw, const uint8_t salt[16], const uint8_t key[32], bool owner_free) {
     uv_mutex_lock(&r->lock);
+    r->owner_free = owner_free;
     r->has_pw = has_pw;
     if (has_pw) { memcpy(r->conf, salt, 16); memcpy(r->conf + 16, key, 32); }
     uv_mutex_unlock(&r->lock);

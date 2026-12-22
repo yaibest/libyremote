@@ -82,6 +82,7 @@ void test_session_relay(void) {
     if (l) uv_thread_join(&th);
     yr_ipc *srv = a.p;
     CHECK(cli && srv);
+    bool elevated = srv && yr_ipc_peer_is_elevated(srv);   /* (run as root, or over ssh as an administrator: may log in) */
     if (srv) CHECK(yr_relay_attach_ui(r, srv));
     if (cli) {
         put(cli, YR_NP_SEND, 0, 12345);          /* a channel it never had */
@@ -100,12 +101,24 @@ void test_session_relay(void) {
             size_t n = yr_np_write(&m, b, sizeof b);
             yr_ipc_write(cli, b, n);
         }
+        {   /* the account the service is in: not for a window without an administrator's rights now (V3); a code read by
+             * this computer's own person is fine (V8) */
+            yr_np_msg m = { 0 };
+            m.op = YR_NP_REQUEST;
+            m.id = 4;
+            static const char d[] = "account_login\0{\"login\":\"x\",\"password\":\"y\"}";
+            m.data = (const uint8_t *)d;
+            m.len = sizeof d - 1;
+            uint8_t b[128];
+            size_t n = yr_np_write(&m, b, sizeof b);
+            yr_ipc_write(cli, b, n);
+        }
         yr_sleep_us(300000);
     }
     yr_relay_stats st;
     yr_relay_stats_get(r, &st);
     CHECK_EQ(st.windows, 1);
-    CHECK(st.refused >= 6);
+    CHECK_EQ(st.refused, elevated ? 6 : 7);
     if (cli) yr_ipc_close(cli);   /* (the window goes: the relay forgets it) */
     yr_sleep_us(200000);
     yr_relay_stats_get(r, &st);

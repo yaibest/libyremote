@@ -51,7 +51,8 @@ bool yr_svc_dispatch(const char *name, int (*run)(void), void (*stop)(void)) {
     return StartServiceCtrlDispatcherA(t) != 0;   /* (false: ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, a console run) */
 }
 
-bool yr_svc_install(const char *name, const char *display, const char *exe, char *err, size_t errcap) {
+bool yr_svc_install(const char *name, const char *display, const char *exe, const char *agent_exe, char *err, size_t errcap) {
+    (void)agent_exe;
     SC_HANDLE m = OpenSCManagerA(NULL, NULL, SC_MANAGER_CREATE_SERVICE);
     if (!m) { yb_snprintf(err, errcap, "the service manager: %lu (an administrator?)", GetLastError()); return false; }
     char cmd[1200];

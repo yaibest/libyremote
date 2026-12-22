@@ -14,8 +14,8 @@
 #include <grp.h>
 #include <pwd.h>
 #ifdef __APPLE__
-#include <libproc.h>
-#include <mach-o/dyld.h>
+#include <Security/Security.h>
+#include <bsm/libbsm.h>
 #include <sys/ucred.h>
 #endif
 
@@ -155,19 +155,66 @@ void yr_ipc_close(yr_ipc *p) {
     free(p);
 }
 
+/* the other end's user; false when the system does not say */
+static bool peer_uid(yr_ipc *p, uid_t *uid) {
+#if defined(__APPLE__) || defined(__FreeBSD__)
+    gid_t gid;
+    return getpeereid(p->fd, uid, &gid) == 0;
+#else
+    struct ucred cr;
+    socklen_t cl = sizeof cr;
+    if (getsockopt(p->fd, SOL_SOCKET, SO_PEERCRED, &cr, &cl) < 0) return false;
+    *uid = cr.uid;
+    return true;
+#endif
+}
+
+static bool console_uid(uid_t uid) {   /* (the person at the console) */
+    struct stat st;
+    return stat("/dev/console", &st) == 0 && st.st_uid == uid;
+}
+
+bool yr_ipc_peer_is_elevated(yr_ipc *p) {
+    uid_t uid;
+    return p && peer_uid(p, &uid) && uid == 0;
+}
+
+bool yr_ipc_peer_is_console(yr_ipc *p) {
+    uid_t uid;
+    return p && peer_uid(p, &uid) && (uid == 0 || uid == geteuid() || console_uid(uid));
+}
+
+#ifdef __APPLE__
+/* the peer's running code meets this program's own designated requirement (its identifier and its developer; ad hoc:
+ * this very build), found by its audit token: a process id could be another's by the time it is looked at */
+static bool same_program(int fd) {
+    audit_token_t tok;
+    socklen_t tl = sizeof tok;
+    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &tok, &tl) != 0 || tl != sizeof tok) return false;
+    CFDataRef d = CFDataCreate(NULL, (const UInt8 *)&tok, sizeof tok);
+    const void *k = kSecGuestAttributeAudit, *v = d;
+    CFDictionaryRef at = CFDictionaryCreate(NULL, &k, &v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    SecCodeRef me = NULL, it = NULL;
+    SecStaticCodeRef st = NULL;
+    SecRequirementRef rq = NULL;
+    bool ok = SecCodeCopySelf(kSecCSDefaultFlags, &me) == errSecSuccess && SecCodeCopyStaticCode(me, kSecCSDefaultFlags, &st) == errSecSuccess &&
+              SecCodeCopyDesignatedRequirement(st, kSecCSDefaultFlags, &rq) == errSecSuccess &&
+              SecCodeCopyGuestWithAttributes(NULL, at, kSecCSDefaultFlags, &it) == errSecSuccess &&
+              SecCodeCheckValidity(it, kSecCSDefaultFlags, rq) == errSecSuccess;
+    if (rq) CFRelease(rq);
+    if (st) CFRelease(st);
+    if (it) CFRelease(it);
+    if (me) CFRelease(me);
+    CFRelease(at);
+    CFRelease(d);
+    return ok;
+}
+#endif
+
 bool yr_ipc_peer_is_console_agent(yr_ipc *p) {
 #ifdef __APPLE__
     uid_t uid;
-    gid_t gid;
-    if (getpeereid(p->fd, &uid, &gid) < 0) return false;
-    struct stat st;
-    if (stat("/dev/console", &st) != 0 || st.st_uid != uid) return false;   /* (the person at the console) */
-    pid_t pid = 0;
-    socklen_t pl = sizeof pid;
-    if (getsockopt(p->fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &pl) != 0 || pid <= 0) return false;
-    char theirs[PROC_PIDPATHINFO_MAXSIZE], mine[PROC_PIDPATHINFO_MAXSIZE];
-    if (proc_pidpath(pid, theirs, sizeof theirs) <= 0 || proc_pidpath(getpid(), mine, sizeof mine) <= 0) return false;
-    return strcmp(theirs, mine) == 0;   /* (this same program: a LaunchAgent of ours, not any process of the person) */
+    return peer_uid(p, &uid) && console_uid(uid) && same_program(p->fd);
 #else
     return yr_ipc_peer_ok(p);
 #endif

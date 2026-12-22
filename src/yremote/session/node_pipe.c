@@ -47,7 +47,7 @@ struct yr_npipe {
     size_t nev, evbytes;
     bool lost, stop;
     bool hold;                     /* hooks wait (yr_npipe_release) */
-    bool conf, has_pw;             /* the service's settings came */
+    bool conf, has_pw, owner_free; /* the service's settings came */
     uint8_t salt[16], key[32];
     uv_cond_t confcv;
     uv_thread_t reader, hooker;
@@ -100,6 +100,7 @@ static void reader_run(void *arg) {
         if (m.op == YR_NP_EV_CONF) {
             n->conf = true;
             n->has_pw = m.f1 && m.len == 48;
+            n->owner_free = m.a != 0;
             if (n->has_pw) { memcpy(n->salt, m.data, 16); memcpy(n->key, m.data + 16, 32); }
             uv_cond_broadcast(&n->confcv);
             uv_mutex_unlock(&n->lock);
@@ -207,10 +208,11 @@ yr_npipe *yr_npipe_open(const char *name, const yr_node_hooks *hooks, void *u, b
     return n;
 }
 
-bool yr_npipe_conf(yr_npipe *n, bool *has_pw, uint8_t salt[16], uint8_t key[32]) {
+bool yr_npipe_conf(yr_npipe *n, bool *has_pw, uint8_t salt[16], uint8_t key[32], bool *owner_free) {
     uv_mutex_lock(&n->lock);
     bool c = n->conf;
     *has_pw = n->has_pw;
+    *owner_free = n->owner_free;
     if (n->has_pw) { memcpy(salt, n->salt, 16); memcpy(key, n->key, 32); }
     uv_mutex_unlock(&n->lock);
     return c;

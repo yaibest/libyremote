@@ -32,6 +32,9 @@ int unit_failures, unit_checks;
     X(policy_ltr)         \
     X(policy_vstate)      \
     X(session_auth)     \
+    X(proto_access)       \
+    X(os_progdir)         \
+    X(service_conf)       \
     X(proto_grants)       \
     X(proto_grant_msgs)   \
     X(scene_ack)          \

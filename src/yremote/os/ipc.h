@@ -31,13 +31,20 @@ int yr_ipc_read(yr_ipc *p, void *buf, size_t len);
 int yr_ipc_write(yr_ipc *p, const void *buf, size_t len);
 /* the peer is root / SYSTEM, or the same user as this process */
 bool yr_ipc_peer_ok(yr_ipc *p);
-/* POSIX: the peer runs as the user logged in at the console and is this same program (a LaunchAgent of ours in the
+/* POSIX: the peer runs as the user logged in at the console and is this same program (macOS: signed as this one, by
+ * its audit token: the service runs a copy of its own, so not by its path) (a LaunchAgent of ours in the
  * person's session, host.md); Windows: as yr_ipc_peer_ok */
 bool yr_ipc_peer_is_console_agent(yr_ipc *p);
+/* the peer is the person at this computer's screen (POSIX: /dev/console's owner; Windows: in the console's session),
+ * or one yr_ipc_peer_ok or yr_ipc_peer_is_elevated passes */
+bool yr_ipc_peer_is_console(yr_ipc *p);
+/* the peer has an administrator's rights now: root, or a token in Administrators that is not UAC's filtered one. What
+ * may change who owns this computer (its account): an administrator's ordinary window may not (security-review-2 V3) */
+bool yr_ipc_peer_is_elevated(yr_ipc *p);
 /* the peer's process id (0 unknown) */
 unsigned long yr_ipc_peer_pid(yr_ipc *p);
 /* the other end is an administrator of this computer: root or the admin group (POSIX); a member of Administrators,
- * elevated or not (Windows: its linked token). What may log the service into an account (docs/security-review.md) */
+ * elevated or not (Windows: its linked token). What may ask for one-time grants (granted.h) and read the account */
 bool yr_ipc_peer_is_admin(yr_ipc *p);
 void yr_ipc_shutdown(yr_ipc *p);   /* ends blocked reads and writes (any thread); yr_ipc_close after */
 void yr_ipc_close(yr_ipc *p);

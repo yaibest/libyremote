@@ -40,7 +40,7 @@ static bool write_plist(const char *path, const char *label, const char *exe, co
 }
 #endif
 
-bool yr_svc_install(const char *name, const char *display, const char *exe, char *err, size_t errcap) {
+bool yr_svc_install(const char *name, const char *display, const char *exe, const char *agent_exe, char *err, size_t errcap) {
     (void)name; (void)display;
 #ifdef __APPLE__
     const char *lb = yr_ident_get()->label;
@@ -50,9 +50,11 @@ bool yr_svc_install(const char *name, const char *display, const char *exe, char
     yb_snprintf(sl, sizeof sl, "%s.service", lb);
     yb_snprintf(al, sizeof al, "%s.agent", lb);
     if (!write_plist(sp, sl, exe, "--service", "", err, errcap)) return false;
-    if (!write_plist(ap, al, exe, "--agent", "<key>LimitLoadToSessionType</key><array><string>Aqua</string></array>\n",
+    if (!write_plist(ap, al, agent_exe ? agent_exe : exe, "--agent", "<key>LimitLoadToSessionType</key><array><string>Aqua</string></array>\n",
                      err, errcap))
         return false;
+    yb_snprintf(cmd, sizeof cmd, "launchctl bootout 'system/%s' 2>/dev/null", sl);   /* (an earlier one: this one from now on) */
+    if (system(cmd) == 0) sleep(1);
     yb_snprintf(cmd, sizeof cmd, "launchctl bootstrap system '%s'", sp);
     if (system(cmd) != 0) {
         yb_snprintf(err, errcap, "launchctl bootstrap failed");
@@ -60,7 +62,7 @@ bool yr_svc_install(const char *name, const char *display, const char *exe, char
     }
     return true;
 #else
-    (void)exe;
+    (void)exe; (void)agent_exe;
     yb_snprintf(err, errcap, "no service on this system yet");
     return false;
 #endif

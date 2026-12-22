@@ -76,7 +76,9 @@ typedef struct {
     bool screen_check;              /* the source is the screen: no Screen Recording permission (macOS), a viewer is refused
                                      * at once ({"why":"screen"}) instead of waiting on the system's prompt */
     bool trust_owner;               /* a caller logged in to this computer's owner account (the platform's) gets in without
-                                     * the password or the decide hook: the same person's other computer (plans/08 Y4) */
+                                     * the decide hook: the same person's other computer (plans/08 Y4); with an access
+                                     * password set it gives that too, unless owner_free (security-review-2 V2) */
+    bool owner_free;                /* "my account's devices need no password", off by default */
     bool has_password;
     uint8_t pw_salt[16], pw_key[32];
     /* the session log (security.md "记录"): one JSON line when a viewer comes and when it goes; NULL none */
@@ -123,7 +125,7 @@ uint32_t yr_host_send_file(yr_host *h, const char *path);
 /* a clipboard image or copied file (flags YR_FILE_CLIP_*) to every viewer with the clipboard granted: how many took it */
 int yr_host_send_clip(yr_host *h, const char *path, uint16_t flags);
 /* the access password changed (or came late: a session process gets it from the service) */
-void yr_host_set_access(yr_host *h, bool has, const uint8_t salt[16], const uint8_t key[32]);
+void yr_host_set_access(yr_host *h, bool has, const uint8_t salt[16], const uint8_t key[32], bool owner_free);
 /* the reason the viewers are told when the host closes (YR_BYE_UPDATE: they come back; default YR_BYE_HOST) */
 void yr_host_set_bye(yr_host *h, int reason);
 /* this computer's clipboard changed: its text to every viewer with the clipboard granted */

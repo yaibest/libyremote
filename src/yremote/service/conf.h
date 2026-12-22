@@ -19,6 +19,7 @@ typedef struct {
     char key[64];                 /* the direct key (made once, 12 characters) */
     bool has_pw;
     uint8_t pw_salt[YR_SALT], pw_key[YR_PWKEY];
+    bool owner_free;              /* <dir>/owner-no-password is there: the owner account's devices need no access password */
     char log_path[1100];
     char npf_dir[1100];           /* libnpf's identity: <dir>/host-npf */
     bool agent_as_user;           /* <dir>/agent-as-user is there: the session process as the person when it can */
@@ -34,6 +35,9 @@ bool yr_conf_rekey_take(const char *dir);
 
 /* the access password: a new salt, its key into <dir>/access (written aside, renamed), and into c when given */
 bool yr_conf_set_password(const char *dir, const char *pw, size_t len, yr_conf *c);
+
+/* "my account's devices need no access password" on or off (security.md; off by default) */
+bool yr_conf_set_owner_free(const char *dir, bool on);
 
 /* the service's folder: YREMOTE_SERVICE_DIR, else %ProgramData%\<sys_dir> / /Library/Application Support/<sys_dir>
  * (yr_ident: "yremote" for YRemote); the pipes are named after yr_ident's id */

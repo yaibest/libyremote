@@ -36,8 +36,8 @@ enum {
     YR_NP_ACCOUNT,          /* = -> a low, b high: the account logged in on the service's node (0 none) */
     YR_NP_PAIRING,          /* = f1 0: get -> rc, data the pairing password; f1 1: set to data -> rc */
     YR_NP_REQUEST,          /* = f1 key proof, data type NUL json -> rc (0 sent), f2 ok, data the reply ("" none):
-                             *   a platform request on the service's node, only account_login, account_logout,
-                             *   account_get, device_list; answered when the platform answers (10 s at most waited) */
+                             *   a platform request on the service's node: account_get, device_list
+                             *   (an administrator's), account_login, account_logout (one with the rights now); answered when the platform answers (10 s at most waited) */
     YR_NP_REPLY = 32,       /* service -> agent: rc, a, b, f1, data as the call says */
     /* service -> agent: the node's hooks */
     YR_NP_EV_SESSION = 40,  /* a session, f1 up */
@@ -48,7 +48,8 @@ enum {
     YR_NP_EV_MEDIA_FRAME,   /* a media, b frame number, c lost before, f1 key, data */
     YR_NP_EV_MEDIA_CLOSED,  /* a media */
     YR_NP_EV_SERVICE_END,   /* a service */
-    YR_NP_EV_CONF,          /* the first message after attaching: f1 has a password, data salt (16) + key (32) */
+    YR_NP_EV_CONF,          /* the first message after attaching: f1 has a password, data salt (16) + key (32); a the owner's
+                             * devices need none */
     YR_NP_EV_ANSWERED,      /* a service, rc, b channel, data the host's body */
     YR_NP_EV_CHANNEL_OPEN,  /* a session, b service, c channel, d tag */
     YR_NP_EV_MEDIA_OPEN,    /* a session, b service, c media, d tag */
