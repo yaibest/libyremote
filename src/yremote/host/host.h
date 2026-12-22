@@ -1,0 +1,130 @@
+/* The host engine (docs/design/architecture.md): takes viewers' requests on a node, decides what each may do, encodes
+ * the source's pictures per viewer (tier, rate, LTR recovery of video.md), sends them, and takes their input.
+ *
+ * Threads: node hooks (libnpf's thread), the source's frames (its thread), the encoder's output (its thread), and a
+ * tick thread (every 250 ms: tiers, rates, heartbeats). Each connection's state is under the engine's one lock; nothing
+ * slow runs under it (encoding is asynchronous: the frame is handed over and the lock released). */
+#ifndef YR_HOST_H
+#define YR_HOST_H
+
+#include "yremote/proto/caps.h"
+#include "yremote/proto/scroll.h"
+#include "yremote/proto/input.h"
+#include "yremote/os/audio.h"
+#include "yremote/session/node.h"
+#include "yremote/session/xfer.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define YR_HOST_CONNS 4             /* viewers at once (architecture.md "上限"); the fifth is refused */
+
+/* a source of pictures: the screen (os/capture_*), or the lab's synthetic one */
+typedef void (*yr_source_fn)(void *u, void *image, uint64_t t_capture);   /* image: the system's, lent for the call */
+typedef struct yr_source {
+    /* starts sending pictures of display `display` fitted into max_w x max_h (0: no limit that way) and fps a second;
+     * 0, or -1 (err) */
+    int (*start)(struct yr_source *s, int display, uint16_t max_w, uint16_t max_h, uint16_t fps, yr_source_fn fn, void *u,
+                 char *err, size_t cap);
+    /* the running source fitted into another box, without a restart: 0, or -1 (NULL, or it cannot: stopped and started) */
+    int (*resize)(struct yr_source *s, uint16_t max_w, uint16_t max_h);
+    void (*stop)(struct yr_source *s);
+    int (*displays)(struct yr_source *s, yr_display *out, int max);
+    /* the size of the pictures sent since the last start */
+    void (*size)(struct yr_source *s, uint16_t *w, uint16_t *h);
+    /* the parts that moved into the picture being handed to fn (called inside fn): os/capture.h's; NULL never says */
+    int (*moves)(struct yr_source *s, yr_move *out, int max);
+    void *impl;
+} yr_source;
+
+/* a source of sound (os/audio.h's capture, or the lab's tone): 48 kHz stereo floats to fn */
+typedef struct yr_audio_source {
+    int (*start)(struct yr_audio_source *s, yr_audio_fn fn, void *u, char *err, size_t cap);   /* 0, or -1 (err) */
+    void (*stop)(struct yr_audio_source *s);
+    void *impl;
+} yr_audio_source;
+
+typedef struct yr_host yr_host;
+
+typedef struct {
+    /* the permissions a viewer gets: 0 refuses. peer: libnpf's name for it (a number or a key). May block (a prompt)
+     * up to 30 s: it runs on its own thread, not libnpf's */
+    unsigned (*decide)(void *u, const yr_hello *h, const char *peer);
+    /* a peer this computer trusts (the person ticked "don't ask again" once): its grant, 0 not trusted. Asked before the
+     * access password and decide (any thread: libnpf's); NULL none */
+    unsigned (*trusted)(void *u, const char *peer);
+    /* inject one input event (only called with YR_PERM_CONTROL granted); any thread */
+    void (*inject)(void *u, const yr_input *e);
+    /* a viewer with the clipboard granted sent its clipboard's text (len bytes, UTF-8 checked) */
+    void (*clip)(void *u, const char *text, size_t len);
+    /* a viewer came or went (for the indicator and the log) */
+    void (*viewers)(void *u, int count);
+    /* a file's progress, arrival or failure (session/xfer.h), from the files engine's thread */
+    void (*file)(void *u, const yr_xfer_ev *e);
+    void *u;
+} yr_host_hooks;
+
+typedef struct {
+    yr_node_cfg node;               /* (hooks and u are the engine's: left out) */
+    const char *name;               /* this computer's name, in the welcome */
+    yr_source *source;
+    yr_audio_source *audio;         /* NULL: what this computer plays (os/audio.h) */
+    yr_host_hooks hooks;
+    uint16_t max_fps;               /* 0: 60 */
+    /* the access password (security.md): set, every viewer needs it (no prompt then: unattended) */
+    bool screen_check;              /* the source is the screen: no Screen Recording permission (macOS), a viewer is refused
+                                     * at once ({"why":"screen"}) instead of waiting on the system's prompt */
+    bool trust_owner;               /* a caller logged in to this computer's owner account (the platform's) gets in without
+                                     * the password or the decide hook: the same person's other computer (plans/08 Y4) */
+    bool has_password;
+    uint8_t pw_salt[16], pw_key[32];
+    /* the session log (security.md "记录"): one JSON line when a viewer comes and when it goes; NULL none */
+    const char *log_path;
+    int fec;                        /* -1 automatic, 0 off, 1 on (default: on, ratio by tier) */
+    const char *files_dir;          /* files the viewers send land here: NULL the person's downloads */
+} yr_host_cfg;
+
+yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap);
+void yr_host_close(yr_host *h);
+yr_node *yr_host_node(yr_host *h);
+
+typedef struct {
+    int viewers;
+    /* the first viewer's, for the lab's lines */
+    int path, rtt_ms, tier;
+    uint32_t kbps, target_kbps, fps_cap, frame_cap;
+    uint64_t frames, bytes, keys, refreshes, busy, losses_told;
+    uint32_t libnpf_dropped, fec_recovered;
+    yr_tx_bytes tx;
+    /* one-way (sent -> acknowledged - srtt/2), ms, over the last second: p50 and max */
+    double oneway_p50, oneway_max, encode_p50;
+    /* every viewer's: the sound's and the pointer's bytes sent, silent sound frames not sent (plans/09 B1, B3) */
+    uint64_t audio_bytes, cursor_bytes, audio_skipped, video_bytes;
+} yr_host_stats;
+void yr_host_stats_get(yr_host *h, yr_host_stats *s);
+
+/* the viewers now (plans/11 T6: the window's banner): who, what each was given, what each asked, for how long */
+typedef struct {
+    int slot;                        /* for yr_host_drop */
+    char name[64];                   /* its device's name (its hello's) */
+    char peer[96];                   /* libnpf's name for it */
+    unsigned grant;                  /* YR_PERM_* */
+    bool mute, lock;                 /* it asked this computer's speakers muted, its screen locked at the end */
+    int seconds;
+} yr_host_viewer;
+int yr_host_viewers(yr_host *h, yr_host_viewer *out, int max);
+void yr_host_drop(yr_host *h, int slot);   /* that viewer's connection ended (at the next tick) */
+/* a file to the first viewer with files granted: its id, or 0 (none, the queue full) */
+uint32_t yr_host_send_file(yr_host *h, const char *path);
+/* a clipboard image or copied file (flags YR_FILE_CLIP_*) to every viewer with the clipboard granted: how many took it */
+int yr_host_send_clip(yr_host *h, const char *path, uint16_t flags);
+/* the access password changed (or came late: a session process gets it from the service) */
+void yr_host_set_access(yr_host *h, bool has, const uint8_t salt[16], const uint8_t key[32]);
+/* the reason the viewers are told when the host closes (YR_BYE_UPDATE: they come back; default YR_BYE_HOST) */
+void yr_host_set_bye(yr_host *h, int reason);
+/* this computer's clipboard changed: its text to every viewer with the clipboard granted */
+void yr_host_clip(yr_host *h, const char *text, size_t len);
+/* the pointer's kind now (base/codec.h's YR_CK_*): sent to the viewers when it changes, and to each new one */
+void yr_host_cursor(yr_host *h, int kind);
+
+#endif

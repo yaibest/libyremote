@@ -1,0 +1,95 @@
+#include "yremote/proto/recent.h"
+#include "yremote/base/yrutil.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <yyjson.h>
+
+/* a bounded copy of a JSON string field (cut at a character); "" when absent, not a string or not UTF-8 */
+static void field(yyjson_val *o, const char *key, char *out, size_t cap) {
+    yyjson_val *v = yyjson_obj_get(o, key);
+    out[0] = 0;
+    if (!yyjson_is_str(v)) return;
+    const char *s = yyjson_get_str(v);
+    size_t n = yyjson_get_len(v);
+    if (!yb_utf8_valid(s, n) || memchr(s, 0, n)) return;
+    n = yb_utf8_cut(s, n, cap - 1);
+    memcpy(out, s, n);
+    out[n] = 0;
+}
+
+bool yr_recent_parse(const char *json, size_t len, yr_recent_list *l) {
+    memset(l, 0, sizeof *l);
+    if (!json || len > YR_RECENT_FILE_MAX) return false;
+    yyjson_doc *doc = yyjson_read(json, len, 0);
+    if (!doc) return false;
+    yyjson_val *a = yyjson_doc_get_root(doc);
+    bool ok = yyjson_is_arr(a);
+    size_t i, n;
+    yyjson_val *o;
+    if (ok) yyjson_arr_foreach(a, i, n, o) {
+        if (l->n >= YR_RECENT_MAX) break;
+        if (!yyjson_is_obj(o)) continue;
+        yr_recent *e = &l->e[l->n];
+        field(o, "target", e->target, sizeof e->target);
+        if (!e->target[0]) continue;
+        field(o, "name", e->name, sizeof e->name);
+        if (!e->name[0]) yb_snprintf(e->name, sizeof e->name, "%s", e->target);
+        yyjson_val *t = yyjson_obj_get(o, "last");
+        e->last = yyjson_is_int(t) && !(yyjson_is_uint(t) && yyjson_get_uint(t) > (uint64_t)INT64_MAX) ? yyjson_get_sint(t) : 0;
+        if (e->last < 0) e->last = 0;
+        yyjson_val *p = yyjson_obj_get(o, "path");
+        int64_t pv = yyjson_is_int(p) ? yyjson_get_sint(p) : 0;
+        e->path = pv >= 0 && pv < 16 ? (int)pv : 0;
+        bool dup = false;   /* (a target listed twice: the first kept) */
+        for (int k = 0; k < l->n && !dup; k++) dup = !strcmp(l->e[k].target, e->target);
+        if (dup) memset(e, 0, sizeof *e);
+        else l->n++;
+    }
+    yyjson_doc_free(doc);
+    return ok;
+}
+
+size_t yr_recent_json(const yr_recent_list *l, char *out, size_t cap) {
+    yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *a = yyjson_mut_arr(d);
+    for (int i = 0; i < l->n && i < YR_RECENT_MAX; i++) {
+        yyjson_mut_val *o = yyjson_mut_obj(d);
+        yyjson_mut_obj_add_str(d, o, "name", l->e[i].name);
+        yyjson_mut_obj_add_str(d, o, "target", l->e[i].target);
+        yyjson_mut_obj_add_int(d, o, "last", l->e[i].last);
+        yyjson_mut_obj_add_int(d, o, "path", l->e[i].path);
+        yyjson_mut_arr_append(a, o);
+    }
+    yyjson_mut_doc_set_root(d, a);
+    size_t n = 0;
+    char *s = yyjson_mut_write(d, YYJSON_WRITE_PRETTY, &n);
+    yyjson_mut_doc_free(d);
+    if (!s) return 0;
+    size_t r = 0;
+    if (n < cap) { memcpy(out, s, n); out[n] = 0; r = n; }
+    free(s);
+    return r;
+}
+
+void yr_recent_touch(yr_recent_list *l, const char *name, const char *target, int64_t when, int path) {
+    if (!target || !target[0]) return;
+    int at = -1;
+    for (int i = 0; i < l->n && at < 0; i++) if (!strcmp(l->e[i].target, target)) at = i;
+    if (at < 0) at = l->n < YR_RECENT_MAX ? l->n++ : YR_RECENT_MAX - 1;   /* (full: the oldest, at the end, goes) */
+    yr_recent e;
+    memset(&e, 0, sizeof e);
+    yb_snprintf(e.name, sizeof e.name, "%s", name && name[0] ? name : target);
+    yb_snprintf(e.target, sizeof e.target, "%s", target);
+    e.last = when;
+    e.path = path;
+    memmove(&l->e[1], &l->e[0], (size_t)at * sizeof l->e[0]);
+    l->e[0] = e;
+}
+
+void yr_recent_forget(yr_recent_list *l, int i) {
+    if (i < 0 || i >= l->n) return;
+    memmove(&l->e[i], &l->e[i + 1], (size_t)(l->n - i - 1) * sizeof l->e[0]);
+    l->n--;
+    memset(&l->e[l->n], 0, sizeof l->e[0]);
+}

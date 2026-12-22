@@ -1,0 +1,119 @@
+/* The system encoder and decoder (os/video.h), and the heart of experiment E1: after frames are lost, a refresh from an
+ * acknowledged long-term reference decodes on a decoder that skipped the lost ones, and is much smaller than a key
+ * frame. Runs where there is a hardware encoder (macOS). */
+#include "unit.h"
+#include "yremote/base/yrutil.h"
+#include "yremote/os/time.h"
+#include "yremote/os/video.h"
+#include "yremote/proto/policy.h"
+
+#include <stdlib.h>
+
+#define W 1280
+#define H 720
+#define N 90
+
+typedef struct {
+    uint8_t *data;
+    size_t len;
+    uint8_t params[1024];
+    size_t params_len;
+    bool key, refresh, ltr;
+    uint32_t token;
+} outf;
+
+static outf outs[N + 8];
+static int nouts;
+
+static void got(void *u, const yr_venc_out *o) {
+    (void)u;
+    if (nouts >= N + 8) return;
+    outf *f = &outs[nouts++];
+    f->data = yb_malloc(o->len);
+    memcpy(f->data, o->data, o->len);
+    f->len = o->len;
+    f->params_len = o->params_len <= sizeof f->params ? o->params_len : 0;
+    if (f->params_len) memcpy(f->params, o->params, f->params_len);
+    f->key = o->key;
+    f->refresh = o->refresh;
+    f->ltr = o->ltr;
+    f->token = o->ltr_token;
+}
+
+/* an editor-like picture that scrolls a little every frame */
+static void paint(uint8_t *px, int seq) {
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            uint8_t *p = px + ((size_t)y * W + (size_t)x) * 4;
+            int line = (y + seq * 3) / 18, col = x / 9;
+            unsigned h = (unsigned)(line * 2654435761u) ^ (unsigned)(col * 40503u);
+            bool ink = col > 4 && col < 20 + (int)(h % 60) && ((y + seq * 3) % 18) > 4 && ((h >> 7) & 3) && (x % 9) > 1;
+            uint8_t v = ink ? (uint8_t)(160 + (h >> 12) % 90) : 28;
+            p[0] = v; p[1] = v; p[2] = ink ? (uint8_t)(v - 30) : 30; p[3] = 255;
+        }
+}
+
+static void run(uint8_t codec, const char *name) {
+    for (int i = 0; i < nouts; i++) free(outs[i].data);
+    nouts = 0;
+    yr_venc_cfg c = { codec, YR_CHROMA_420, W, H, 60, 8000, 0, 0, true };
+    char err[128] = "";
+    yr_venc *e = yr_venc_open(&c, got, NULL, err, sizeof err);
+    CHECK(e != NULL);
+    if (!e) { fprintf(stderr, "  %s: %s\n", name, err); return; }
+    bool ltr = yr_venc_has_ltr(e);
+    /* a decoder not fit for live viewing (a frame behind: Windows' HEVC) is checked for decoding only, not latency */
+    yr_codec_cap dc[4];
+    int ndc = yr_vdec_caps(dc, 4);
+    bool live = false;
+    for (int k = 0; k < ndc; k++) live |= dc[k].codec == codec && dc[k].hw;
+    uint8_t *px = yb_malloc((size_t)W * H * 4);
+    yr_vdec *d = yr_vdec_open(err, sizeof err);
+    int lost_from = 40, lost_to = 45, decoded = 0, failed = 0, refresh_at = -1;
+    size_t key_bytes = 0, refresh_bytes = 0, normal_bytes = 0;
+    int normal_n = 0;
+    for (int i = 0; i < N; i++) {
+        paint(px, i);
+        void *img = yr_image_from_bgra(px, W, H, W * 4);
+        int mode = i == 0 ? YR_ENC_KEY : i == lost_to ? YR_ENC_REF_LTR : YR_ENC_NORMAL;
+        CHECK_EQ(yr_venc_encode(e, img, yr_now_us(), 0, mode), 0);
+        yr_venc_flush(e);
+        yr_image_release(img);
+        if (nouts <= i) continue;
+        outf *f = &outs[i];
+        if (i >= lost_from && i < lost_to) continue;   /* (lost on the way) */
+        if (i == lost_to) { refresh_at = i; refresh_bytes = f->len; }
+        else if (f->key) key_bytes = f->len;
+        else if (i > 5) { normal_bytes += f->len; normal_n++; }
+        yr_vpic pic;
+        int r = yr_vdec_decode(d, codec, YR_CHROMA_420, f->params, f->params_len, f->data, f->len, &pic);
+        if (r == 0) { decoded++; yr_vdec_release(&pic); } else failed++;
+        if (f->ltr && i < lost_from) yr_venc_ack(e, f->token);   /* (the viewer got it before the loss) */
+    }
+    int ltr_frames = 0;
+    for (int i = 0; i < nouts; i++) ltr_frames += outs[i].ltr;
+    printf("  %s: LTR %s, %d LTR frames; key %zu B, refresh after the loss %zu B (%s), plain P %zu B; decoded %d, failed %d\n",
+           name, ltr ? "on" : "off", ltr_frames, key_bytes, refresh_bytes,
+           refresh_at >= 0 && outs[refresh_at].key ? "an IDR" : "from an LTR",
+           normal_n ? normal_bytes / (size_t)normal_n : 0, decoded, failed);
+    CHECK_EQ(nouts, N);
+    CHECK(outs[0].key && outs[0].params_len > 0);
+    CHECK(outs[lost_to].refresh);
+    CHECK(failed <= (live ? 0 : 1));                      /* (the refresh decoded on a decoder that skipped 5 frames) */
+    CHECK(decoded >= N - (lost_to - lost_from) - (live ? 0 : 1));
+    if (ltr) {
+        CHECK(ltr_frames > 0);
+        CHECK(!outs[lost_to].key);                        /* (a refresh from an LTR, not an IDR) */
+        CHECK(refresh_bytes * 2 < key_bytes);             /* (much smaller than a key frame) */
+    }
+    free(px);
+    yr_vdec_close(d);
+    yr_venc_close(e);
+}
+
+void test_video_codec(void) {
+    run(YR_CODEC_H264, "H.264");
+    run(YR_CODEC_HEVC, "HEVC");
+    for (int i = 0; i < nouts; i++) free(outs[i].data);
+    nouts = 0;
+}

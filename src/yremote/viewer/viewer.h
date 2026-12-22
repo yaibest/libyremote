@@ -1,0 +1,133 @@
+/* The viewer engine: connects to a host, says hello, receives the video, decides what to decode (proto/policy.h's
+ * viewer side), decodes on its own thread, acknowledges LTRs and frames, tells losses, and sends input. No CUI here:
+ * the picture goes to a callback (the app's mailbox, or the lab's counters).
+ *
+ * Threads: libnpf's (the hooks: frames are parsed and queued), the decoder's (decode, acks, the picture callback),
+ * and the caller's (input, view). The queue to the decoder is bounded (YR_DECODE_QUEUE): full, the oldest goes and a
+ * loss is told. */
+#ifndef YR_VIEWER_H
+#define YR_VIEWER_H
+
+#include "yremote/os/video.h"
+#include "yremote/proto/caps.h"
+#include "yremote/proto/input.h"
+#include "yremote/proto/scroll.h"
+#include "yremote/session/node.h"
+#include "yremote/session/xfer.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* frames waiting for the decoder. A lost packet holds back every frame behind it (the stream is in order) and they
+ * come at once when it is sent again: at 125 ms round trip a burst passed 16 and the drop cost another refresh
+ * (2026-12-19). 64 frames at most (32 MB): decoding a burst takes tens of ms */
+#define YR_DECODE_QUEUE 64
+/* a burst (the frames behind a lost packet come at once): a picture with this many still queued behind it is decoded
+ * (the next ones refer to it) and acknowledged but not handed to the screen; the newest is (plans/09 S3) */
+#define YR_CATCHUP_BEHIND 2
+
+enum { YR_VS_CONNECTING = 0, YR_VS_ASKING, YR_VS_LIVE, YR_VS_REFUSED, YR_VS_CLOSED };
+
+typedef struct {
+    uint32_t frame;
+    uint64_t t_capture_host, t_encoded_host;   /* the host's clock */
+    uint64_t t_recv, t_decoded;                /* this side's clock */
+    uint32_t input_seq;
+    double input_ms;                           /* the newest input this picture shows: sent -> decoded, ms (0: none new) */
+} yr_pic_meta;
+
+typedef struct {
+    void (*state)(void *u, int state, const char *why);
+    void (*welcome)(void *u, const yr_welcome *w);
+    void (*displays)(void *u);       /* the host's displays changed (yr_viewer_displays has the new list) */
+    /* a decoded picture: the callee owns pic (yr_vdec_release it) */
+    void (*picture)(void *u, yr_vpic *pic, const yr_pic_meta *m);
+    /* the host's clipboard text (len bytes, UTF-8 checked); on libnpf's thread */
+    void (*clip)(void *u, const char *text, size_t len);
+    /* the host's pointer kind (YR_CK_*); on libnpf's thread */
+    void (*cursor)(void *u, int kind);
+    /* a file's progress, arrival or failure (session/xfer.h), from the files engine's thread */
+    void (*file)(void *u, const yr_xfer_ev *e);
+    void *u;
+} yr_viewer_hooks;
+
+typedef struct {
+    yr_node_cfg node;                /* (hooks and u are the engine's) */
+    /* the host: direct (host, port, psk) or by number on the platform (number, password: once, to pair) */
+    const char *direct_host;
+    uint16_t direct_port;
+    const uint8_t *psk;
+    uint64_t number;
+    const char *password;
+    const char *name;                /* this device's name, in the host's prompt */
+    const char *access_password;     /* the host's access password, when it has one (NULL: none known) */
+    unsigned want;                   /* YR_PERM_* */
+    const char *files_dir;           /* files the host sends land here: NULL the person's downloads */
+    bool play_audio;                 /* with YR_PERM_AUDIO wanted: the sound to this computer's output */
+    uint16_t screen_w, screen_h;
+    float scale;
+    yr_viewer_hooks hooks;
+} yr_viewer_cfg;
+
+typedef struct yr_viewer yr_viewer;
+
+yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap);
+void yr_viewer_close(yr_viewer *v);
+int yr_viewer_state(yr_viewer *v);
+/* input (any thread): seq and ms are filled in here */
+void yr_viewer_input(yr_viewer *v, yr_input *e);
+void yr_viewer_view(yr_viewer *v, const yr_view *view);
+/* the host's displays as last told (at most max), the one shown in *current: their count (0 before the welcome) */
+int yr_viewer_displays(yr_viewer *v, yr_display *out, int max, int *current);
+/* show another of them (an index of that list); the host restarts its capture there */
+void yr_viewer_display(yr_viewer *v, int index);
+/* how far a wheel scrolls the part under it on the display shown, as the host learned (plans/10 X1): false none yet */
+bool yr_viewer_scroll_hint(yr_viewer *v, yr_scroll_hint *out);
+/* the sound's volume here (0..1; 0: none played), any thread */
+void yr_viewer_volume(yr_viewer *v, float gain);
+/* Ctrl+Alt+Del on the host (its welcome's YR_FEAT_SAS) */
+void yr_viewer_sas(yr_viewer *v);
+/* not in front: the host stops the picture, keeping this display (app.md "同时连多台") */
+void yr_viewer_pause(yr_viewer *v, bool pause);
+/* the picture area here in pixels (the window's points times its screen's scale): the host fits its capture into it,
+ * never larger than its display's own; 0 x 0 not said; YR_DIM_MAX x YR_DIM_MAX the display's own size (1:1). Sent when
+ * it changed */
+void yr_viewer_size(yr_viewer *v, uint16_t w, uint16_t h);
+/* the picture's quality (proto/caps.h's YR_Q_*: smooth, sharp, original); sent when it changed */
+void yr_viewer_mode(yr_viewer *v, int mode);
+int yr_viewer_mode_get(yr_viewer *v);
+/* the control center's asks (plans/11 T4, T5), sent with the view when they changed; the host does what its welcome's
+ * YR_FEAT_* say it can (yr_viewer_ask_get gives them) */
+typedef struct {
+    uint32_t cap_kbps;               /* 0: as the path allows */
+    uint16_t fps;                    /* 0: the tier's */
+    uint8_t chroma;                  /* proto/caps.h YR_VIEW_CH_* */
+    bool mute, lock;                 /* the host's speakers muted while connected; its screen locked at the end */
+} yr_view_ask;
+void yr_viewer_ask(yr_viewer *v, const yr_view_ask *a);
+void yr_viewer_ask_get(yr_viewer *v, yr_view_ask *a, unsigned *host_feat);
+/* this side's clipboard text to the host (it takes it only with the clipboard granted) */
+void yr_viewer_clip(yr_viewer *v, const char *text, size_t len);
+
+typedef struct {
+    int state, path, rtt_ms;
+    uint64_t frames_in, bytes_in, decoded, decode_failed, skipped, losses_told, queue_dropped, ltr_acks;
+    uint64_t caught_up;              /* decoded in a burst, not shown (YR_CATCHUP_BEHIND) */
+    double decode_p50;               /* received -> decoded, ms */
+    double input_p50, input_max;     /* input sent -> the first picture showing it decoded, ms */
+    uint64_t inputs_seen;
+    uint64_t sent, send_failed;      /* the decoder thread's sends on the main channel */
+    int send_rc;                     /* the last failure's NPF_E* */
+    uint64_t audio_packets, audio_lost;
+    double audio_rms;                /* the last packet's level (0..1) */
+    double audio_latency_ms;         /* host capture -> decoded + waiting to play (the same clock only) */
+    int audio_queued_ms;
+} yr_viewer_stats;
+void yr_viewer_stats_get(yr_viewer *v, yr_viewer_stats *s);
+
+/* a file to the host (files granted: the channel open): its id, or 0 (not a file, no files channel, the queue full) */
+uint32_t yr_viewer_send_file(yr_viewer *v, const char *path);
+/* a clipboard image or copied file (flags YR_FILE_CLIP_*): its id, or 0 */
+uint32_t yr_viewer_send_clip(yr_viewer *v, const char *path, uint16_t flags);
+
+#endif

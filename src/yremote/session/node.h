@@ -1,0 +1,144 @@
+/* One libnpf instance (docs/design/architecture.md "一台电脑一个 libnpf 实例"): direct connections (a pre-shared key,
+ * a UDP port: tests and the lab) or the platform (a node with a number; the platform's config JSON). It publishes the
+ * "yremote" app resource when it is to be controlled, makes the services, and opens the streams of transport.md.
+ *
+ * The hooks run on libnpf's thread, one at a time: they must not block (hand frames to a queue). Every other call may
+ * be made from any thread, but from another thread it WAITS for libnpf's thread to run it (yr_node_send_frame only
+ * queues): never call one holding a lock a hook also takes, or the two wait for each other (2026-12-19: the host's
+ * tick sent a ping under the engine's lock while libnpf's thread waited for that lock in a hook). Rules libnpf sets that shape the protocol: only the service's callee (the host) opens
+ * channels, both sides write on them; the caller (the viewer) opens media streams only in the slots the answer gave. */
+#ifndef YR_NODE_H
+#define YR_NODE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define YR_RESOURCE "yremote"
+#define YR_PROTO_NAME "yremote/1"
+
+/* the application's tags (transport.md "流") */
+enum { YR_TAG_VIDEO = 1, YR_TAG_VIDEO_LAST = 8, YR_TAG_CURSOR = 9, YR_TAG_INPUT = 10, YR_TAG_FILES = 11, YR_TAG_AUDIO = 12,
+       YR_TAG_MOVES = 13 /* the viewer's, in the slot the answer gives: the pointer's moves (proto/input.h) */ };
+
+typedef struct yr_node yr_node;
+
+typedef struct {
+    void (*session)(void *u, uint32_t session, bool up);
+    /* host: a viewer asks for the service; answer with yr_node_answer (now or later, within 60 s) */
+    void (*request)(void *u, uint32_t session, uint32_t service, const char *body_json);
+    /* viewer: the answer to yr_node_ask: main channel (0 when refused), the host's body */
+    void (*answered)(void *u, uint32_t service, int rc, uint32_t channel, const char *body_json);
+    void (*channel_open)(void *u, uint32_t session, uint32_t service, uint32_t channel, int tag);
+    void (*channel_data)(void *u, uint32_t channel, const void *buf, size_t len);
+    void (*channel_writable)(void *u, uint32_t channel);
+    void (*channel_closed)(void *u, uint32_t channel);
+    void (*media_open)(void *u, uint32_t session, uint32_t service, uint32_t media, int tag);
+    void (*media_frame)(void *u, uint32_t media, const void *buf, size_t len, uint32_t frame_no, bool key,
+                        uint32_t lost_before);
+    void (*media_closed)(void *u, uint32_t media);
+    void (*service_end)(void *u, uint32_t service);   /* (its main channel closed: viewer and host) */
+} yr_node_hooks;
+
+typedef struct {
+    const char *data_dir;          /* libnpf's identity and pins */
+    bool host;                     /* publish the resource and take requests */
+    /* direct (no platform): the host listens on direct_port; a viewer connects with yr_node_connect_direct */
+    uint16_t direct_port;
+    const uint8_t *psk;            /* 32 bytes */
+    /* the platform: its config (ycode-platform's JSON); NULL: direct only */
+    const char *platform_json;
+    size_t platform_len;
+    bool relays_only;              /* tests: never P2P */
+    const char *app_name, *app_ver;
+    /* a session process (host.md): no libnpf here, every call over the service's pipe of this name (os/ipc.h) */
+    const char *pipe;
+    bool pipe_hold;                /* the pipe's hooks wait for yr_node_pipe_release (settings first: yr_node_pipe_conf) */
+    const yr_node_hooks *hooks;
+    void *u;
+} yr_node_cfg;
+
+yr_node *yr_node_open(const yr_node_cfg *c, char *err, size_t errcap);
+void yr_node_close(yr_node *n);   /* not from a hook */
+
+/* peers: one session each, kept connected (libnpf reconnects); 0 on failure (err) */
+uint32_t yr_node_connect_direct(yr_node *n, const char *host, uint16_t port, const uint8_t psk[32], char *err, size_t errcap);
+uint32_t yr_node_connect_number(yr_node *n, uint64_t number, const char *password, char *err, size_t errcap);
+void yr_node_disconnect(yr_node *n, uint32_t peer);
+
+/* viewer: asks the session's host for the service; the answer comes to hooks.answered. 0 or an NPF_E* */
+int yr_node_ask(yr_node *n, uint32_t session, const char *body_json, uint32_t *service);
+/* host: answers a request; accept gives the viewer `nslots` media slots of `slot_tag`, the main channel in *channel */
+int yr_node_answer(yr_node *n, uint32_t service, bool accept, const char *body_json, int slot_tag, int nslots, uint32_t *channel);
+void yr_node_end(yr_node *n, uint32_t service);
+
+typedef struct {
+    int prio;                      /* 0 .. 3 */
+    int max_age_ms;                /* media: a frame older than this is not sent */
+    int fec;                       /* media: -1 automatic, 0 off, 1 on */
+    int fec_ratio;                 /* media: percent; 0 adaptive */
+    bool skip_holes;               /* media: the peer, receiving, skips a hole at once (the newest wins: the moves) */
+} yr_stream_opt;
+
+int yr_node_open_media(yr_node *n, uint32_t session, uint32_t service, int tag, const yr_stream_opt *o, uint32_t *media);
+int yr_node_open_channel(yr_node *n, uint32_t session, uint32_t service, int tag, int prio, uint32_t *channel);
+/* 0, NPF_EBUSY (the queue is full: drop this frame / wait for channel_writable), or another NPF_E* */
+int yr_node_send_frame(yr_node *n, uint32_t media, bool key, const void *buf, size_t len);
+int yr_node_send(yr_node *n, uint32_t channel, const void *buf, size_t len);
+void yr_node_close_media(yr_node *n, uint32_t media);
+void yr_node_close_channel(yr_node *n, uint32_t channel);
+
+/* Sender totals for a single media session. Not reported by the service pipe (zero). */
+typedef struct {
+    uint64_t total, payload, retrans, fec, probe, headers, padding;
+} yr_tx_bytes;
+
+typedef struct {
+    yr_tx_bytes tx;
+    uint32_t target_bytes_s;       /* what the congestion control lets the session send */
+    uint32_t srtt_ms, frames_dropped, fec_recovered, peer_delay_avg_ms, peer_jitter_ms;
+    bool capacity_short;
+    /* the path's bottleneck as the congestion control measured it (wire bytes/s, 0 none): kept while this side sends
+     * less (app_limited), what a burst after a still screen can start at (the host's rate: capacity_kbps) */
+    uint32_t bw_bytes_s, bw_age_ms;
+    bool app_limited;
+} yr_media_stats;
+bool yr_node_media_stats(yr_node *n, uint32_t media, yr_media_stats *s);
+
+typedef struct {
+    int path;                      /* proto/policy.h's YR_PATH_* */
+    int rtt_ms;                    /* -1 not known */
+    uint32_t peer;                 /* the peer this side connected to (yr_node_connect_*); 0: someone calling here */
+    bool owner;                    /* incoming: the caller is logged in to this computer's owner account (npf's role) */
+    uint64_t account;              /* incoming: the account the caller's credential named; 0 none */
+} yr_session_info;
+bool yr_node_session(yr_node *n, uint32_t session, yr_session_info *s);
+/* the peer's number (or key) as libnpf names it, "" when unknown */
+void yr_node_session_peer(yr_node *n, uint32_t session, char *out, size_t cap);
+
+/* platform: this node's number (0 none yet) and whether it is online */
+uint64_t yr_node_number(yr_node *n, bool *online);
+/* platform: the account logged in here (0 none): a host's owner, a viewer's account */
+uint64_t yr_node_account(yr_node *n);
+
+/* platform, a host: its pairing password (the temporary code a viewer gives the first time: number + code; libnpf pins
+ * the keys after, so later calls need none). 0 or an NPF_E* (*out "" then) */
+int yr_node_pairing_get(yr_node *n, char *out, size_t cap);
+/* a new one (8 .. 127 bytes): the old stops working for new pairings, the pinned peers are kept */
+int yr_node_pairing_set(yr_node *n, const char *password);
+
+/* platform requests (account_login, account_logout, device_list...: ycode-platform's CONTRACT.md): the reply's JSON
+ * ({"data":...} or {"error":...}) to fn on libnpf's thread, NULL when none came. key_proof: the login's. 0 or NPF_E* */
+typedef void (*yr_node_reply_fn)(void *u, bool ok, const char *reply);
+int yr_node_request(yr_node *n, const char *type, const char *json, bool key_proof, yr_node_reply_fn fn, void *u);
+
+/* a node over the pipe whose service went away (the session process ends) */
+bool yr_node_lost(yr_node *n);
+/* over the pipe: the service's access password settings (the first thing it sends): false when none came */
+bool yr_node_pipe_conf(yr_node *n, bool *has_pw, uint8_t salt[16], uint8_t key[32]);
+void yr_node_pipe_release(yr_node *n);   /* the hooks held (pipe_hold) start now */
+
+/* a key from a passphrase, for the lab and tests (direct mode): BLAKE2b of it */
+void yr_node_psk_from(const char *pass, uint8_t psk[32]);
+
+#endif

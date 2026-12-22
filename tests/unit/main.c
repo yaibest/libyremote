@@ -1,0 +1,69 @@
+/* yremote_unit [name ...]: runs every test, or the ones named. Exits 1 when a check failed. */
+#include "unit.h"
+#include "yremote/base/ident.h"
+
+#include <stdbool.h>
+
+int unit_failures, unit_checks;
+
+#define TESTS(X)          \
+    X(base_utf8)          \
+    X(base_buf)           \
+    X(base_ring)          \
+    X(proto_msg_reader)   \
+    X(proto_msg_bodies)   \
+    X(proto_frame)        \
+    X(proto_cursor)       \
+    X(proto_input)        \
+    X(proto_caps)         \
+    X(proto_codec_pick)   \
+    X(proto_keys)         \
+    X(proto_recent)       \
+    X(proto_lists)        \
+    X(proto_audio)        \
+    X(proto_scroll)       \
+    X(proto_scroll_estimate) \
+    X(proto_scroll_noise) \
+    X(proto_scroll_total) \
+    X(proto_scroll_strips) \
+    X(proto_scroll_blank) \
+    X(policy_tier)        \
+    X(policy_rate)        \
+    X(policy_ltr)         \
+    X(policy_vstate)      \
+    X(session_auth)     \
+    X(scene_ack)          \
+    X(session_xfer)       \
+    X(session_relay)      \
+    VIDEO(X)
+
+#ifdef YR_HAVE_VIDEO
+#define VIDEO(X) X(video_codec)
+#else
+#define VIDEO(X)
+#endif
+
+#define DECL(n) void test_##n(void);
+TESTS(DECL)
+
+extern const yr_ident yr_test_ident;   /* (tests/app.c) */
+
+int main(int argc, char **argv) {
+    yr_ident_set(&yr_test_ident);
+    struct { const char *name; void (*fn)(void); } all[] = {
+#define ROW(n) { #n, test_##n },
+        TESTS(ROW)
+    };
+    int ran = 0;
+    for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
+        bool want = argc < 2;
+        for (int k = 1; k < argc; k++) want |= !strcmp(argv[k], all[i].name);
+        if (!want) continue;
+        int before = unit_failures;
+        all[i].fn();
+        printf("%-22s %s\n", all[i].name, unit_failures == before ? "ok" : "FAILED");
+        ran++;
+    }
+    printf("%d tests, %d checks, %d failures\n", ran, unit_checks, unit_failures);
+    return unit_failures ? 1 : 0;
+}

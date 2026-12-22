@@ -1,0 +1,36 @@
+/* This computer's small lists in the data folder (plans/08 Y5): the devices it lets in without asking (trusted.json:
+ * the peer's id as libnpf names it, its name, the permissions given, when) and the access passwords remembered for
+ * other computers (saved.json, 0600: the target, the password, when). Each at most `cap` entries, the newest first;
+ * parsing trusts nothing (fuzz_lists). Pure. */
+#ifndef YR_PROTO_LISTS_H
+#define YR_PROTO_LISTS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define YR_LIST_FILE_MAX (64u << 10)   /* a list's file read up to this much; a longer one is not read (an empty list) */
+
+typedef struct { char peer[96]; char name[128]; unsigned perms; int64_t at; } yr_trust;
+typedef struct { char target[128]; char pw[128]; int64_t at; } yr_saved;
+
+/* parse: false when not a list (n 0); entries without a peer / target, or a duplicate, dropped; at most cap */
+bool yr_trust_parse(const char *json, size_t len, yr_trust *out, int cap, int *n);
+size_t yr_trust_json(const yr_trust *l, int n, char *out, size_t cap);
+bool yr_saved_parse(const char *json, size_t len, yr_saved *out, int cap, int *n);
+size_t yr_saved_json(const yr_saved *l, int n, char *out, size_t cap);
+
+/* the platform's device_list reply ({"data": {"devices": [{device_id, name, model, online, last_seen}], complete}}, or
+ * that data object itself): the account's computers, at most cap; *complete false when there are more pages */
+typedef struct { uint64_t number; char name[128]; char model[32]; bool online; int64_t last_seen; } yr_device;
+bool yr_devices_parse(const char *json, size_t len, yr_device *out, int cap, int *n, bool *complete);
+/* a platform reply's error ({"error": key, "message"}) as "key (message)" into out; false when it has none */
+bool yr_reply_error(const char *json, size_t len, char *out, size_t cap);
+/* the browser login's answers (the platform's /api/link/start and /api/link/poll): what is there of
+ * {device_code, user_code, url, interval} and {status: pending | slow_down | approved | denied | expired, claim, login} */
+typedef struct { char device_code[96], user_code[16], url[300], status[16], claim[64], login[128]; int interval; } yr_link;
+bool yr_link_parse(const char *json, size_t len, yr_link *out);
+/* account_get's reply: the account's login name (or its name), "" when none */
+bool yr_account_parse(const char *json, size_t len, char *login, size_t cap);
+
+#endif

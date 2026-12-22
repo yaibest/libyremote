@@ -1,0 +1,413 @@
+#include "unit.h"
+#include "yremote/proto/caps.h"
+#include "yremote/proto/keymap.h"
+#include "yremote/proto/frame.h"
+#include "yremote/proto/input.h"
+#include "yremote/proto/msg.h"
+
+#include <stdlib.h>
+
+typedef struct { int n; uint16_t types[16]; size_t lens[16]; } got;
+
+static int on_msg(void *u, const yr_msg *m) {
+    got *g = u;
+    if (g->n < 16) { g->types[g->n] = m->type; g->lens[g->n] = m->len; }
+    g->n++;
+    return 0;
+}
+
+void test_proto_msg_reader(void) {
+    uint8_t buf[256];
+    size_t a = yr_ping_put(buf, sizeof buf, YR_MSG_PING, 42);
+    size_t b = yr_u8_put(buf + a, sizeof buf - a, YR_MSG_KEY_REQ, 3);
+    CHECK(a == 16 && b == 9);
+    /* byte by byte: two messages, in order */
+    yr_msg_reader r;
+    yr_msg_reader_init(&r);
+    got g = { 0 };
+    for (size_t i = 0; i < a + b; i++) CHECK_EQ(yr_msg_feed(&r, buf + i, 1, on_msg, &g), 0);
+    CHECK(g.n == 2 && g.types[0] == YR_MSG_PING && g.types[1] == YR_MSG_KEY_REQ && g.lens[1] == 1);
+    /* a length out of range: the reader fails and stays failed */
+    uint8_t bad[8] = { 0xff, 0xff, 0xff, 0x7f, 1, 0, 0, 0 };
+    CHECK_EQ(yr_msg_feed(&r, bad, 8, on_msg, &g), -1);
+    CHECK_EQ(yr_msg_feed(&r, buf, a, on_msg, &g), -1);
+    yr_msg_reader_free(&r);
+    /* the largest message passes, one byte more does not fit in put */
+    uint8_t *big = calloc(1, YR_MSG_MAX + 16), *body = calloc(1, YR_MSG_MAX);
+    CHECK(yr_msg_put(big, YR_MSG_MAX + 16, YR_MSG_HELLO, 0, body, YR_MSG_MAX - 4) == YR_MSG_MAX + 4);
+    CHECK(yr_msg_put(big, YR_MSG_MAX + 16, YR_MSG_HELLO, 0, body, YR_MSG_MAX - 3) == 0);
+    yr_msg_reader_init(&r);
+    g.n = 0;
+    CHECK_EQ(yr_msg_feed(&r, big, YR_MSG_MAX + 4, on_msg, &g), 0);
+    CHECK_EQ(g.n, 1);
+    yr_msg_reader_free(&r);
+    free(big);
+    free(body);
+}
+
+static bool one(const uint8_t *buf, size_t n, yr_msg *m) {
+    /* the single message in buf, parsed by hand */
+    if (n < YR_MSG_HEAD) return false;
+    m->type = (uint16_t)(buf[4] | buf[5] << 8);
+    m->flags = 0;
+    m->body = buf + YR_MSG_HEAD;
+    m->len = n - YR_MSG_HEAD;
+    return true;
+}
+
+void test_proto_msg_bodies(void) {
+    uint8_t buf[4096];
+    yr_msg m;
+    yr_ltr_ack a = { 2, 0xdeadbeef }, a2;
+    CHECK(one(buf, yr_ltr_ack_put(buf, sizeof buf, &a), &m) && yr_ltr_ack_get(&m, &a2));
+    CHECK(a2.stream == 2 && a2.token == 0xdeadbeef);
+    yr_loss l = { 1, 77, YR_LOSS_DECODE }, l2;
+    CHECK(one(buf, yr_loss_put(buf, sizeof buf, &l), &m) && yr_loss_get(&m, &l2));
+    CHECK(l2.last == 77 && l2.reason == YR_LOSS_DECODE);
+    CHECK(!yr_ltr_ack_get(&m, &a2));   /* (wrong type) */
+    static yr_frame_acks fa, fb;
+    fa.stream = 1; fa.n = 3;
+    for (int i = 0; i < 3; i++) { fa.a[i].frame = (uint32_t)(10 + i); fa.a[i].ms = (uint32_t)(1000 + i); }
+    CHECK(one(buf, yr_frame_acks_put(buf, sizeof buf, &fa), &m) && yr_frame_acks_get(&m, &fb));
+    CHECK(fb.n == 3 && fb.a[2].frame == 12 && fb.a[2].ms == 1002);
+    m.len -= 1;   /* truncated */
+    CHECK(!yr_frame_acks_get(&m, &fb));
+}
+
+void test_proto_frame(void) {
+    uint8_t buf[256];
+    static const uint8_t ps[] = { 0, 0, 0, 1, 0x67, 1, 2 };
+    yr_frame f = { 0 };
+    f.frame = 9; f.t_capture = 1000; f.t_encoded = 7000; f.w = 1920; f.h = 1080;
+    f.codec = YR_CODEC_HEVC; f.chroma = YR_CHROMA_444;
+    f.flags = YR_FF_KEY | YR_FF_STANDALONE | YR_FF_LTR | YR_FF_PARAMS | YR_FF_INPUT;
+    f.ltr_token = 5; f.input_seq = 33; f.params = ps; f.params_len = sizeof ps;
+    size_t h = yr_frame_head_put(buf, sizeof buf, &f);
+    CHECK(h == YR_FRAME_HEAD_MIN + 4 + 4 + 2 + sizeof ps);
+    memcpy(buf + h, "BITS", 4);
+    yr_frame g;
+    CHECK(yr_frame_parse(buf, h + 4, &g));
+    CHECK(g.frame == 9 && g.t_encoded == 7000 && g.w == 1920 && g.ltr_token == 5 && g.input_seq == 33);
+    CHECK(g.params_len == sizeof ps && !memcmp(g.params, ps, sizeof ps) && g.data_len == 4 && !memcmp(g.data, "BITS", 4));
+    CHECK(!yr_frame_parse(buf, h, &g));            /* no bitstream */
+    for (size_t cut = 0; cut < h; cut++) CHECK(!yr_frame_parse(buf, cut, &g));
+    buf[0] ^= 1;
+    CHECK(!yr_frame_parse(buf, h + 4, &g));        /* magic */
+    buf[0] ^= 1;
+    yr_frame bad = f;
+    bad.flags = YR_FF_KEY;                          /* a key frame not standalone */
+    CHECK(yr_frame_head_put(buf, sizeof buf, &bad) == 0);
+    bad = f; bad.flags |= YR_FF_REF_LTR;            /* LTR and REF_LTR */
+    CHECK(yr_frame_head_put(buf, sizeof buf, &bad) == 0);
+    bad = f; bad.w = 0;
+    CHECK(yr_frame_head_put(buf, sizeof buf, &bad) == 0);
+}
+
+void test_proto_cursor(void) {
+    uint8_t px[4 * 4 * 4] = { 0 }, buf[256];
+    yr_cursor c = { YR_CUR_SHAPE, 7, 4, 4, 1, 2, px, 0, 0, 0 }, d;
+    size_t n = yr_cursor_put(buf, sizeof buf, &c);
+    CHECK(n == 1 + 12 + sizeof px);
+    CHECK(yr_cursor_parse(buf, n, &d) && d.id == 7 && d.w == 4 && d.hot_y == 2 && d.rgba);
+    CHECK(!yr_cursor_parse(buf, n - 1, &d));
+    buf[n] = 0;
+    CHECK(!yr_cursor_parse(buf, n + 1, &d));        /* (a byte too many) */
+    c.hot_x = 4;                                    /* (outside) */
+    n = yr_cursor_put(buf, sizeof buf, &c);
+    CHECK(!yr_cursor_parse(buf, n, &d));
+    yr_cursor p = { YR_CUR_POS, 0, 0, 0, 0, 0, NULL, 1, 30000, 40000 };
+    n = yr_cursor_put(buf, sizeof buf, &p);
+    CHECK(yr_cursor_parse(buf, n, &d) && d.display == 1 && d.y == 40000);
+}
+
+void test_proto_input(void) {
+    uint8_t buf[2048];
+    yr_msg m;
+    yr_input e = { 0 }, g;
+    e.type = YR_IN_KEY; e.seq = 5; e.ms = 99; e.usage = 0x04; e.down = 1;
+    CHECK(one(buf, yr_input_put(buf, sizeof buf, &e), &m) && yr_input_get(&m, &g));
+    CHECK(g.usage == 4 && g.down == 1 && g.seq == 5);
+    e.type = YR_IN_TEXT; e.text = "\xe4\xbd\xa0\xe5\xa5\xbd"; e.text_len = 6;
+    CHECK(one(buf, yr_input_put(buf, sizeof buf, &e), &m) && yr_input_get(&m, &g));
+    CHECK(g.text_len == 6 && !memcmp(g.text, e.text, 6));
+    e.text_len = 5;                                 /* (cut inside 好) */
+    CHECK(yr_input_put(buf, sizeof buf, &e) == 0);
+    e.type = YR_IN_WHEEL; e.dx = 0; e.dy = -240; e.precise = 0;
+    CHECK(one(buf, yr_input_put(buf, sizeof buf, &e), &m) && yr_input_get(&m, &g) && g.dy == -240);
+    e.type = YR_IN_BUTTON; e.button = YR_BTN_LEFT; e.down = 1;   /* no where: an older viewer's */
+    CHECK(one(buf, yr_input_put(buf, sizeof buf, &e), &m) && yr_input_get(&m, &g) && !g.at);
+    e.at = true; e.display = 1; e.x = 30000; e.y = 40000;           /* with where (plans/09 S2) */
+    size_t k = yr_input_put(buf, sizeof buf, &e);
+    CHECK(one(buf, k, &m) && yr_input_get(&m, &g) && g.at && g.display == 1 && g.x == 30000 && g.y == 40000);
+    yr_msg m1;                                                      /* one whole message in a media frame */
+    CHECK(yr_msg_one(buf, k, &m1) && m1.type == YR_IN_BUTTON && m1.len == k - YR_MSG_HEAD);
+    CHECK(!yr_msg_one(buf, k - 1, &m1) && !yr_msg_one(buf, 3, &m1));
+    uint8_t two[64];
+    memcpy(two, buf, k); memcpy(two + k, buf, k);
+    CHECK(!yr_msg_one(two, 2 * k, &m1));                            /* two: not one */
+    e.button = 9;
+    CHECK(yr_input_put(buf, sizeof buf, &e) == 0);
+    m.type = YR_MSG_INPUT_LAST;                     /* unknown */
+    CHECK(!yr_input_get(&m, &g));
+}
+
+void test_proto_caps(void) {
+    char js[4096];
+    yr_hello h = { 0 }, h2;
+    h.v = 1;
+    strcpy(h.app, "yremote 0.1");
+    strcpy(h.name, "\xe5\xae\xb6\xe9\x87\x8c\xe7\x9a\x84 Mac");   /* "家里的 Mac" */
+    h.want = YR_PERM_VIEW | YR_PERM_CONTROL;
+    h.decode[0] = (yr_codec_cap){ YR_CODEC_HEVC, YR_CHROMA_444, 3840, 2160, 60, true };
+    h.decode[1] = (yr_codec_cap){ YR_CODEC_H264, YR_CHROMA_420, 4096, 2160, 60, true };
+    h.ndecode = 2;
+    h.screen_w = 2560; h.screen_h = 1600; h.scale = 2;
+    h.auth = YR_AUTH_PASSWORD;
+    strcpy(h.proof, "abc");
+    CHECK(yr_hello_json(&h, js, sizeof js) > 0);
+    CHECK(yr_hello_parse(js, strlen(js), &h2));
+    CHECK(h2.v == 1 && !strcmp(h2.name, h.name) && h2.want == h.want && h2.ndecode == 2);
+    CHECK(h2.decode[0].chroma == YR_CHROMA_444 && h2.decode[1].codec == YR_CODEC_H264 && h2.auth == YR_AUTH_PASSWORD);
+    CHECK(!yr_hello_parse("{}", 2, &h2));           /* (no version) */
+    CHECK(!yr_hello_parse("[1]", 3, &h2));
+    const char *odd = "{\"v\":1,\"decode\":[{\"c\":\"mpeg2\"},{\"c\":\"hevc\",\"ch\":422},{\"c\":\"h264\",\"w\":99999}],\"want\":[\"view\",7,\"x\"]}";
+    CHECK(yr_hello_parse(odd, strlen(odd), &h2));
+    CHECK(h2.ndecode == 1 && h2.decode[0].w == 1920 && h2.want == YR_PERM_VIEW);   /* (bad ones dropped, sizes defaulted) */
+    yr_welcome w = { 0 }, w2;
+    w.os = YR_OS_MAC;
+    w.v = 1; w.grant = YR_PERM_VIEW; w.codec = YR_CODEC_HEVC; w.chroma = YR_CHROMA_420;
+    w.displays[0] = (yr_display){ 0, 0, 0, 2560, 1600, 2, true };
+    w.displays[1] = (yr_display){ 1, 2560, 0, 1920, 1080, 1, false };
+    w.ndisplays = 2;
+    CHECK(yr_welcome_json(&w, js, sizeof js) > 0 && yr_welcome_parse(js, strlen(js), &w2));
+    CHECK(w2.ndisplays == 2 && w2.displays[1].x == 2560 && w2.displays[0].main && w2.codec == YR_CODEC_HEVC);
+    CHECK(w2.os == w.os);
+    yr_view v = { 1, 1280, 720, YR_Q_ORIGINAL, true, true }, v2;
+    CHECK(yr_view_json(&v, js, sizeof js) > 0 && yr_view_parse(js, strlen(js), &v2));
+    CHECK(v2.display == 1 && v2.w == 1280 && v2.pause && v2.quality && v2.mode == YR_Q_ORIGINAL);
+    CHECK(!yr_view_parse("{\"display\":99}", 14, &v2));
+    CHECK(yr_view_parse("{\"display\":0}", 13, &v2) && v2.mode == YR_Q_SHARP);   /* (an older viewer: sharp) */
+    CHECK(yr_view_parse("{\"display\":0,\"mode\":9}", 22, &v2) && v2.mode == YR_Q_SHARP);   /* (out of range: the default) */
+    CHECK(v2.cap_kbps == 0 && v2.fps == 0 && v2.chroma == YR_VIEW_CH_ANY && !v2.mute && !v2.lock);   /* (an older viewer) */
+    yr_view q = { 0, 0, 0, YR_Q_SHARP, false, false, 8000, 30, YR_VIEW_CH_444, true, true }, q2;   /* (plans/11 T4, T5) */
+    CHECK(yr_view_json(&q, js, sizeof js) > 0 && yr_view_parse(js, strlen(js), &q2));
+    CHECK(q2.cap_kbps == 8000 && q2.fps == 30 && q2.chroma == YR_VIEW_CH_444 && q2.mute && q2.lock);
+    yr_welcome wf = { 0 }, wf2;
+    wf.v = 1;
+    wf.codec = YR_CODEC_HEVC;
+    wf.feat = YR_FEAT_MUTE | YR_FEAT_444;
+    CHECK(yr_welcome_json(&wf, js, sizeof js) > 0 && yr_welcome_parse(js, strlen(js), &wf2) && wf2.feat == (YR_FEAT_MUTE | YR_FEAT_444));
+}
+
+void test_proto_codec_pick(void) {
+    yr_codec_cap enc[] = { { YR_CODEC_H264, YR_CHROMA_420, 4096, 2304, 60, true },
+                           { YR_CODEC_HEVC, YR_CHROMA_420, 4096, 2304, 60, true },
+                           { YR_CODEC_HEVC, YR_CHROMA_444, 4096, 2304, 60, true },
+                           { YR_CODEC_VP9, YR_CHROMA_420, 1920, 1080, 30, false } };
+    yr_codec_cap mac[] = { { YR_CODEC_HEVC, YR_CHROMA_444, 3840, 2160, 60, true }, { YR_CODEC_H264, YR_CHROMA_420, 4096, 2304, 60, true } };
+    yr_codec_cap amd[] = { { YR_CODEC_HEVC, YR_CHROMA_420, 3840, 2160, 120, true }, { YR_CODEC_H264, YR_CHROMA_420, 4096, 2304, 60, true } };
+    yr_codec_cap soft[] = { { YR_CODEC_VP9, YR_CHROMA_420, 1920, 1080, 60, false }, { YR_CODEC_H264, YR_CHROMA_420, 1920, 1080, 60, false } };
+    uint16_t w, h, fps;
+    CHECK_EQ(yr_codec_pick(enc, 4, mac, 2, &w, &h, &fps), 2);   /* HEVC 4:4:4 */
+    CHECK(w == 3840 && h == 2160 && fps == 60);
+    CHECK_EQ(yr_codec_pick(enc, 4, amd, 2, &w, &h, &fps), 1);   /* HEVC 4:2:0 */
+    CHECK_EQ(yr_codec_pick(enc, 4, soft, 2, &w, &h, &fps), 3);  /* VP9 in software: no software H.264 decoder */
+    CHECK(fps == 30);
+    CHECK_EQ(yr_codec_pick(enc, 2, soft, 2, &w, &h, &fps), -1);
+}
+
+#include "yremote/base/keys.h"
+
+static void keymap_checks(void) {
+    yr_keymap km;
+    yr_keymap_init(&km);
+    CHECK_EQ(yr_keymap_apply(&km, 0xe0, YR_OS_WINDOWS, YR_OS_MAC), 0xe0);        /* (as they are) */
+    km.preset = YR_KM_AUTO;
+    CHECK_EQ(yr_keymap_apply(&km, 0xe0, YR_OS_WINDOWS, YR_OS_MAC), 0xe3);        /* Ctrl here: Command there */
+    CHECK_EQ(yr_keymap_apply(&km, 0xe3, YR_OS_WINDOWS, YR_OS_MAC), 0xe0);
+    CHECK_EQ(yr_keymap_apply(&km, 0xe4, YR_OS_MAC, YR_OS_WINDOWS), 0xe7);        /* (both ways, right side too) */
+    CHECK_EQ(yr_keymap_apply(&km, 0xe0, YR_OS_MAC, YR_OS_MAC), 0xe0);            /* (same system: as they are) */
+    CHECK_EQ(yr_keymap_apply(&km, 0xe0, YR_OS_WINDOWS, YR_OS_UNKNOWN), 0xe0);    /* (an older host: no guess) */
+    km.preset = YR_KM_ALT_CMD;
+    CHECK_EQ(yr_keymap_apply(&km, 0xe2, YR_OS_WINDOWS, YR_OS_MAC), 0xe3);
+    CHECK_EQ(yr_keymap_apply(&km, 0xe0, YR_OS_WINDOWS, YR_OS_MAC), 0xe0);
+    CHECK(yr_keymap_add(&km, 0x39, 0xe0));                                       /* Caps Lock as Ctrl: before the preset */
+    CHECK_EQ(yr_keymap_apply(&km, 0x39, YR_OS_WINDOWS, YR_OS_MAC), 0xe0);
+    CHECK(yr_keymap_add(&km, 0x39, 0x29));                                       /* (the same key again: replaced) */
+    CHECK_EQ(km.n, 1);
+    char t[512];
+    size_t n = yr_keymap_write(&km, t, sizeof t);
+    yr_keymap k2;
+    yr_keymap_init(&k2);
+    CHECK(n > 0 && yr_keymap_parse(t, n, &k2));
+    CHECK(k2.preset == YR_KM_ALT_CMD && k2.n == 1 && k2.from[0] == 0x39 && k2.to[0] == 0x29);
+    yr_keymap_remove(&k2, 0);
+    CHECK_EQ(k2.n, 0);
+    yr_keymap_init(&k2);
+    CHECK(!yr_keymap_parse("preset 7\nmap 0 4\nmap 123456 1\n", 31, &k2) && k2.n == 0 && k2.preset == 0);
+}
+
+void test_proto_keys(void) {
+    keymap_checks();
+    CHECK_EQ(yr_hid_from_mac(0), 0x04);        /* a */
+    CHECK_EQ(yr_hid_from_mac(36), 0x28);       /* return */
+    CHECK_EQ(yr_hid_from_mac(55), 0xe3);       /* left command = left GUI */
+    CHECK_EQ(yr_hid_from_mac(200), 0);
+    CHECK_EQ(yr_mac_from_hid(0x52), 126);      /* up */
+    CHECK_EQ(yr_mac_from_hid(0x00), -1);
+    /* every key maps back to itself */
+    for (int code = 0; code < 128; code++) {
+        uint16_t h = yr_hid_from_mac(code);
+        if (h) CHECK_EQ(yr_mac_from_hid(h), code);
+    }
+    /* Windows' scan codes (CUI's key hook there, SendInput): both ways */
+    CHECK_EQ(yr_hid_from_win(0x1e), 0x04);      /* a */
+    CHECK_EQ(yr_hid_from_win(0x1c), 0x28);      /* enter */
+    CHECK_EQ(yr_hid_from_win(0xe048), 0x52);    /* up (extended) */
+    CHECK_EQ(yr_hid_from_win(0xe05b), 0xe3);    /* left Windows key = left GUI */
+    CHECK_EQ(yr_hid_from_win(0x1d), 0xe0);      /* left ctrl */
+    CHECK_EQ(yr_hid_from_win(0), 0);
+    CHECK_EQ(yr_hid_from_win(0x7f), 0);
+    for (uint16_t u = 0x04; u <= 0xe7; u++) {
+        int sc = yr_win_from_hid(u);
+        if (sc > 0) CHECK_EQ(yr_hid_from_win(sc), u);
+    }
+}
+
+#include "yremote/proto/audio.h"
+
+void test_proto_audio(void) {
+    uint8_t p[YR_AUDIO_HEAD + 3];
+    CHECK_EQ(yr_audio_head_put(p, 7, 123456, YR_AUDIO_FRAME, 2, YR_AUDIO_F_FRESH), (size_t)YR_AUDIO_HEAD);
+    p[YR_AUDIO_HEAD] = 1; p[YR_AUDIO_HEAD + 1] = 2; p[YR_AUDIO_HEAD + 2] = 3;
+    yr_audio_pkt a;
+    CHECK(yr_audio_parse(p, sizeof p, &a) && a.seq == 7 && a.t_capture == 123456 && (a.flags & YR_AUDIO_F_FRESH) && a.len == 3);
+    CHECK(!yr_audio_parse(p, YR_AUDIO_HEAD, &a));                 /* no Opus packet */
+    float pcm[8] = { 0 };
+    CHECK(yr_audio_silent(pcm, 8));                               /* digital silence */
+    pcm[5] = -2e-6f;
+    CHECK(!yr_audio_silent(pcm, 8));                              /* anything heard: sent */
+}
+
+#include "yremote/proto/scroll.h"
+
+void test_proto_scroll(void) {
+    uint8_t buf[64];
+    yr_scroll_hint h = { 1, 1000, 2000, 30000, 40000, -12345 }, g;
+    size_t n = yr_scroll_hint_put(buf, sizeof buf, &h);
+    yr_msg m;
+    CHECK(one(buf, n, &m) && yr_scroll_hint_get(&m, &g) && g.display == 1 && g.y == 2000 && g.h == 40000 && g.per120 == -12345);
+    h.x = 60000; h.w = 10000;                                      /* past the display: refused */
+    n = yr_scroll_hint_put(buf, sizeof buf, &h);
+    CHECK(one(buf, n, &m) && !yr_scroll_hint_get(&m, &g));
+    /* learned: two notches down (+240) move a part 1200 units down over three pictures, then quiet; said once a second
+     * round agrees */
+    yr_scroll_learn l;
+    memset(&l, 0, sizeof l);
+    yr_move mv[2] = { { 0, 3000, 50000, 60000, 400 }, { 100, 100, 200, 200, 50 } };   /* (the larger one counts) */
+    yr_scroll_hint out;
+    yr_scroll_wheel(&l, 240, 1000000);
+    CHECK(!yr_scroll_moves(&l, 0, mv, 2, 1050000, &out));
+    CHECK(!yr_scroll_moves(&l, 0, mv, 1, 1100000, &out));
+    CHECK(!yr_scroll_moves(&l, 0, mv, 1, 1150000, &out));
+    CHECK(!yr_scroll_moves(&l, 0, NULL, 0, 1500000, &out));        /* (the round's end: one round, not said yet) */
+    CHECK_EQ(l.cand.per120, 1200 * 16 * 120 / 240);                /* 600 units a notch */
+    yr_scroll_wheel(&l, 120, 2000000);                             /* the same again (600 a notch): said */
+    yr_move third = { 0, 3000, 50000, 60000, 200 };
+    for (int i = 0; i < 3; i++) yr_scroll_moves(&l, 0, &third, 1, 2050000 + i * 20000, &out);
+    CHECK(yr_scroll_moves(&l, 0, NULL, 0, 2600000, &out) && out.per120 == 600 * 16);
+    CHECK(out.y == 3000 && out.h == 60000);
+    yr_scroll_wheel(&l, 120, 2700000);                             /* nearly so (550): nothing new to say */
+    yr_move most = { 0, 3000, 50000, 60000, 550 };
+    yr_scroll_moves(&l, 0, &most, 1, 2750000, &out);
+    CHECK(!yr_scroll_moves(&l, 0, NULL, 0, 3200000, &out));
+    yr_scroll_wheel(&l, 120, 3300000);                             /* a third as far: taken back */
+    yr_scroll_moves(&l, 0, &third, 1, 3350000, &out);
+    CHECK(yr_scroll_moves(&l, 0, NULL, 0, 3800000, &out) && out.per120 == 0);
+    yr_scroll_wheel(&l, 120, 3900000);                             /* 600 again: not the last round's, not said */
+    for (int i = 0; i < 3; i++) yr_scroll_moves(&l, 0, &third, 1, 3950000 + i * 20000, &out);
+    CHECK(!yr_scroll_moves(&l, 0, NULL, 0, 4400000, &out));
+    yr_scroll_wheel(&l, 120, 4500000);                             /* and again: two in a row, said */
+    for (int i = 0; i < 3; i++) yr_scroll_moves(&l, 0, &third, 1, 4550000 + i * 20000, &out);
+    CHECK(yr_scroll_moves(&l, 0, NULL, 0, 5000000, &out) && out.per120 == 600 * 16);
+    yr_scroll_wheel(&l, 120, 5100000);                             /* nothing moved: nothing learned */
+    CHECK(!yr_scroll_moves(&l, 0, NULL, 0, 5600000, &out));
+    /* the viewer: a notch down over the part, a 1000-pixel picture */
+    double px = yr_scroll_predict(&l.hint, 30000, 30000, 120, 1000);
+    CHECK(px > 9.1 && px < 9.2);                                   /* 600 / 65535 x 1000 */
+    CHECK(yr_scroll_predict(&l.hint, 30000, 1000, 120, 1000) == 0); /* above the part */
+}
+
+void test_proto_scroll_estimate(void) {
+    enum { W = 160, H = 120 };
+    static uint8_t a[W * H], b[W * H];
+    uint32_t r = 7;
+    for (int i = 0; i < W * H; i++) { r = r * 1103515245u + 12345u; a[i] = (uint8_t)(r >> 24); }
+    for (int y = 0; y < H; y++)                                   /* b: a moved down 5 rows (the top rows new) */
+        for (int x = 0; x < W; x++) b[y * W + x] = y >= 5 ? a[(y - 5) * W + x] : 0;
+    yr_move m;
+    CHECK(yr_scroll_estimate(a, b, W, H, 20, &m) && m.dy == 5 * 65535 / H);
+    CHECK(yr_scroll_estimate(b, a, W, H, 20, &m) && m.dy == -5 * 65535 / H);   /* (up) */
+    CHECK(!yr_scroll_estimate(a, a, W, H, 20, &m));               /* still */
+    static uint8_t c[W * H];
+    for (int i = 0; i < W * H; i++) { r = r * 1103515245u + 12345u; c[i] = (uint8_t)(r >> 24); }
+    CHECK(!yr_scroll_estimate(a, c, W, H, 20, &m));               /* all new: no shift explains it */
+    /* a header that stays (rows 0..29) over a part that scrolls: the part starts at it (2026-12-22: the tab bar was
+     * shifted with the page) */
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) b[y * W + x] = y < 30 ? a[y * W + x] : a[(y - 5) * W + x];
+    CHECK(yr_scroll_estimate(a, b, W, H, 20, &m) && m.dy == 5 * 65535 / H);
+    int top = m.y * H / 65535;
+    CHECK(top >= 26 && top <= 30 && (m.y + m.h) * H / 65535 >= 100);
+}
+
+void test_proto_scroll_noise(void) {   /* (a move against the wheel's way is not counted) */
+    yr_scroll_learn l;
+    memset(&l, 0, sizeof l);
+    yr_move up = { 0, 3000, 50000, 60000, -900 }, down = { 0, 3000, 50000, 60000, 300 };
+    yr_scroll_hint out;
+    yr_scroll_wheel(&l, 120, 1000000);
+    yr_scroll_moves(&l, 0, &up, 1, 1020000, &out);
+    yr_scroll_moves(&l, 0, &down, 1, 1040000, &out);
+    yr_scroll_moves(&l, 0, &down, 1, 1060000, &out);
+    CHECK(!yr_scroll_moves(&l, 0, NULL, 0, 1500000, &out) && l.cand.per120 == 600 * 16);
+}
+
+void test_proto_scroll_total(void) {   /* (the round's total replaces, not adds) */
+    yr_scroll_learn l;
+    memset(&l, 0, sizeof l);
+    yr_scroll_hint out;
+    yr_scroll_wheel(&l, -120, 1000000);
+    yr_move a = { 0, 3000, 50000, 60000, -200 }, b = { 0, 3000, 50000, 60000, -900 }, c = { 0, 3000, 50000, 60000, -600 };
+    yr_scroll_total(&l, &a);
+    yr_scroll_total(&l, &b);
+    yr_scroll_total(&l, &c);                                       /* (the last one is the round's) */
+    yr_move against = { 0, 3000, 50000, 60000, 400 };
+    yr_scroll_total(&l, &against);
+    yr_scroll_moves(&l, 0, NULL, 0, 1100000, &out);
+    CHECK(!yr_scroll_moves(&l, 0, NULL, 0, 1500000, &out) && l.cand.per120 == 600 * 16);
+}
+
+void test_proto_scroll_strips(void) {   /* (the left half scrolls, the right half stays: found, its part the left) */
+    enum { W = 240, H = 120 };
+    static uint8_t a[W * H], b[W * H];
+    uint32_t r = 9;
+    for (int i = 0; i < W * H; i++) { r = r * 1103515245u + 12345u; a[i] = (uint8_t)(r >> 24); }
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) b[y * W + x] = x < W / 2 ? (y >= 4 ? a[(y - 4) * W + x] : 0) : a[y * W + x];
+    yr_move m;
+    CHECK(yr_scroll_estimate(a, b, W, H, 20, &m) && m.dy == 4 * 65535 / H);
+    CHECK(m.x + m.w <= 65535 / 2 + 2000);                          /* (the part: the left, not the still right) */
+}
+
+void test_proto_scroll_blank(void) {   /* (a blank right half beside the scrolling left: the same page, in the part) */
+    enum { W = 240, H = 120 };
+    static uint8_t a[W * H], b[W * H];
+    uint32_t r = 11;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) { r = r * 1103515245u + 12345u; a[y * W + x] = x < W / 2 ? (uint8_t)(r >> 24) : 240; }
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) b[y * W + x] = x < W / 2 ? (y >= 4 ? a[(y - 4) * W + x] : 0) : 240;
+    yr_move m;
+    CHECK(yr_scroll_estimate(a, b, W, H, 20, &m) && m.dy == 4 * 65535 / H && m.x + m.w > 65535 * 8 / 10);
+}

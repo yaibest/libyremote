@@ -1,0 +1,1 @@
+{"v": 1, "app": "yremote", "name": "Mac", "want": ["view", "control"], "decode": [{"c": "hevc", "ch": 444, "w": 3840, "h": 2160, "fps": 60, "hw": true}], "screen": {"w": 2560, "h": 1600, "scale": 2}, "auth": {"kind": "password", "proof": "x"}}

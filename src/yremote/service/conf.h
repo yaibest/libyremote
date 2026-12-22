@@ -1,0 +1,41 @@
+/* A host's settings in its data folder (host.md "数据目录"): the platform's config, the direct key, the access
+ * password's salt and key, the session log. The window's ~/.yremote and the service's system folder have the same
+ * files: installing the service copies them over (the number and the key stay). */
+#ifndef YR_CONF_H
+#define YR_CONF_H
+
+#include "yremote/session/auth.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define YR_DIRECT_PORT 7300              /* direct connections to this computer */
+
+typedef struct {
+    char dir[1024];
+    char *platform;               /* platform.json, NUL ended, or NULL */
+    size_t platform_len;
+    char key[64];                 /* the direct key (made once, 12 characters) */
+    bool has_pw;
+    uint8_t pw_salt[YR_SALT], pw_key[YR_PWKEY];
+    char log_path[1100];
+    char npf_dir[1100];           /* libnpf's identity: <dir>/host-npf */
+    bool agent_as_user;           /* <dir>/agent-as-user is there: the session process as the person when it can */
+} yr_conf;
+
+/* reads dir (made when missing), making the direct key when there is none. false when dir cannot be made */
+bool yr_conf_load(const char *dir, yr_conf *c);
+void yr_conf_free(yr_conf *c);
+/* the access password: a new salt, its key into <dir>/access (written aside, renamed), and into c when given */
+bool yr_conf_set_password(const char *dir, const char *pw, size_t len, yr_conf *c);
+
+/* the service's folder: YREMOTE_SERVICE_DIR, else %ProgramData%\<sys_dir> / /Library/Application Support/<sys_dir>
+ * (yr_ident: "yremote" for YRemote); the pipes are named after yr_ident's id */
+void yr_conf_service_dir(char *out, size_t cap);
+/* the service's pipe for its session processes */
+void yr_conf_agent_pipe(const char *dir, char *out, size_t cap);
+/* the service's pipe for the windows' viewers (architecture.md: one instance a computer) */
+void yr_conf_ui_pipe(char *out, size_t cap);
+
+#endif
