@@ -82,7 +82,6 @@ void test_session_relay(void) {
     if (l) uv_thread_join(&th);
     yr_ipc *srv = a.p;
     CHECK(cli && srv);
-    bool elevated = srv && yr_ipc_peer_is_elevated(srv);   /* (run as root, or over ssh as an administrator: may log in) */
     if (srv) CHECK(yr_relay_attach_ui(r, srv));
     if (cli) {
         put(cli, YR_NP_SEND, 0, 12345);          /* a channel it never had */
@@ -118,6 +117,8 @@ void test_session_relay(void) {
     yr_relay_stats st;
     yr_relay_stats_get(r, &st);
     CHECK_EQ(st.windows, 1);
+    /* (run as root, or over ssh as an administrator: may log in. Asked only now: Windows tells it after something was read) */
+    bool elevated = srv && yr_ipc_peer_is_elevated(srv);
     CHECK_EQ(st.refused, elevated ? 6 : 7);
     if (cli) yr_ipc_close(cli);   /* (the window goes: the relay forgets it) */
     yr_sleep_us(200000);

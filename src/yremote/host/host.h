@@ -47,13 +47,20 @@ typedef struct yr_audio_source {
 
 typedef struct yr_host yr_host;
 
+/* who asks to come in */
 typedef struct {
-    /* the permissions a viewer gets: 0 refuses. peer: libnpf's name for it (a number or a key). May block (a prompt)
-     * up to 30 s: it runs on its own thread, not libnpf's */
-    unsigned (*decide)(void *u, const yr_hello *h, const char *peer);
-    /* a peer this computer trusts (the person ticked "don't ask again" once): its grant, 0 not trusted. Asked before the
-     * access password and decide (any thread: libnpf's); NULL none */
-    unsigned (*trusted)(void *u, const char *peer);
+    const char *id;                 /* session/node.h yr_dev_id: its key, "direct" */
+    const char *name;               /* its number or its key's start, "-" a direct one (what it calls itself is the hello's) */
+    bool direct;                    /* it knows the direct key, nothing else is known of it: no "don't ask again" */
+    bool owner;                     /* logged in to this computer's owner account */
+} yr_caller;
+
+typedef struct {
+    /* the permissions a viewer gets: 0 refuses. May block (a prompt) up to 30 s: it runs on its own thread, not libnpf's */
+    unsigned (*decide)(void *u, const yr_hello *h, const yr_caller *who);
+    /* a device this computer trusts (the person ticked "don't ask again" once; by who->id): its grant, 0 not trusted.
+     * Never asked about a direct one. Any thread (libnpf's); NULL none */
+    unsigned (*trusted)(void *u, const yr_caller *who);
     /* inject one input event (only called with YR_PERM_CONTROL granted); any thread */
     void (*inject)(void *u, const yr_input *e);
     /* a viewer with the clipboard granted sent its clipboard's text (len bytes, UTF-8 checked) */
@@ -84,6 +91,7 @@ typedef struct {
     uint8_t pw_salt[16], pw_key[32];
     /* the session log (security.md "记录"): one JSON line when a viewer comes and when it goes; NULL none */
     const char *log_path;
+    const char *limits_path;        /* the wrong passwords counted (proto/limits.h), over restarts; NULL: in memory only */
     int fec;                        /* -1 automatic, 0 off, 1 on (default: on, ratio by tier) */
     const char *files_dir;          /* files the viewers send land here: NULL the person's downloads */
     /* only one-time grants let a viewer in (yr_host_grant: a program that hands them over its own channel, ycode's desk
@@ -114,7 +122,7 @@ void yr_host_stats_get(yr_host *h, yr_host_stats *s);
 typedef struct {
     int slot;                        /* for yr_host_drop */
     char name[64];                   /* its device's name (its hello's) */
-    char peer[96];                   /* libnpf's name for it */
+    char peer[96];                   /* its number or its key's start, "-" a direct one */
     unsigned grant;                  /* YR_PERM_* */
     bool mute, lock;                 /* it asked this computer's speakers muted, its screen locked at the end */
     int seconds;

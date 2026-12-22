@@ -10,6 +10,7 @@
  * (its calls, made on the node: those wait for libnpf's thread, which never waits for us). Each queue is bounded: a
  * client that stops reading is dropped, so libnpf's thread is never held up by it. */
 #include "yremote/session/node_relay.h"
+#include "yremote/base/bytes.h"
 #include "yremote/base/yrutil.h"
 #include "yremote/proto/npipe.h"
 
@@ -562,13 +563,14 @@ static void serve(yr_relay *r, int ci, const yr_np_msg *m) {
         yr_session_info si;
         memset(&si, 0, sizeof si);
         bool ok = check(r, ci, K_SESSION, m->a) && yr_node_session(n, m->a, &si);
-        reply(r, ci, m->id, ok ? 1 : 0, (uint32_t)si.path, (uint32_t)(si.rtt_ms + 1), si.owner, NULL, 0);
-        break;
-    }
-    case YR_NP_SESSION_PEER: {
-        char peer[128] = "";
-        if (check(r, ci, K_SESSION, m->a)) yr_node_session_peer(n, m->a, peer, sizeof peer);
-        reply(r, ci, m->id, 0, 0, 0, 0, peer, strlen(peer));
+        uint8_t d[YR_NP_SESSION_LEN];
+        yr_wr w = yr_wr_make(d, sizeof d);
+        yr_wr_bytes(&w, si.key, 32);
+        yr_wr_bytes(&w, si.bind, 32);
+        yr_wr_u64(&w, si.number);
+        yr_wr_u64(&w, si.account);
+        yr_wr_u32(&w, si.peer);
+        reply(r, ci, m->id, ok ? 1 : 0, (uint32_t)si.path, (uint32_t)(si.rtt_ms + 1), si.owner, d, ok ? w.at : 0);
         break;
     }
     case YR_NP_NUMBER: {
@@ -704,6 +706,17 @@ static void forget(yr_relay *r, int ci) {
         }
 }
 
+/* who a window's client is, once something was read from its pipe (before that Windows tells nobody's token: every window
+ * passed for a stranger's, 2026-12-23) */
+static void identify(yr_relay *r, int ci, yr_ipc *p) {
+    bool admin = yr_ipc_peer_is_admin(p), elevated = yr_ipc_peer_is_elevated(p), here = yr_ipc_peer_is_console(p);
+    uv_mutex_lock(&r->lock);
+    r->c[ci].admin = admin;
+    r->c[ci].elevated = elevated;
+    r->c[ci].console = here;
+    uv_mutex_unlock(&r->lock);
+}
+
 static void reader_run(void *arg) {
     client_arg *ca = arg;
     yr_relay *r = ca->r;
@@ -712,6 +725,7 @@ static void reader_run(void *arg) {
     uint8_t head[4];
     uint8_t *buf = NULL;
     size_t cap = 0;
+    bool known = ci == AGENT;
     while (yr_ipc_read(p, head, 4) == 0) {
         uint32_t len;
         if (!yr_np_length(head, &len)) break;
@@ -723,6 +737,7 @@ static void reader_run(void *arg) {
         }
         yr_np_msg m;
         if (yr_ipc_read(p, buf, len) != 0 || !yr_np_parse(buf, len, &m)) break;
+        if (!known) { known = true; identify(r, ci, p); }
         serve(r, ci, &m);
         uv_mutex_lock(&r->lock);
         r->calls++;
@@ -750,8 +765,6 @@ static void reap(yr_relay *r, int ci) {
 }
 
 static void start(yr_relay *r, int ci, yr_ipc *p) {
-    bool admin = ci != AGENT && yr_ipc_peer_is_admin(p), elevated = ci != AGENT && yr_ipc_peer_is_elevated(p),
-         here = ci != AGENT && yr_ipc_peer_is_console(p);
     uv_mutex_lock(&r->lock);
     client *c = &r->c[ci];
     uint32_t gen = c->gen;   /* (kept over the reset: a late reply to the one before must not match) */
@@ -759,9 +772,6 @@ static void start(yr_relay *r, int ci, yr_ipc *p) {
     c->used = true;
     c->live = true;
     c->gen = gen + 1;
-    c->admin = admin;
-    c->elevated = elevated;
-    c->console = here;
     c->p = p;
     uv_cond_init(&c->wcv);
     r->args[ci].r = r;
@@ -879,3 +889,5 @@ void yr_relay_close(yr_relay *r) {
     uv_mutex_destroy(&r->lock);
     free(r);
 }
+
+void yr_relay_code_tick(yr_relay *r) { yr_node_code_tick(r->node); }

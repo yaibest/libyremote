@@ -25,11 +25,12 @@ bool yr_conf_load(const char *dir, yr_conf *c) {
     yb_snprintf(p, sizeof p, "%s/access", c->dir);
     f = yr_fopen(p, "rb");
     if (f) {
-        char hex[2 * (YR_SALT + YR_PWKEY) + 2] = "";
+        char hex[2 * (YR_SALT + YR_PWKEY) + 4] = "";
         size_t n = fread(hex, 1, sizeof hex - 1, f);
         fclose(f);
         c->has_pw = n >= 2 * (YR_SALT + YR_PWKEY) && yr_hex_get(hex, 2 * YR_SALT, c->pw_salt, YR_SALT) &&
                     yr_hex_get(hex + 2 * YR_SALT, 2 * YR_PWKEY, c->pw_key, YR_PWKEY);
+        c->pw_old = c->has_pw && strcmp(hex + 2 * (YR_SALT + YR_PWKEY), " 2") != 0;
     }
     yb_snprintf(c->log_path, sizeof c->log_path, "%s/sessions.log", c->dir);
     yb_snprintf(c->npf_dir, sizeof c->npf_dir, "%s/host-npf", c->dir);
@@ -137,19 +138,15 @@ bool yr_conf_set_password(const char *dir, const char *pw, size_t len, yr_conf *
     uint8_t salt[YR_SALT], key[YR_PWKEY];
     yr_random(salt, sizeof salt);
     yr_pw_key(pw, len, salt, key);
-    char hex[2 * (YR_SALT + YR_PWKEY) + 1], p[1100], tmp[1100];
+    char hex[2 * (YR_SALT + YR_PWKEY) + 2 + 1], p[1100];
     yr_hex_put(salt, YR_SALT, hex);
     yr_hex_put(key, YR_PWKEY, hex + 2 * YR_SALT);
     yb_snprintf(p, sizeof p, "%s/access", dir);
-    yb_snprintf(tmp, sizeof tmp, "%s.tmp", p);
-    FILE *f = yr_fopen(tmp, "wb");
-    if (!f) return false;
-    fputs(hex, f);
-    bool ok = fclose(f) == 0;
-    yr_chmod_private(tmp);
-    ok = ok && yr_rename(tmp, p) == 0;
+    strcat(hex, " 2");   /* (made under the rules of yr_pw_weak: one without it is older, pw_old) */
+    bool ok = yr_file_replace(p, hex, strlen(hex));
     if (ok && c) {
         c->has_pw = true;
+        c->pw_old = false;
         memcpy(c->pw_salt, salt, sizeof salt);
         memcpy(c->pw_key, key, sizeof key);
     }

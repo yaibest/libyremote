@@ -2,7 +2,7 @@
 #include "yremote/ui/desk_ids.h"
 
 /* the ids in order (sorted: kit_tr_find searches them) */
-static const char *const names[116] = {
+static const char *const names[119] = {
     "actual",
     "asking",
     "banner",
@@ -117,20 +117,23 @@ static const char *const names[116] = {
     "why-codec",
     "why-encoder",
     "why-hello",
+    "why-impostor",
+    "why-locked",
     "why-password",
     "why-screen",
+    "why-update",
 };
 
 /* 0 plain text, 1 only $platform in it, 2 other variables */
-static const unsigned char kinds[116] = {
+static const unsigned char kinds[119] = {
     0, 0, 2, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 2, 2, 2, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 
 /* en-US */
-static const char *const t_en_US[116] = {
+static const char *const t_en_US[119] = {
     "1:1",
     "Waiting for the other side to allow it\342\200\246",
     "Being controlled \302\267 \001n\002 connected here",
@@ -245,12 +248,15 @@ static const char *const t_en_US[116] = {
     "No video format both sides have",
     "That computer's video encoder did not start",
     "The other side's version does not match",
+    "That computer did not show it knows the access password, so this ended: it may not be the one you meant",
+    "Too many wrong passwords: try again later",
     "The access password is wrong or missing",
     "That computer has not allowed Screen Recording for YRemote",
+    "One side is an older version: please update",
 };
 
 /* zh-CN: NULL where it has none (the next table down gives it) */
-static const char *const t_zh_CN[116] = {
+static const char *const t_zh_CN[119] = {
     "1:1",
     "\347\255\211\345\257\271\346\226\271\345\205\201\350\256\270\342\200\246",
     "\350\242\253\346\216\247\344\270\255 \302\267 \346\234\254\346\234\272\346\255\243\350\242\253 \001n\002 \345\217\260\346\216\247\345\210\266",
@@ -365,8 +371,11 @@ static const char *const t_zh_CN[116] = {
     "\344\270\244\350\276\271\346\262\241\346\234\211\345\205\261\345\220\214\347\232\204\350\247\206\351\242\221\346\240\274\345\274\217",
     "\345\257\271\346\226\271\347\232\204\350\247\206\351\242\221\347\274\226\347\240\201\345\231\250\350\265\267\344\270\215\346\235\245",
     "\345\257\271\346\226\271\347\232\204\347\211\210\346\234\254\344\270\215\345\257\271",
+    "\345\257\271\346\226\271\346\262\241\350\203\275\350\257\201\346\230\216\345\256\203\347\237\245\351\201\223\350\256\277\351\227\256\345\257\206\347\240\201\357\274\214\345\267\262\346\226\255\345\274\200\357\274\232\345\217\257\350\203\275\344\270\215\346\230\257\344\275\240\350\246\201\350\277\236\347\232\204\347\224\265\350\204\221",
+    "\345\257\206\347\240\201\350\276\223\351\224\231\345\244\252\345\244\232\346\254\241\357\274\214\350\277\207\344\270\200\344\274\232\345\204\277\345\206\215\350\257\225",
     "\350\256\277\351\227\256\345\257\206\347\240\201\344\270\215\345\257\271\346\210\226\346\262\241\345\241\253",
     "\345\257\271\346\226\271\347\232\204\347\224\265\350\204\221\350\277\230\346\262\241\347\273\231 YRemote \345\261\217\345\271\225\345\275\225\345\210\266\346\235\203\351\231\220",
+    "\345\257\271\346\226\271\346\210\226\350\277\231\350\276\271\347\232\204\347\211\210\346\234\254\345\244\252\346\227\247\357\274\214\350\257\267\346\233\264\346\226\260",
 };
 
 
@@ -378,4 +387,4 @@ static const kit_tr_lang langs[] = {
 
 static kit_tr_state state;   /* (i18n.c's: the tables in use, the packs, the text kept) */
 
-const kit_tr_catalog kit_tr_yremote_desk = { "yremote_desk", 116, names, kinds, langs, (int)(sizeof langs / sizeof langs[0]), &state };
+const kit_tr_catalog kit_tr_yremote_desk = { "yremote_desk", 119, names, kinds, langs, (int)(sizeof langs / sizeof langs[0]), &state };

@@ -122,12 +122,19 @@ typedef struct {
     uint32_t peer;                 /* the peer this side connected to (yr_node_connect_*); 0: someone calling here */
     bool owner;                    /* incoming: the caller is logged in to this computer's owner account (npf's role) */
     uint64_t account;              /* incoming: the account the caller's credential named; 0 none */
-    uint8_t key[32];               /* the other side's identity key (libnpf's); zeros: none known (a direct session, the
-                                    * service's pipe) */
+    uint64_t number;               /* the other side's number, 0 none */
+    uint8_t key[32];               /* the other side's identity key (libnpf's): who it is; zeros: a direct session (it
+                                    * only knows the direct key) */
+    uint8_t bind[32];              /* the same on both sides and nowhere else but in this pair's sessions: a hash of the
+                                    * host's key, the viewer's key and, direct, the direct key (auth.h) */
 } yr_session_info;
 bool yr_node_session(yr_node *n, uint32_t session, yr_session_info *s);
-/* the peer's number (or key) as libnpf names it, "" when unknown */
-void yr_node_session_peer(yr_node *n, uint32_t session, char *out, size_t cap);
+/* who the other side is, for lists, limits and records: its key in hex, "direct" for every direct session (they can only
+ * be told from the platform's, not from each other) */
+#define YR_DEV_ID 65
+void yr_dev_id(const yr_session_info *s, char out[YR_DEV_ID]);
+/* the same for people: its number, else the start of its key; "" direct */
+void yr_dev_name(const yr_session_info *s, char out[32]);
 
 /* platform: this node's number (0 none yet) and whether it is online */
 uint64_t yr_node_number(yr_node *n, bool *online);
@@ -142,6 +149,10 @@ uint64_t yr_node_account(yr_node *n);
 int yr_node_pairing_get(yr_node *n, char *out, size_t cap);
 /* a new one (8 .. 127 bytes): the old stops working for new pairings, the pinned peers are kept */
 int yr_node_pairing_set(yr_node *n, const char *password);
+/* the temporary code changed by itself: when someone paired with it, and YR_CODE_TTL_S after it was made (the one found at
+ * the start is not kept). By the program whose node it is, about once a second */
+#define YR_CODE_TTL_S 600
+void yr_node_code_tick(yr_node *n);
 /* platform, a host: every pairing forgotten (their sessions end): 0 or an NPF_E* */
 int yr_node_pairings_clear(yr_node *n);
 /* this node's identity key (libnpf's X25519 public key, the one a host sees in yr_session_info.key): false when it has

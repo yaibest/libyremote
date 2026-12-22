@@ -16,6 +16,7 @@ typedef struct {
     bool system_only;             /* the pipe for SYSTEM / root only (as the system's service) */
     uint16_t port;                /* direct port: 0 YR_DIRECT_PORT */
     bool verbose;                 /* a status line on stderr every 10 s */
+    bool temp_code;               /* the computer has a temporary code people read out: kept fresh (yr_node_code_tick) */
 } yr_service_opts;
 
 int yr_service_run(const yr_service_opts *o);   /* until yr_service_stop: 0, or 1 when it could not start */

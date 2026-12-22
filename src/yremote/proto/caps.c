@@ -242,6 +242,7 @@ size_t yr_welcome_json(const yr_welcome *w, char *out, size_t cap) {
     yyjson_mut_obj_add_int(d, o, "ch", w->chroma == YR_CHROMA_444 ? 444 : 420);
     yyjson_mut_obj_add_val(d, o, "displays", displays_arr(d, w->displays, w->ndisplays));
     static const char *const os_names[] = { "", "mac", "windows", "linux" };
+    if (w->proof[0]) yyjson_mut_obj_add_str(d, o, "proof", w->proof);
     if (w->os > 0 && w->os < YR_COUNT(os_names)) yyjson_mut_obj_add_str(d, o, "os", os_names[w->os]);
     return finish(d, o, out, cap);
 }
@@ -256,6 +257,7 @@ bool yr_welcome_parse(const char *json, size_t len, yr_welcome *w) {
         w->v = (int)int_get(o, "v", 1, 1000, 0);
         str_get(o, "app", w->app, sizeof w->app);
         str_get(o, "name", w->name, sizeof w->name);
+        str_get(o, "proof", w->proof, sizeof w->proof);
         char os[16] = "";
         str_get(o, "os", os, sizeof os);   /* (an older host: none, unknown) */
         w->os = !strcmp(os, "mac") ? YR_OS_MAC : !strcmp(os, "windows") ? YR_OS_WINDOWS : !strcmp(os, "linux") ? YR_OS_LINUX : YR_OS_UNKNOWN;

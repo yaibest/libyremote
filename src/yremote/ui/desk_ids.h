@@ -119,8 +119,11 @@ enum {
     YRD_why_codec,
     YRD_why_encoder,
     YRD_why_hello,
+    YRD_why_impostor,
+    YRD_why_locked,
     YRD_why_password,
     YRD_why_screen,
+    YRD_why_update,
     YRD_COUNT
 };
 

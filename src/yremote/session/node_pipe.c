@@ -6,6 +6,7 @@
  * closes do not wait. The pipe gone (the service stopped, or the queue overflowed), every call fails, `lost` is set and
  * the process is expected to end (the service starts a new one). */
 #include "yremote/session/node_pipe.h"
+#include "yremote/base/bytes.h"
 #include "yremote/base/yrutil.h"
 #include "yremote/os/ipc.h"
 #include "yremote/proto/npipe.h"
@@ -461,26 +462,20 @@ bool yr_npipe_session(yr_npipe *n, uint32_t session, yr_session_info *s) {
     m.op = YR_NP_SESSION;
     m.a = session;
     if (!call(n, &m, &r)) return false;
-    free((void *)r.data);
-    if (r.rc != 1) return false;
-    s->path = (int)r.a;
-    s->rtt_ms = (int)r.b - 1;
-    s->owner = r.f1 != 0;
-    return true;
-}
-
-void yr_npipe_session_peer(yr_npipe *n, uint32_t session, char *out, size_t cap) {
-    yr_np_msg m = { 0 }, r;
-    m.op = YR_NP_SESSION_PEER;
-    m.a = session;
-    if (cap) out[0] = 0;
-    if (!call(n, &m, &r)) return;
-    if (cap && r.len) {
-        size_t k = yb_utf8_cut((const char *)r.data, r.len, cap - 1);
-        memcpy(out, r.data, k);
-        out[k] = 0;
+    bool ok = r.rc == 1 && r.len == YR_NP_SESSION_LEN;   /* (another length: a service of another version, updated with this) */
+    if (ok) {
+        yr_rd d = yr_rd_make(r.data, r.len);
+        memcpy(s->key, yr_rd_bytes(&d, 32), 32);
+        memcpy(s->bind, yr_rd_bytes(&d, 32), 32);
+        s->number = yr_rd_u64(&d);
+        s->account = yr_rd_u64(&d);
+        s->peer = yr_rd_u32(&d);
+        s->path = (int)r.a;
+        s->rtt_ms = (int)r.b - 1;
+        s->owner = r.f1 != 0;
     }
     free((void *)r.data);
+    return ok;
 }
 
 static uint32_t connect_reply(yr_npipe *n, yr_np_msg *m, char *err, size_t errcap) {

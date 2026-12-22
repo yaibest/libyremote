@@ -80,7 +80,7 @@ endfunction()
 set(S ${L}/src/yremote)
 set(YR_BASE ${S}/base/ident.c ${S}/base/yrutil.c ${S}/base/ring.c ${S}/base/keys.c)
 set(YR_PROTO)
-foreach(f msg frame input caps policy platform npipe files audio recent lists keymap scroll grant access upipe)
+foreach(f msg frame input caps policy platform npipe files audio recent lists keymap scroll grant access upipe limits)
     list(APPEND YR_PROTO ${S}/proto/${f}.c)
 endforeach()
 set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}/session/node_pipe.c

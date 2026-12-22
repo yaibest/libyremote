@@ -1,4 +1,6 @@
 #include "yremote/session/node.h"
+#include "yremote/session/auth.h"
+#include "yremote/os/time.h"
 #include "yremote/base/ident.h"
 #include "yremote/session/node_pipe.h"
 #include "yremote/base/yrutil.h"
@@ -19,6 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define DIRECT_PEERS 32              /* direct connections whose key is remembered (bind); past it the oldest is not */
+
 struct yr_node {
     yr_npipe *pipe;                /* a session process: every call over the service's pipe (n is NULL) */
     npf_t *n;
@@ -26,6 +30,12 @@ struct yr_node {
     void *u;
     bool host;
     bool platform;                  /* counted in platform_nodes while open */
+    uv_mutex_t lock;                /* the rest; never held while calling libnpf */
+    uint8_t psk_hash[32];           /* of the direct key callers here know */
+    struct { uint32_t peer; uint8_t psk_hash[32]; } direct[DIRECT_PEERS];
+    int direct_at;
+    uint64_t code_at;               /* yr_node_code_tick: when the code was made, 0 not known */
+    uint32_t code_row;              /* the newest pairing seen */
 };
 
 /* The UDP sockets and VPNs (one hook for the process: libnpf's npf_udp_hook_set). A platform node's sockets go around
@@ -131,11 +141,15 @@ static void cb_media_closed(void *user, uint32_t media) {
     if (n->hooks.media_closed) n->hooks.media_closed(n->u, media);
 }
 
+static void node_free(yr_node *n) { uv_mutex_destroy(&n->lock); free(n); }
+
 yr_node *yr_node_open(const yr_node_cfg *c, char *err, size_t errcap) {
     yr_node *n = yb_calloc(1, sizeof *n);
+    uv_mutex_init(&n->lock);
+    if (c->host && c->psk) crypto_blake2b(n->psk_hash, 32, c->psk, 32);
     if (c->pipe) {
         n->pipe = yr_npipe_open(c->pipe, c->hooks, c->u, c->pipe_hold, err, errcap);
-        if (!n->pipe) { free(n); return NULL; }
+        if (!n->pipe) { node_free(n); return NULL; }
         n->host = true;
         return n;
     }
@@ -174,7 +188,7 @@ yr_node *yr_node_open(const yr_node_cfg *c, char *err, size_t errcap) {
         if (!yr_platform_parse(c->platform_json, c->platform_len, &pl, &why)) {
             yb_snprintf(err, errcap, "platform config: %s", why ? why : "not one");
             if (n->platform) platform_count(-1);
-            free(n);
+            node_free(n);
             return NULL;
         }
         su.roots = (const uint8_t (*)[32])pl.roots;
@@ -236,7 +250,7 @@ yr_node *yr_node_open(const yr_node_cfg *c, char *err, size_t errcap) {
     if (rc != NPF_OK) {
         yb_snprintf(err, errcap, "libnpf: %s", e2);
         if (n->platform) platform_count(-1);
-        free(n);
+        node_free(n);
         return NULL;
     }
     if (c->host) {
@@ -254,7 +268,7 @@ yr_node *yr_node_open(const yr_node_cfg *c, char *err, size_t errcap) {
             yb_snprintf(err, errcap, "publishing: %s", e2);
             npf_destroy(n->n);
             if (n->platform) platform_count(-1);
-            free(n);
+            node_free(n);
             return NULL;
         }
     }
@@ -262,7 +276,7 @@ yr_node *yr_node_open(const yr_node_cfg *c, char *err, size_t errcap) {
         yb_snprintf(err, errcap, "libnpf did not start");
         npf_destroy(n->n);
         if (n->platform) platform_count(-1);
-        free(n);
+        node_free(n);
         return NULL;
     }
     return n;
@@ -270,11 +284,11 @@ yr_node *yr_node_open(const yr_node_cfg *c, char *err, size_t errcap) {
 
 void yr_node_close(yr_node *n) {
     if (!n) return;
-    if (n->pipe) { yr_npipe_close(n->pipe); free(n); return; }
+    if (n->pipe) { yr_npipe_close(n->pipe); node_free(n); return; }
     npf_stop(n->n);
     npf_destroy(n->n);
     if (n->platform) platform_count(-1);
-    free(n);
+    node_free(n);
 }
 
 static uint32_t peer_connect(yr_node *n, npf_peer_opt *po, char *err, size_t errcap) {
@@ -297,7 +311,15 @@ uint32_t yr_node_connect_direct(yr_node *n, const char *host, uint16_t port, con
     po.port = port;
     po.psk = psk;
     if (n->pipe) return yr_npipe_connect_direct(n->pipe, host, port, psk, err, errcap);
-    return peer_connect(n, &po, err, errcap);
+    uint32_t peer = peer_connect(n, &po, err, errcap);
+    if (peer) {   /* (before its session can be up: a round trip at least) */
+        uv_mutex_lock(&n->lock);
+        n->direct[n->direct_at].peer = peer;
+        crypto_blake2b(n->direct[n->direct_at].psk_hash, 32, psk, 32);
+        n->direct_at = (n->direct_at + 1) % DIRECT_PEERS;
+        uv_mutex_unlock(&n->lock);
+    }
+    return peer;
 }
 
 uint32_t yr_node_connect_number(yr_node *n, uint64_t number, const char *password, char *err, size_t errcap) {
@@ -421,24 +443,39 @@ bool yr_node_session(yr_node *n, uint32_t session, yr_session_info *s) {
     s->owner = !si.outgoing && si.role == NPF_SESSION_OWNER;
     s->account = si.outgoing ? 0 : si.account;
     memcpy(s->key, si.key, sizeof s->key);
+    s->number = si.number;
+    /* what ties an exchange to this session: the host's key first on both sides, direct: no keys, the direct key's hash */
+    static const uint8_t none[32];
+    uint8_t self[32] = { 0 }, direct[32] = { 0 };
+    if (memcmp(si.key, none, 32)) yr_node_self_key(n, self);
+    else if (!si.outgoing) memcpy(direct, n->psk_hash, 32);
+    else {
+        uv_mutex_lock(&n->lock);
+        for (int i = 0; i < DIRECT_PEERS; i++) if (n->direct[i].peer == si.peer) memcpy(direct, n->direct[i].psk_hash, 32);
+        uv_mutex_unlock(&n->lock);
+    }
+    crypto_blake2b_ctx h;
+    crypto_blake2b_init(&h, 32);
+    crypto_blake2b_update(&h, (const uint8_t *)"yremote-bind-1", 14);
+    crypto_blake2b_update(&h, si.outgoing ? si.key : self, 32);
+    crypto_blake2b_update(&h, si.outgoing ? self : si.key, 32);
+    crypto_blake2b_update(&h, direct, 32);
+    crypto_blake2b_final(&h, s->bind);
     return true;
 }
 
-void yr_node_session_peer(yr_node *n, uint32_t session, char *out, size_t cap) {
+void yr_dev_id(const yr_session_info *s, char out[YR_DEV_ID]) {
+    static const uint8_t none[32];
+    if (!memcmp(s->key, none, 32)) yb_snprintf(out, YR_DEV_ID, "direct");
+    else yb_hex(s->key, 32, out);
+}
+
+void yr_dev_name(const yr_session_info *s, char out[32]) {
+    static const uint8_t none[32];
+    char hex[17];
     out[0] = 0;
-    if (n->pipe) { yr_npipe_session_peer(n->pipe, session, out, cap); return; }
-    char *json = npf_sessions_json(n->n);
-    if (!json) return;
-    char needle[48];
-    yb_snprintf(needle, sizeof needle, "\"session\":%u", session);
-    const char *at = strstr(json, needle);
-    const char *peer = at ? strstr(at, "\"peer\":\"") : NULL;
-    if (peer) {
-        peer += 8;
-        const char *end = strchr(peer, '"');
-        if (end) yb_snprintf(out, cap, "%.*s", (int)yb_utf8_cut(peer, (size_t)(end - peer), cap - 1), peer);
-    }
-    npf_free(json);
+    if (s->number) yb_snprintf(out, 32, "%llu", (unsigned long long)s->number);
+    else if (memcmp(s->key, none, 32)) { yb_hex(s->key, 8, hex); yb_snprintf(out, 32, "key %s", hex); }
 }
 
 uint64_t yr_node_number(yr_node *n, bool *online) {
@@ -476,7 +513,30 @@ int yr_node_pairing_get(yr_node *n, char *out, size_t cap) {
 int yr_node_pairing_set(yr_node *n, const char *password) {
     if (n->pipe) { char none[2]; return yr_npipe_pairing(n->pipe, password, none, sizeof none); }
     char err[160] = "";
-    return npf_pairing_password_set(n->n, password, err, sizeof err);
+    int rc = npf_pairing_password_set(n->n, password, err, sizeof err);
+    uv_mutex_lock(&n->lock);
+    if (rc == NPF_OK) n->code_at = yr_now_us();
+    uv_mutex_unlock(&n->lock);
+    return rc;
+}
+
+void yr_node_code_tick(yr_node *n) {
+    if (n->pipe || !n->platform || !n->host) return;
+    npf_pairing *p = yb_malloc(sizeof *p * NPF_PAIRINGS_MAX);
+    size_t count = 0;
+    uint32_t newest = 0;
+    if (npf_pairing_list(n->n, p, NPF_PAIRINGS_MAX, &count) == NPF_OK)
+        for (size_t i = 0; i < count && i < NPF_PAIRINGS_MAX; i++) if (p[i].row > newest) newest = p[i].row;   /* (never used twice) */
+    free(p);
+    uv_mutex_lock(&n->lock);
+    bool used = newest > n->code_row && n->code_at;
+    if (newest > n->code_row) n->code_row = newest;
+    bool old = !n->code_at || yr_now_us() - n->code_at > (uint64_t)YR_CODE_TTL_S * 1000000u;
+    uv_mutex_unlock(&n->lock);
+    if (!used && !old) return;
+    char code[YR_CODE_LEN + 1];
+    yr_code_make(code);
+    yr_node_pairing_set(n, code);   /* (no number yet: refused, tried again) */
 }
 
 int yr_node_pairings_clear(yr_node *n) {

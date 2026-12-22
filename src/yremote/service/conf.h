@@ -18,6 +18,7 @@ typedef struct {
     size_t platform_len;
     char key[64];                 /* the direct key (made once, 12 characters) */
     bool has_pw;
+    bool pw_old;                  /* it was set before passwords had to be 10 characters and no common one: say so */
     uint8_t pw_salt[YR_SALT], pw_key[YR_PWKEY];
     bool owner_free;              /* <dir>/owner-no-password is there: the owner account's devices need no access password */
     char log_path[1100];

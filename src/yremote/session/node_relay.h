@@ -33,4 +33,6 @@ void yr_relay_stats_get(yr_relay *r, yr_relay_stats *s);
 yr_node *yr_relay_node(yr_relay *r);
 void yr_relay_close(yr_relay *r);
 
+void yr_relay_code_tick(yr_relay *r);   /* yr_node_code_tick of its node */
+
 #endif

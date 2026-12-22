@@ -52,7 +52,9 @@ struct yr_viewer {
     int path, rtt_ms;
     uint64_t sent_msgs, send_failed, queue_cleared;
     int send_rc;
-    int pw_tries;                    /* proofs sent this session (two at most: a wrong password is not retried for ever) */
+    int pw_tries;                    /* answers sent this session (two at most: an exchange can have run out) */
+    bool pw_sent;                    /* the last hello had an answer: the welcome has to come with pw_want */
+    uint8_t pw_want[YR_CONFIRM];
     uv_thread_t pw_thread;
     bool pw_running;
     /* asking again (transport.md "重连"): the host's service ended without a bye (its session process restarted), or
@@ -187,6 +189,7 @@ static void hook_session(void *u, uint32_t session, bool up) {
     if (up && !v->session) {
         v->session = session;
         v->pw_tries = 0;
+        v->pw_sent = false;
         size_t n = hello_json(v, body, sizeof body, NULL);
         uint32_t svc = 0;
         int rc = n ? yr_node_ask(v->node, session, body, &svc) : -1;
@@ -201,18 +204,24 @@ static void hook_session(void *u, uint32_t session, bool up) {
     uv_mutex_unlock(&v->lock);
 }
 
-/* the host wants the access password: the proof made off libnpf's thread (Argon2id takes ~30 ms), then asked again */
-typedef struct { yr_viewer *v; uint32_t session; uint8_t nonce[YR_NONCE], salt[YR_SALT]; } pw_job;
+/* the host wants the access password (session/auth.h): the answer made off libnpf's thread (Argon2id takes ~30 ms), then
+ * asked again with it */
+typedef struct { yr_viewer *v; uint32_t session; uint8_t nonce[YR_NONCE], salt[YR_SALT], msg[YR_PAKE_MSG]; } pw_job;
 
 static void pw_run(void *arg) {
     pw_job *j = arg;
     yr_viewer *v = j->v;
-    uint8_t key[YR_PWKEY], proof[YR_PROOF];
-    yr_pw_key(v->cfg.access_password, strlen(v->cfg.access_password), j->salt, key);
-    yr_pw_proof(key, j->nonce, proof);
+    uint8_t key[YR_PWKEY], proof[YR_PROOF], want[YR_CONFIRM] = { 0 };
+    yr_session_info si;
     char hex[2 * YR_PROOF + 1], body[4096];
-    yr_hex_put(proof, YR_PROOF, hex);
-    size_t n = hello_json(v, body, sizeof body, hex);
+    yr_pw_key(v->cfg.access_password, strlen(v->cfg.access_password), j->salt, key);
+    bool ok = yr_node_session(v->node, j->session, &si) && yr_pake_viewer(key, si.bind, j->nonce, j->msg, proof, want);
+    size_t n = 0;
+    if (ok) { yr_hex_put(proof, YR_PROOF, hex); n = hello_json(v, body, sizeof body, hex); }
+    uv_mutex_lock(&v->lock);
+    memcpy(v->pw_want, want, sizeof want);
+    v->pw_sent = ok;
+    uv_mutex_unlock(&v->lock);
     uint32_t svc = 0;
     if (n && yr_node_ask(v->node, j->session, body, &svc) == NPF_OK) {   /* (no lock held: node.h) */
         uv_mutex_lock(&v->lock);
@@ -223,11 +232,13 @@ static void pw_run(void *arg) {
     free(j);
 }
 
-/* a refusal's "nonce" and "salt" (hex) when it asks for the password */
-static bool pw_wanted(const char *body, uint8_t nonce[YR_NONCE], uint8_t salt[YR_SALT]) {
-    if (!body || !strstr(body, "\"why\":\"password\"")) return false;
-    const char *n = strstr(body, "\"nonce\":\""), *s = strstr(body, "\"salt\":\"");
-    return n && s && yr_hex_get(n + 9, 2 * YR_NONCE, nonce, YR_NONCE) && yr_hex_get(s + 8, 2 * YR_SALT, salt, YR_SALT);
+/* a refusal that opens an exchange (hex in "nonce", "salt", "pake"), and is not the answer to a wrong password */
+static bool pw_wanted(const char *body, pw_job *j) {
+    if (!body || !strstr(body, "\"why\":\"password\"") || strstr(body, "\"wrong\":true")) return false;
+    const char *n = strstr(body, "\"nonce\":\""), *s = strstr(body, "\"salt\":\""), *m = strstr(body, "\"pake\":\"");
+    return n && s && m && strlen(n + 9) >= 2 * YR_NONCE && strlen(s + 8) >= 2 * YR_SALT && strlen(m + 8) >= 2 * YR_PAKE_MSG &&
+           yr_hex_get(n + 9, 2 * YR_NONCE, j->nonce, YR_NONCE) && yr_hex_get(s + 8, 2 * YR_SALT, j->salt, YR_SALT) &&
+           yr_hex_get(m + 8, 2 * YR_PAKE_MSG, j->msg, YR_PAKE_MSG);
 }
 
 static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, const char *body) {
@@ -235,10 +246,18 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
     yr_welcome w;
     bool ok = rc == NPF_OK && channel && yr_welcome_parse(body, strlen(body), &w);
     pw_job *job = NULL;
+    bool impostor = false;
     uv_mutex_lock(&v->lock);
-    if (service == v->service && !ok && v->cfg.access_password && v->cfg.access_password[0] && v->pw_tries < 2) {
+    if (service == v->service && v->pw_sent) {   /* (let in with the password: the host must have shown it knows it too) */
+        uint8_t got[YR_CONFIRM];
+        impostor = ok && !(yr_hex_get(w.proof, strlen(w.proof), got, YR_CONFIRM) && yr_confirm_eq(got, v->pw_want));
+        memset(v->pw_want, 0, sizeof v->pw_want);
+        v->pw_sent = false;
+        if (impostor) ok = false;
+    }
+    if (service == v->service && !ok && !impostor && v->cfg.access_password && v->cfg.access_password[0] && v->pw_tries < 2) {
         job = yb_calloc(1, sizeof *job);
-        if (pw_wanted(body, job->nonce, job->salt)) {
+        if (pw_wanted(body, job)) {
             job->v = v;
             job->session = v->session;
             v->pw_tries++;
@@ -272,6 +291,7 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
             set_state(v, YR_VS_LIVE, NULL);
         } else {
             char why[200] = "refused";
+            if (impostor) { body = NULL; yb_snprintf(why, sizeof why, "impostor"); }
             const char *p = body ? strstr(body, "\"why\":\"") : NULL;
             if (p) { p += 7; const char *e = strchr(p, '"'); if (e) yb_snprintf(why, sizeof why, "%.*s", (int)(e - p), p); }
             if (!strcmp(why, "unavailable")) { v->service = 0; reask_later(v, "the host is starting"); }   /* (its session process) */
@@ -283,6 +303,7 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
     yb_snprintf(why2, sizeof why2, "%s", v->why);
     bool sized = ok && service == v->service && v->want_w && v->want_h;
     uv_mutex_unlock(&v->lock);
+    if (impostor) yr_node_end(v->node, service);
     if (sized) view_send(v);   /* (the picture area said before the channel was there: the host fits to it now) */
     if (ok && v->xfer) yr_xfer_peer_feat(v->xfer, w.feat);   /* (the host takes compressed blocks: the welcome's feat) */
     if (ok) {
@@ -573,6 +594,7 @@ static void dec_run(void *arg) {
                 char body[4096];
                 size_t n = hello_json(v, body, sizeof body, NULL);
                 v->pw_tries = 0;
+                v->pw_sent = false;
                 uv_mutex_unlock(&v->lock);
                 uint32_t svc = 0;
                 int rc = n ? yr_node_ask(v->node, session, body, &svc) : -1;

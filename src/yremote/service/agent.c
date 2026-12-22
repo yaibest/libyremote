@@ -32,14 +32,15 @@ static struct {
  * computer is asked in a system message box when someone is logged in and at the desktop; locked, the logon
  * screen, UAC, nobody: refused. The grant is decisions A3's default: see, control, sound (no clipboard, no files). */
 #define ASK_S 30
-static unsigned agent_decide(void *u, const yr_hello *h, const char *peer) {
+static unsigned agent_decide(void *u, const yr_hello *h, const yr_caller *c) {
     (void)u;
+    const char *peer = c->name;
     if (getenv("YREMOTE_AUTO_ALLOW")) return YR_PERM_VIEW | YR_PERM_CONTROL | YR_PERM_CLIP | YR_PERM_FILE | YR_PERM_AUDIO;   /* (tests only) */
     char loc[32] = "";
     yr_locale(loc, sizeof loc);
     bool zh = !strncmp(loc, "zh", 2);   /* (this process has no interface table: the box's few words here, en and zh) */
     char who[200], body[400];
-    bool known = peer && peer[0] && strcmp(peer, "-");   /* ("-": the node does not know where it came from) */
+    bool known = !c->direct;
     yb_snprintf(who, sizeof who, "%s%s%s", h->name[0] ? h->name : known ? peer : "?", h->name[0] && known ? " · " : "",
                 h->name[0] && known ? peer : "");
 #ifdef _WIN32   /* (Windows' box has the system's Yes / No: the body says which is which; macOS names its buttons) */
@@ -124,6 +125,12 @@ int yr_agent_run_as(const char *dir, const char *pipe, yr_source *src, int mode)
     memcpy(hc.pw_salt, c.pw_salt, sizeof hc.pw_salt);
     memcpy(hc.pw_key, c.pw_key, sizeof hc.pw_key);
     hc.log_path = readable ? c.log_path : NULL;
+    /* (macOS: the session process is the person's, root's folder is not for it: their own) */
+    static char limits[1200];
+    const char *home = getenv("HOME");
+    if (readable) yb_snprintf(limits, sizeof limits, "%s/access-limits", c.dir);
+    else yb_snprintf(limits, sizeof limits, "%s/.%s-access-limits", home ? home : ".", yr_ident_get()->id);
+    hc.limits_path = limits;
     hc.fec = 1;
     char err[256] = "";
     yr_host *h = yr_host_open(&hc, err, sizeof err);

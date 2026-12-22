@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define YR_NP_SESSION_LEN 84        /* YR_NP_SESSION's data */
 #define YR_NP_HEAD 28                       /* after the length */
 #define YR_NP_MAX (8u << 20)                /* a message's data at most (a key frame is < 1 MB): larger ends the pipe */
 
@@ -25,8 +26,9 @@ enum {
     YR_NP_CLOSE_MEDIA,      /*   a media */
     YR_NP_CLOSE_CHANNEL,    /*   a channel */
     YR_NP_MEDIA_STATS,      /* = a media -> rc 1 when known, data the stats (yr_np_stats_*) */
-    YR_NP_SESSION,          /* = a session -> rc 1 when known, a path, b rtt + 1, f1 the caller is the owner account */
-    YR_NP_SESSION_PEER,     /* = a session -> data the peer's name */
+    YR_NP_SESSION,          /* = a session -> rc 1 when known, a path, b rtt + 1, f1 the caller is the owner account,
+                             * data its key (32), bind (32), number and account (u64), peer (u32): session/node.h */
+    YR_NP_SESSION_PEER_,    /* (not used any more) */
     YR_NP_NUMBER,           /* = -> a low, b high, f1 online */
     /* a window's viewer over the service's instance (architecture.md: one libnpf instance a computer) */
     YR_NP_CONNECT_DIRECT,   /* = a port, data psk (32) + host -> rc 0, a peer (or rc < 0, data why) */

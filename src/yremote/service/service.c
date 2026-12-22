@@ -149,7 +149,7 @@ static int service_once(const yr_service_opts *o) {
     yr_proc *agent = NULL;
     uint64_t starts[RESTARTS] = { 0 };
     int si = 0;
-    uint64_t paused_until = 0, last_status = yr_now_us();
+    uint64_t paused_until = 0, last_status = yr_now_us(), last_code = 0;
     uint32_t console = yr_console_session();
     bool again = false;
     while (!stopping()) {
@@ -209,6 +209,7 @@ static int service_once(const yr_service_opts *o) {
                  (unsigned long long)rs.refused);
             last_status = now;
         }
+        if (o->temp_code && now - last_code >= 1000000u) { last_code = now; yr_relay_code_tick(relay); }
         yr_sleep_us(200000);
     }
     if (agent) { yr_proc_kill(agent); yr_proc_wait(agent, 2000, NULL); yr_proc_free(agent); }

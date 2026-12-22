@@ -26,7 +26,6 @@ void yr_npipe_close_channel(yr_npipe *n, uint32_t channel);
 void yr_npipe_pause_channel(yr_npipe *n, uint32_t channel, bool paused);
 bool yr_npipe_media_stats(yr_npipe *n, uint32_t media, yr_media_stats *s);
 bool yr_npipe_session(yr_npipe *n, uint32_t session, yr_session_info *s);
-void yr_npipe_session_peer(yr_npipe *n, uint32_t session, char *out, size_t cap);
 uint64_t yr_npipe_number(yr_npipe *n, bool *online);
 uint64_t yr_npipe_account(yr_npipe *n);
 /* set NULL: the pairing password into out; else set it. 0 or NPF_E* */

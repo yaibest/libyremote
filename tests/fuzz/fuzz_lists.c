@@ -1,4 +1,5 @@
 /* trusted.json and saved.json (proto/lists.h): parsed lists written back must parse to the same entries. */
+#include "yremote/proto/limits.h"
 #include "yremote/proto/lists.h"
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) {
     if (yr_saved_parse((const char *)d, n, s, 32, &ns)) {
         size_t k = yr_saved_json(s, ns, out, sizeof out);
         if (!k || !yr_saved_parse(out, k, s2, 32, &ns2) || ns2 != ns) abort();
+    }
+    static yr_limits lm, lm2;
+    if (yr_limits_parse((const char *)d, n, &lm)) {   /* (access-limits, proto/limits.h) */
+        size_t k = yr_limits_text(&lm, out, sizeof out);
+        if (!k || !yr_limits_parse(out, k, &lm2) || lm2.n != lm.n || lm2.fails != lm.fails) abort();
+        yr_limits_fail(&lm, "direct", 1766000000);
+        if (yr_limits_wait(&lm, "direct", 1766000000) < 0 || lm.n > YR_LIMIT_DEVS) abort();
     }
     char e[200], lg[128];
     yr_reply_error((const char *)d, n, e, sizeof e);

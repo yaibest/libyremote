@@ -140,6 +140,7 @@ const char *yr_desk_state_text(const yr_desk_conn *c) {
 /* a refusal's reason as the host gave it ({"why": ...}), in words; libnpf's own text as it is */
 const char *yr_desk_why_text(const char *why) {
     static const struct { const char *k; int s; } m[] = { { "screen", YRD_why_screen }, { "password", YRD_why_password },
+        { "locked", YRD_why_locked }, { "update", YRD_why_update }, { "impostor", YRD_why_impostor },
         { "codec", YRD_why_codec }, { "encoder", YRD_why_encoder }, { "hello", YRD_why_hello } };
     if (!strcmp(why, "refused")) return "";   /* (the state says so already) */
     if (!strncmp(why, "capture: ", 9)) {   /* (allowed, but the capture failed: the system's words) */

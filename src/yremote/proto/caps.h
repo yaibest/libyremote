@@ -64,6 +64,7 @@ typedef struct {
     uint8_t codec, chroma;
     yr_display displays[YR_DISPLAYS_MAX];
     int ndisplays;
+    char proof[YR_PROOF_MAX]; /* the host's confirmation that it knows the access password (session/auth.h), hex; "" none asked */
     uint8_t os;               /* the host's system (YR_OS_*): the key mapping's "auto" (Ctrl and Command across systems) */
     unsigned feat;            /* YR_FEAT_* */
 } yr_welcome;
