@@ -229,7 +229,61 @@ int yr_gmsg_parse(const char *json, size_t len, yr_gask *a, yr_ggive *g, yr_gvie
                 x->seconds = (int)uint_get(e, "seconds", 100u * 365 * 86400);
             }
         }
-    }
+    } else if (m && !strcmp(m, "node")) kind = YR_GMSG_NODE;
+    else if (m && !strcmp(m, "claim")) kind = YR_GMSG_CLAIM;
     yyjson_doc_free(doc);
     return kind;
+}
+
+size_t yr_gnode_json(const yr_gnode *n, char *out, size_t cap) {
+    yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *o = yyjson_mut_obj(d);
+    yyjson_mut_obj_add_str(d, o, "msg", "node");
+    yyjson_mut_obj_add_uint(d, o, "number", n->number);
+    yyjson_mut_obj_add_uint(d, o, "account", n->account);
+    yyjson_mut_obj_add_bool(d, o, "online", n->online);
+    if (n->error[0]) yyjson_mut_obj_add_strcpy(d, o, "error", n->error);
+    return finish(d, o, out, cap);
+}
+
+size_t yr_gclaim_json(const yr_gclaim *c, char *out, size_t cap) {
+    yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *o = yyjson_mut_obj(d);
+    yyjson_mut_obj_add_str(d, o, "msg", "claim");
+    yyjson_mut_obj_add_strcpy(d, o, "code", c->code);
+    return finish(d, o, out, cap);
+}
+
+/* the message's object when it is of this name (doc: the caller's to free) */
+static yyjson_val *msg_named(const char *json, size_t len, const char *name, yyjson_doc **doc) {
+    *doc = json && len <= YR_GRANT_MSG_MAX ? yyjson_read(json, len, 0) : NULL;
+    yyjson_val *o = yyjson_doc_get_root(*doc);
+    const char *m = yyjson_is_obj(o) ? yyjson_get_str(yyjson_obj_get(o, "msg")) : NULL;
+    return m && !strcmp(m, name) ? o : NULL;
+}
+
+bool yr_gnode_parse(const char *json, size_t len, yr_gnode *n) {
+    memset(n, 0, sizeof *n);
+    yyjson_doc *doc;
+    yyjson_val *o = msg_named(json, len, "node", &doc);
+    if (o) {
+        n->number = uint_get(o, "number", UINT64_MAX);
+        n->account = uint_get(o, "account", UINT64_MAX);
+        n->online = yyjson_get_bool(yyjson_obj_get(o, "online"));
+        str_get(o, "error", n->error, sizeof n->error);
+    }
+    yyjson_doc_free(doc);
+    return o != NULL;
+}
+
+bool yr_gclaim_parse(const char *json, size_t len, yr_gclaim *c) {
+    memset(c, 0, sizeof *c);
+    yyjson_doc *doc;
+    yyjson_val *o = msg_named(json, len, "claim", &doc);
+    if (o) str_get(o, "code", c->code, sizeof c->code);
+    yyjson_doc_free(doc);
+    bool ok = c->code[0] != 0;   /* (it goes into a request's JSON: nothing to escape in it) */
+    for (const char *p = c->code; *p; p++) ok = ok && ((*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || *p == '-');
+    if (!ok) memset(c, 0, sizeof *c);
+    return ok;
 }

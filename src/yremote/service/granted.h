@@ -6,6 +6,9 @@
  *   in  {"msg":"ask",...}   a grant for a viewer: answered with {"msg":"give",...} (the platform: with a share code for
  *                           this session only, used once; direct: the port and the key)
  *   out {"msg":"viewers"}   the viewers now, when they change
+ *   out {"msg":"node"}      its node on the platform (number, account), when it changes; why a claim was not taken
+ *   in  {"msg":"claim"}     a claim code: the node logs in to the account with it (then the gives' codes are one-time
+ *                           share codes, which need an owner; without one, a pairing password of its own a give)
  *   in  {"msg":"drop"}      every viewer's connection ended ("slot": one of them, by its place in the list)
  *
  * It runs until its input ends (the program closed it or went away) or yr_service_stop; the viewers are told why. The

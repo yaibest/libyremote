@@ -53,7 +53,7 @@ int yr_grants_live(const yr_grants *t, uint64_t now_us);
 
 /* ---- the messages ---- */
 
-enum { YR_GMSG_NONE = 0, YR_GMSG_ASK, YR_GMSG_GIVE, YR_GMSG_VIEWERS };
+enum { YR_GMSG_NONE = 0, YR_GMSG_ASK, YR_GMSG_GIVE, YR_GMSG_VIEWERS, YR_GMSG_NODE, YR_GMSG_CLAIM };
 
 /* ask: the program -> the host process, for one grant */
 typedef struct {
@@ -89,10 +89,28 @@ typedef struct {
     int n;
 } yr_gviewers;
 
+/* node: the host process -> the program, when it changes: its node on the platform (number 0: none yet), the account it
+ * is in (0 none: its relays are nobody's), and why the last claim was not taken ("" none, or taken) */
+typedef struct {
+    uint64_t number, account;
+    bool online;
+    char error[64];
+} yr_gnode;
+
+/* claim: the program -> the host process: a claim code to log the node in to an account with (the platform's
+ * account_login, login "#claim": ycode-platform CONTRACT.md 4b). A secret until used */
+typedef struct { char code[32]; } yr_gclaim;
+
+size_t yr_gnode_json(const yr_gnode *n, char *out, size_t cap);
+size_t yr_gclaim_json(const yr_gclaim *c, char *out, size_t cap);
+bool yr_gnode_parse(const char *json, size_t len, yr_gnode *n);     /* false: not one */
+bool yr_gclaim_parse(const char *json, size_t len, yr_gclaim *c);   /* false: not one, or no code of letters, digits, dashes */
+
 size_t yr_gask_json(const yr_gask *a, char *out, size_t cap);
 size_t yr_ggive_json(const yr_ggive *g, char *out, size_t cap);
 size_t yr_gviewers_json(const yr_gviewers *v, char *out, size_t cap);
-/* the message's kind (YR_GMSG_*), its fields into the matching one of a / g / v (any may be NULL); NONE: not one */
+/* the message's kind (YR_GMSG_*), its fields into the matching one of a / g / v (any may be NULL); NODE and CLAIM: read with
+ * their own (above); NONE: not one */
 int yr_gmsg_parse(const char *json, size_t len, yr_gask *a, yr_ggive *g, yr_gviewers *v);
 
 #endif

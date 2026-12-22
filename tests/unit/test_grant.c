@@ -123,6 +123,18 @@ void test_proto_grant_msgs(void) {
     n = yr_gviewers_json(&v, buf, sizeof buf);
     CHECK_EQ(yr_gmsg_parse(buf, n, NULL, NULL, &v2), YR_GMSG_VIEWERS);
     CHECK(v2.n == 2 && !strcmp(v2.v[0].name, "家里的 PC") && v2.v[1].seconds == 30);
+    /* the node and its claim */
+    yr_gnode nd = { .number = 171694613, .account = 18446744073709551615ull, .online = true }, nd2;
+    n = yr_gnode_json(&nd, buf, sizeof buf);
+    CHECK_EQ(yr_gmsg_parse(buf, n, NULL, NULL, NULL), YR_GMSG_NODE);
+    CHECK(yr_gnode_parse(buf, n, &nd2) && nd2.number == nd.number && nd2.account == nd.account && nd2.online && !nd2.error[0]);
+    yr_gclaim c = { "ABCD-2345-WXYZ" }, c2;
+    n = yr_gclaim_json(&c, buf, sizeof buf);
+    CHECK_EQ(yr_gmsg_parse(buf, n, NULL, NULL, NULL), YR_GMSG_CLAIM);
+    CHECK(yr_gclaim_parse(buf, n, &c2) && !strcmp(c2.code, c.code));
+    CHECK(!yr_gnode_parse(buf, n, &nd2));
+    const char *inj = "{\"msg\":\"claim\",\"code\":\"A\\\",\\\"x\"}";   /* (a quote in it: none) */
+    CHECK(!yr_gclaim_parse(inj, strlen(inj), &c2) && !c2.code[0]);
     /* nothing else */
     CHECK_EQ(yr_gmsg_parse("[]", 2, &a2, &g2, &v2), YR_GMSG_NONE);
     CHECK_EQ(yr_gmsg_parse("{\"msg\":\"x\"}", 11, &a2, &g2, &v2), YR_GMSG_NONE);

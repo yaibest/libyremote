@@ -277,10 +277,13 @@ static void ask(yr_host *h, const yr_granted_opts *o, const yr_gask *a) {
     w->give.number = o->platform_json || o->pipe ? yr_node_number(yr_host_node(h), &online) : 0;   /* (the service's node: its own platform) */
     yr_host_grant(h, &g);
     memset(&g, 0, sizeof g);
+    /* the platform, the node in an account: a share code for one session, used once, no record left (on_share, later) */
+    if (w->give.number && online && yr_node_account(yr_host_node(h)) && yr_node_share_once(yr_host_node(h), YR_GRANT_TTL_S, a->who, on_share, w) == 0) return;
     if (w->give.number && online) {
-        /* the platform: the node's pairing password, a new one unless one was made within the last grant's life (two
-         * asks close together share it; nobody else ever learns it). libnpf's pairing it makes is removed once nobody
-         * watches (pairings_clear): no lasting pairing here, and the grant is still asked every time */
+        /* no account (share codes need one), or the service's node (no share codes over its pipe): the node's pairing
+         * password, a new one unless one was made within the last grant's life (two asks close together share it;
+         * nobody else ever learns it). libnpf's pairing it makes is removed once nobody watches (pairings_clear): no
+         * lasting pairing here, and the grant is still asked every time */
         uint64_t now = yr_now_us();
         if (!PW.code[0] || now > PW.until) {
             static const char alpha[] = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -296,6 +299,55 @@ static void ask(yr_host *h, const yr_granted_opts *o, const yr_gask *a) {
     } else w->give.number = 0;
     if (w->give.number) { give_done(w); return; }
     on_share(w, NULL, o->platform_json || o->pipe ? "platform" : "off");   /* (no code: the direct way alone, or why not) */
+}
+
+/* ---- the node's account ---- */
+
+static struct { bool asking; char error[64]; } CL;   /* (under G.lock) a claim's login on its way; why the last was not taken */
+
+static void on_claimed(void *u, bool ok, const char *reply) {   /* (libnpf's thread) */
+    (void)u;
+    char why[64] = "";
+    if (!ok) {   /* the platform's error key ("unauthenticated", "forbidden", ...), not its whole reply */
+        const char *k = reply ? strstr(reply, "\"error\":\"") : NULL;
+        k = k ? k + 9 : "refused\"";
+        size_t n = strcspn(k, "\"\\");
+        yb_snprintf(why, sizeof why, "%.*s", (int)(n < 60 ? n : 60), k);
+    }
+    fprintf(stderr, "yremote granted host: the claim %s%s\n", ok ? "taken" : "refused: ", why);
+    uv_mutex_lock(&G.lock);
+    CL.asking = false;
+    yb_snprintf(CL.error, sizeof CL.error, "%s", why);
+    uv_mutex_unlock(&G.lock);
+}
+
+static void claim(yr_host *h, const char *line, size_t n) {
+    yr_gclaim c;
+    if (!yr_gclaim_parse(line, n, &c)) return;
+    uv_mutex_lock(&G.lock);
+    bool busy = CL.asking;
+    if (!busy) { CL.asking = true; CL.error[0] = 0; }
+    uv_mutex_unlock(&G.lock);
+    char json[128];
+    yb_snprintf(json, sizeof json, "{\"login\":\"#claim\",\"password\":\"%s\"}", c.code);
+    if (!busy && yr_node_request(yr_host_node(h), "account_login", json, true, on_claimed, NULL) != 0) on_claimed(NULL, false, "\"error\":\"offline\"");
+    memset(json, 0, sizeof json);
+    memset(&c, 0, sizeof c);
+}
+
+static void tell_node(yr_host *h, char *last, size_t cap) {
+    yr_gnode n;
+    memset(&n, 0, sizeof n);
+    n.number = yr_node_number(yr_host_node(h), &n.online);
+    n.account = yr_node_account(yr_host_node(h));
+    uv_mutex_lock(&G.lock);
+    yb_snprintf(n.error, sizeof n.error, "%s", CL.error);
+    uv_mutex_unlock(&G.lock);
+    char line[YR_GRANT_MSG_MAX + 1];
+    size_t len = yr_gnode_json(&n, line, sizeof line);
+    if (!len || !strcmp(last, line)) return;
+    yb_snprintf(last, cap, "%s", line);
+    say(line, len);
 }
 
 static int tell_viewers(yr_host *h, char *last, size_t cap) {   /* the viewers now */
@@ -319,6 +371,7 @@ static int tell_viewers(yr_host *h, char *last, size_t cap) {   /* the viewers n
 
 int yr_granted_run(const yr_granted_opts *o) {
     memset(&G, 0, sizeof G);
+    memset(&CL, 0, sizeof CL);
     uv_mutex_init(&G.lock);
     uv_cond_init(&G.wcv);
     G.ipc_mode = o->grants_pipe != NULL;
@@ -366,7 +419,8 @@ int yr_granted_run(const yr_granted_opts *o) {
     int64_t seen = yr_clip_count(), ours = seen;
     int kind = -1;
     uint64_t last_clip = 0, last_v = 0;
-    char last_viewers[YR_GRANT_MSG_MAX + 1] = "";
+    char last_viewers[YR_GRANT_MSG_MAX + 1] = "", last_node[256] = "";
+    bool platform = o->platform_json || o->pipe;
     tell_viewers(h, last_viewers, sizeof last_viewers);
     for (;;) {
         yr_sleep_us(100000);
@@ -386,6 +440,8 @@ int yr_granted_run(const yr_granted_opts *o) {
             yr_gask a;
             int k = yr_gmsg_parse(in[i], strlen(in[i]), &a, NULL, NULL);
             if (k == YR_GMSG_ASK) ask(h, o, &a);
+            else if (k == YR_GMSG_CLAIM) { claim(h, in[i], strlen(in[i])); memset(in[i], 0, strlen(in[i])); }
+            else if (strstr(in[i], "\"msg\":\"hello\"")) last_viewers[0] = last_node[0] = 0;   /* (a program just connected: told all again) */
             else if (strstr(in[i], "\"msg\":\"drop\"")) {   /* (every viewer: the program's "end it") */
                 yr_host_viewer hv[YR_HOST_CONNS];
                 int nv = yr_host_viewers(h, hv, YR_HOST_CONNS);
@@ -411,7 +467,8 @@ int yr_granted_run(const yr_granted_opts *o) {
         if (now - last_v >= 1000000u) {
             last_v = now;
             int nv = tell_viewers(h, last_viewers, sizeof last_viewers);
-            if ((o->platform_json || o->pipe) && nv == 0) pw_retire(h);
+            if (platform) tell_node(h, last_node, sizeof last_node);
+            if (platform && nv == 0) pw_retire(h);
         }
     }
     yr_host_close(h);
