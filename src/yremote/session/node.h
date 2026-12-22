@@ -120,6 +120,8 @@ typedef struct {
     uint32_t peer;                 /* the peer this side connected to (yr_node_connect_*); 0: someone calling here */
     bool owner;                    /* incoming: the caller is logged in to this computer's owner account (npf's role) */
     uint64_t account;              /* incoming: the account the caller's credential named; 0 none */
+    uint8_t key[32];               /* the other side's identity key (libnpf's); zeros: none known (a direct session, the
+                                    * service's pipe) */
 } yr_session_info;
 bool yr_node_session(yr_node *n, uint32_t session, yr_session_info *s);
 /* the peer's number (or key) as libnpf names it, "" when unknown */
@@ -138,6 +140,13 @@ uint64_t yr_node_account(yr_node *n);
 int yr_node_pairing_get(yr_node *n, char *out, size_t cap);
 /* a new one (8 .. 127 bytes): the old stops working for new pairings, the pinned peers are kept */
 int yr_node_pairing_set(yr_node *n, const char *password);
+/* this node's identity key (libnpf's X25519 public key, the one a host sees in yr_session_info.key): false when it has
+ * none (direct only, the service's pipe) */
+bool yr_node_self_key(yr_node *n, uint8_t key[32]);
+/* platform, a host: a share code for one session, used once, no record left (libnpf's temp share code), alive ttl_s
+ * (60 s for a grant). fn(u, code or NULL, why) comes once on libnpf's thread. 0 or an NPF_E* (fn not called then) */
+typedef void (*yr_node_share_fn)(void *u, const char *code, const char *why);
+int yr_node_share_once(yr_node *n, int ttl_s, const char *label, yr_node_share_fn fn, void *u);
 
 /* platform requests (account_login, account_logout, device_list...: ycode-platform's CONTRACT.md): the reply's JSON
  * ({"data":...} or {"error":...}) to fn on libnpf's thread, NULL when none came. key_proof: the login's. 0 or NPF_E* */

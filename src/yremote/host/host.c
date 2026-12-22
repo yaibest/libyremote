@@ -134,6 +134,7 @@ struct yr_host {
     uint32_t input_seq;             /* the newest input injected (into the next frames' headers: input to photon) */
     int cursor_kind;
     struct { char peer[96]; uint8_t nonce[16]; uint64_t issued_us, fail_start_us; int fails; } pw[PW_PEERS];
+    yr_grants grants;               /* one-time grants (proto/grant.h), under lock */
     uv_mutex_t log_lock;
     /* sound (one Opus stream for every viewer granted it): started with the first, stopped after the last */
     uv_mutex_t aud_lock;            /* its starts and stops (taken before lock) */
@@ -840,12 +841,32 @@ static void decide_run(void *arg) {
         bool has_pw = h->cfg.has_password;
         uv_mutex_unlock(&h->lock);
         yr_session_info osi;
-        bool owner = h->cfg.trust_owner && yr_node_session(h->node, c->session, &osi) && osi.owner;   /* (not under the lock) */
-        unsigned trusted = !owner && h->cfg.hooks.trusted ? h->cfg.hooks.trusted(h->cfg.hooks.u, c->peer) : 0;
-        if (owner) grant = YR_PERM_VIEW | YR_PERM_CONTROL | YR_PERM_CLIP | YR_PERM_FILE | YR_PERM_AUDIO;
-        else if (trusted) grant = trusted | YR_PERM_VIEW;
-        else if (has_pw) grant = password_check(h, c, &hello, pw_why, sizeof pw_why);
-        else grant = h->cfg.hooks.decide ? h->cfg.hooks.decide(h->cfg.hooks.u, &hello, c->peer) : YR_PERM_VIEW;
+        bool have_osi = yr_node_session(h->node, c->session, &osi);   /* (not under the lock) */
+        if (hello.auth == YR_AUTH_GRANT || h->cfg.grant_only) {
+            /* a one-time grant (proto/grant.h): taken whatever comes of it; with grant_only nothing else lets one in,
+             * not the owner's account, not a trusted peer, not the password, not the decide hook */
+            uint8_t tok[YR_GRANT_TOKEN];
+            int rc = YR_GRANT_NONE;
+            if (hello.auth == YR_AUTH_GRANT && yr_hex_get(hello.proof, strlen(hello.proof), tok, sizeof tok)) {
+                uv_mutex_lock(&h->lock);
+                rc = yr_grants_take(&h->grants, tok, have_osi ? osi.key : NULL, yr_now_us(), &grant);
+                uv_mutex_unlock(&h->lock);
+                memset(tok, 0, sizeof tok);
+            }
+            if (rc != YR_GRANT_OK) {
+                grant = 0;
+                yb_snprintf(pw_why, sizeof pw_why, "{\"why\":\"grant\"}");
+                fprintf(stderr, "yremote host: refused: %s\n", rc == YR_GRANT_EXPIRED ? "the grant expired"
+                        : rc == YR_GRANT_WRONG_KEY ? "the grant is another viewer's" : "no grant");
+            }
+        } else {
+            bool owner = h->cfg.trust_owner && have_osi && osi.owner;
+            unsigned trusted = !owner && h->cfg.hooks.trusted ? h->cfg.hooks.trusted(h->cfg.hooks.u, c->peer) : 0;
+            if (owner) grant = YR_PERM_VIEW | YR_PERM_CONTROL | YR_PERM_CLIP | YR_PERM_FILE | YR_PERM_AUDIO;
+            else if (trusted) grant = trusted | YR_PERM_VIEW;
+            else if (has_pw) grant = password_check(h, c, &hello, pw_why, sizeof pw_why);
+            else grant = h->cfg.hooks.decide ? h->cfg.hooks.decide(h->cfg.hooks.u, &hello, c->peer) : YR_PERM_VIEW;
+        }
     }
     grant &= hello.want | YR_PERM_VIEW;
     /* the codec: both sides' best */
@@ -1448,6 +1469,19 @@ static void tick_run(void *arg) {
 }
 
 /* ---- open, close, stats ---- */
+
+void yr_host_grant(yr_host *h, const yr_grant *g) {
+    uv_mutex_lock(&h->lock);
+    yr_grants_add(&h->grants, g, yr_now_us());
+    uv_mutex_unlock(&h->lock);
+}
+
+void yr_host_grants_stats(yr_host *h, yr_grants *out) {
+    uv_mutex_lock(&h->lock);
+    *out = h->grants;
+    uv_mutex_unlock(&h->lock);
+    memset(out->g, 0, sizeof out->g);   /* (the counts only: no token leaves) */
+}
 
 yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap) {
     yr_host *h = yb_calloc(1, sizeof *h);

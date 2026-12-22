@@ -1,0 +1,130 @@
+/* proto/grant.h: the one-time grants' table and the messages about them */
+#include "unit.h"
+#include "yremote/proto/caps.h"
+#include "yremote/proto/grant.h"
+#include "base/util.h"
+
+static yr_grant mk(uint8_t tok, uint8_t key, unsigned perms, uint64_t expires) {
+    yr_grant g;
+    memset(&g, 0, sizeof g);
+    memset(g.token, tok, sizeof g.token);
+    if (key) memset(g.key, key, sizeof g.key);
+    g.perms = perms;
+    g.expires_us = expires;
+    return g;
+}
+
+void test_proto_grants(void) {
+    yr_grants t;
+    yr_grants_init(&t);
+    uint8_t tok[32], k1[32], k2[32], z[32];
+    memset(k1, 1, 32); memset(k2, 2, 32); memset(z, 0, 32);
+    unsigned p;
+    /* bound to k1: the right key gets its permissions, once */
+    yr_grant g = mk(7, 1, YR_PERM_VIEW | YR_PERM_CONTROL, 1000);
+    yr_grants_add(&t, &g, 0);
+    memset(tok, 7, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, k1, 10, &p), YR_GRANT_OK);
+    CHECK_EQ(p, (unsigned)(YR_PERM_VIEW | YR_PERM_CONTROL));
+    CHECK_EQ(yr_grants_take(&t, tok, k1, 10, &p), YR_GRANT_NONE);   /* used twice */
+    CHECK_EQ(p, 0u);
+    /* another key: refused, and gone anyway */
+    g = mk(8, 1, YR_PERM_ALL, 1000);
+    yr_grants_add(&t, &g, 0);
+    memset(tok, 8, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, k2, 10, &p), YR_GRANT_WRONG_KEY);
+    CHECK_EQ(yr_grants_take(&t, tok, k1, 10, &p), YR_GRANT_NONE);
+    /* a key unknown (a direct session) is not k1's */
+    g = mk(9, 1, YR_PERM_ALL, 1000);
+    yr_grants_add(&t, &g, 0);
+    memset(tok, 9, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, z, 10, &p), YR_GRANT_WRONG_KEY);
+    /* any key: a direct session's (NULL key) gets in */
+    g = mk(10, 0, YR_PERM_VIEW, 1000);
+    yr_grants_add(&t, &g, 0);
+    memset(tok, 10, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, NULL, 10, &p), YR_GRANT_OK);
+    CHECK_EQ(p, (unsigned)YR_PERM_VIEW);
+    /* expired */
+    g = mk(11, 0, YR_PERM_VIEW, 100);
+    yr_grants_add(&t, &g, 0);
+    memset(tok, 11, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, NULL, 100, &p), YR_GRANT_EXPIRED);
+    /* the permissions never past YR_PERM_ALL */
+    g = mk(12, 0, 0xffffffffu, 1000);
+    yr_grants_add(&t, &g, 0);
+    memset(tok, 12, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, NULL, 10, &p), YR_GRANT_OK);
+    CHECK_EQ(p, (unsigned)YR_PERM_ALL);
+    /* full: the oldest goes; expired ones go first */
+    yr_grants_init(&t);
+    for (int i = 0; i < YR_GRANTS_MAX + 2; i++) { g = mk((uint8_t)(20 + i), 0, YR_PERM_VIEW, 1000); yr_grants_add(&t, &g, 0); }
+    CHECK_EQ(t.n, YR_GRANTS_MAX);
+    CHECK_EQ(t.dropped, 2u);
+    memset(tok, 20, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, NULL, 10, &p), YR_GRANT_NONE);
+    memset(tok, 22, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, NULL, 10, &p), YR_GRANT_OK);
+    CHECK_EQ(yr_grants_live(&t, 10), YR_GRANTS_MAX - 1);
+    CHECK_EQ(yr_grants_live(&t, 1000), 0);
+    g = mk(99, 0, YR_PERM_VIEW, 5000);
+    yr_grants_add(&t, &g, 2000);   /* the expired ones dropped first */
+    CHECK_EQ(t.n, 1);
+}
+
+void test_proto_grant_msgs(void) {
+    char buf[YR_GRANT_MSG_MAX + 1];
+    yr_gask a = { .id = 5, .perms = YR_PERM_VIEW | YR_PERM_FILE }, a2;
+    memset(a.key, 0xab, 32);
+    yb_snprintf(a.who, sizeof a.who, "MacBook \"Pro\"");
+    size_t n = yr_gask_json(&a, buf, sizeof buf);
+    CHECK(n > 0);
+    CHECK_EQ(yr_gmsg_parse(buf, n, &a2, NULL, NULL), YR_GMSG_ASK);
+    CHECK_EQ(a2.id, 5u);
+    CHECK_EQ(a2.perms, a.perms);
+    CHECK(!memcmp(a2.key, a.key, 32));
+    CHECK(!strcmp(a2.who, a.who));
+    /* no key: any */
+    yr_gask any = { .id = 1, .perms = YR_PERM_ALL };
+    n = yr_gask_json(&any, buf, sizeof buf);
+    CHECK_EQ(yr_gmsg_parse(buf, n, &a2, NULL, NULL), YR_GMSG_ASK);
+    uint8_t z[32] = { 0 };
+    CHECK(!memcmp(a2.key, z, 32));
+    /* a bad key is not "any" */
+    const char *bad = "{\"msg\":\"ask\",\"id\":1,\"key\":\"zz\",\"perms\":1}";
+    CHECK_EQ(yr_gmsg_parse(bad, strlen(bad), &a2, NULL, NULL), YR_GMSG_NONE);
+    /* give */
+    yr_ggive g = { .id = 5, .ok = true, .perms = YR_PERM_VIEW, .ttl_s = 60, .number = 123456789, .port = 0 }, g2;
+    memset(g.token, 0x5a, 32);
+    yb_snprintf(g.code, sizeof g.code, "ABCD-EFGH-JKLM");
+    n = yr_ggive_json(&g, buf, sizeof buf);
+    CHECK_EQ(yr_gmsg_parse(buf, n, NULL, &g2, NULL), YR_GMSG_GIVE);
+    CHECK(g2.ok && g2.id == 5 && g2.number == 123456789 && g2.ttl_s == 60 && !g2.has_psk);
+    CHECK(!memcmp(g2.token, g.token, 32));
+    CHECK(!strcmp(g2.code, "ABCD-EFGH-JKLM"));
+    yr_ggive d = { .id = 6, .ok = true, .perms = YR_PERM_ALL, .ttl_s = 60, .port = 7788, .has_psk = true };
+    memset(d.psk, 3, 32);
+    n = yr_ggive_json(&d, buf, sizeof buf);
+    CHECK_EQ(yr_gmsg_parse(buf, n, NULL, &g2, NULL), YR_GMSG_GIVE);
+    CHECK(g2.ok && g2.port == 7788 && g2.has_psk && g2.psk[31] == 3);
+    yr_ggive no = { .id = 7, .ok = false };
+    yb_snprintf(no.why, sizeof no.why, "off");
+    n = yr_ggive_json(&no, buf, sizeof buf);
+    CHECK_EQ(yr_gmsg_parse(buf, n, NULL, &g2, NULL), YR_GMSG_GIVE);
+    CHECK(!g2.ok && !strcmp(g2.why, "off"));
+    const char *notok = "{\"msg\":\"give\",\"id\":1,\"ok\":true,\"token\":\"00\"}";   /* a short token: not ok */
+    CHECK_EQ(yr_gmsg_parse(notok, strlen(notok), NULL, &g2, NULL), YR_GMSG_GIVE);
+    CHECK(!g2.ok);
+    /* viewers */
+    yr_gviewers v = { .n = 2 }, v2;
+    yb_snprintf(v.v[0].name, sizeof v.v[0].name, "家里的 PC");
+    v.v[0].grant = YR_PERM_VIEW;
+    v.v[1].seconds = 30;
+    n = yr_gviewers_json(&v, buf, sizeof buf);
+    CHECK_EQ(yr_gmsg_parse(buf, n, NULL, NULL, &v2), YR_GMSG_VIEWERS);
+    CHECK(v2.n == 2 && !strcmp(v2.v[0].name, "家里的 PC") && v2.v[1].seconds == 30);
+    /* nothing else */
+    CHECK_EQ(yr_gmsg_parse("[]", 2, &a2, &g2, &v2), YR_GMSG_NONE);
+    CHECK_EQ(yr_gmsg_parse("{\"msg\":\"x\"}", 11, &a2, &g2, &v2), YR_GMSG_NONE);
+    CHECK_EQ(yr_gmsg_parse(NULL, 0, &a2, &g2, &v2), YR_GMSG_NONE);
+}

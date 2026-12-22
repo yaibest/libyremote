@@ -25,6 +25,7 @@
 
 struct yr_viewer {
     yr_viewer_cfg cfg;
+    char grant[2 * 32 + 1];          /* the one-time grant's token (hex; cfg.grant copied, the caller's may go) */
     yr_node *node;
     uint32_t peer;
     uv_mutex_t lock;                 /* everything below, and the queue */
@@ -145,6 +146,7 @@ static size_t hello_json(yr_viewer *v, char *out, size_t cap, const char *proof_
     h.screen_h = v->cfg.screen_h;
     h.scale = v->cfg.scale > 0 ? v->cfg.scale : 1;
     if (proof_hex) { h.auth = YR_AUTH_PASSWORD; yb_snprintf(h.proof, sizeof h.proof, "%s", proof_hex); }
+    else if (v->grant[0]) { h.auth = YR_AUTH_GRANT; yb_snprintf(h.proof, sizeof h.proof, "%s", v->grant); }
     return yr_hello_json(&h, out, cap);
 }
 
@@ -658,6 +660,8 @@ yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap) {
     v->mode = YR_Q_SHARP;   /* (the toolbar's default: text sharp, the frame rate gives way first) */
     v->volume = 1;
     v->cfg = *c;
+    if (c->grant) yb_snprintf(v->grant, sizeof v->grant, "%.64s", c->grant);
+    v->cfg.grant = NULL;
     uv_mutex_init(&v->lock);
     uv_cond_init(&v->cv);
     yr_ring_init(&v->queue, YR_DECODE_QUEUE, 32u << 20);

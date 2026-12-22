@@ -9,7 +9,7 @@
 
 static const char *const perm_names[] = { "view", "control", "clip", "file", "audio", "login" };
 static const char *const codec_names[] = { NULL, "h264", "hevc", "vp9", "av1" };
-static const char *const auth_names[] = { "none", "code", "account", "password" };
+static const char *const auth_names[] = { "none", "code", "account", "password", "grant" };
 
 static yyjson_mut_val *perms_arr(yyjson_mut_doc *d, unsigned p) {
     yyjson_mut_val *a = yyjson_mut_arr(d);

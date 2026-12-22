@@ -61,6 +61,7 @@ typedef struct {
     const char *password;
     const char *name;                /* this device's name, in the host's prompt */
     const char *access_password;     /* the host's access password, when it has one (NULL: none known) */
+    const char *grant;               /* a one-time grant's token in hex (proto/grant.h), given in the hello; NULL none */
     unsigned want;                   /* YR_PERM_* */
     const char *files_dir;           /* files the host sends land here: NULL the person's downloads */
     bool play_audio;                 /* with YR_PERM_AUDIO wanted: the sound to this computer's output */

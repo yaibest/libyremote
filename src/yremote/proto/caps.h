@@ -21,7 +21,8 @@ enum {
     YR_PERM_VIEW = 1, YR_PERM_CONTROL = 2, YR_PERM_CLIP = 4, YR_PERM_FILE = 8, YR_PERM_AUDIO = 16, YR_PERM_LOGIN = 32,
     YR_PERM_ALL = 63
 };
-enum { YR_AUTH_NONE = 0, YR_AUTH_CODE = 1, YR_AUTH_ACCOUNT = 2, YR_AUTH_PASSWORD = 3 };
+enum { YR_AUTH_NONE = 0, YR_AUTH_CODE = 1, YR_AUTH_ACCOUNT = 2, YR_AUTH_PASSWORD = 3,
+       YR_AUTH_GRANT = 4 };   /* GRANT: proof is a one-time grant's token in hex (proto/grant.h) */
 /* what a side can do beyond version 1 ("feat" in the hello and the welcome; none from an older one) */
 enum {
     YR_FEAT_FILES_Z = 1,      /* takes file data compressed (files.h YR_FILE_DATA_Z: plans/09 B4) */

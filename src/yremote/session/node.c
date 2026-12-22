@@ -415,6 +415,7 @@ bool yr_node_session(yr_node *n, uint32_t session, yr_session_info *s) {
     s->peer = si.outgoing ? si.peer : 0;
     s->owner = !si.outgoing && si.role == NPF_SESSION_OWNER;
     s->account = si.outgoing ? 0 : si.account;
+    memcpy(s->key, si.key, sizeof s->key);
     return true;
 }
 
@@ -471,6 +472,41 @@ int yr_node_pairing_set(yr_node *n, const char *password) {
     if (n->pipe) { char none[2]; return yr_npipe_pairing(n->pipe, password, none, sizeof none); }
     char err[160] = "";
     return npf_pairing_password_set(n->n, password, err, sizeof err);
+}
+
+bool yr_node_self_key(yr_node *n, uint8_t key[32]) {
+    memset(key, 0, 32);
+    if (n->pipe || !n->platform) return false;
+    char text[NPF_KEY_TEXT_LEN + 1];
+    size_t got = 0;
+    if (npf_node_key(n->n, text, sizeof text) != NPF_OK) return false;
+    return yr_b64url_decode(text, strlen(text), key, 32, &got) && got == 32;
+}
+
+typedef struct { yr_node_share_fn fn; void *u; } share_ctx;
+static void cb_share(void *user, int rc, const char *code, const npf_share_info *s) {
+    share_ctx *c = user;
+    (void)s;
+    c->fn(c->u, rc == NPF_OK ? code : NULL, rc == NPF_OK ? "" : rc == NPF_EBUSY ? "busy" : rc == NPF_EUNAVAIL ? "account"
+                                                                : rc == NPF_ESTATE ? "platform" : "refused");
+    free(c);
+}
+
+int yr_node_share_once(yr_node *n, int ttl_s, const char *label, yr_node_share_fn fn, void *u) {
+    if (n->pipe || !n->platform) return NPF_EUNAVAIL;
+    npf_share_opt o;
+    npf_share_opt_init(&o);
+    o.uses = 1;
+    o.ttl_s = ttl_s > 0 ? ttl_s : 60;
+    o.temp = 1;
+    o.label = label && *label ? label : NULL;
+    share_ctx *c = yb_malloc(sizeof *c);
+    c->fn = fn;
+    c->u = u;
+    char err[160] = "";
+    int rc = npf_share_new(n->n, &o, cb_share, c, err, sizeof err);
+    if (rc != NPF_OK) free(c);
+    return rc;
 }
 
 typedef struct { yr_node_reply_fn fn; void *u; } req_ctx;

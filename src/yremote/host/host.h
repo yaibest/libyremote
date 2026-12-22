@@ -8,6 +8,7 @@
 #define YR_HOST_H
 
 #include "yremote/proto/caps.h"
+#include "yremote/proto/grant.h"
 #include "yremote/proto/scroll.h"
 #include "yremote/proto/input.h"
 #include "yremote/os/audio.h"
@@ -82,6 +83,9 @@ typedef struct {
     const char *log_path;
     int fec;                        /* -1 automatic, 0 off, 1 on (default: on, ratio by tier) */
     const char *files_dir;          /* files the viewers send land here: NULL the person's downloads */
+    /* only one-time grants let a viewer in (yr_host_grant: a program that hands them over its own channel, ycode's desk
+     * agent): no owner's account, trusted peer, password or decide hook */
+    bool grant_only;
 } yr_host_cfg;
 
 yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap);
@@ -126,5 +130,10 @@ void yr_host_set_bye(yr_host *h, int reason);
 void yr_host_clip(yr_host *h, const char *text, size_t len);
 /* the pointer's kind now (base/codec.h's YR_CK_*): sent to the viewers when it changes, and to each new one */
 void yr_host_cursor(yr_host *h, int kind);
+/* a one-time grant (proto/grant.h) this host takes once from a viewer's hello (auth "grant"); the table full, the oldest
+ * goes. Any thread */
+void yr_host_grant(yr_host *h, const yr_grant *g);
+/* the grants' counts (added, taken, refused, dropped; n the ones waiting): the tokens are not copied */
+void yr_host_grants_stats(yr_host *h, yr_grants *out);
 
 #endif
