@@ -33,6 +33,7 @@ int unit_failures, unit_checks;
     X(policy_vstate)      \
     X(session_auth)     \
     X(proto_access)       \
+    X(proto_upipe)        \
     X(os_progdir)         \
     X(service_conf)       \
     X(proto_grants)       \

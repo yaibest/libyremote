@@ -31,6 +31,12 @@ int64_t yr_clip_set_text(const char *text, size_t len) {
     }
 }
 
+static NSPasteboardType const FROM_REMOTE = @"best.yai.yremote.from-remote";
+
+bool yr_clip_from_remote(void) {
+    @autoreleasepool { return [[NSPasteboard generalPasteboard].types containsObject:FROM_REMOTE]; }
+}
+
 static bool concealed(NSPasteboard *pb) {
     for (NSString *t in pb.types)
         if ([t isEqualToString:@"org.nspasteboard.ConcealedType"] || [t isEqualToString:@"org.nspasteboard.TransientType"]) return true;
@@ -69,6 +75,7 @@ int64_t yr_clip_set_image(const uint8_t *png, size_t len) {
         [pb setData:d forType:NSPasteboardTypePNG];
         NSData *tiff = [rep TIFFRepresentation];   /* (apps that read only TIFF) */
         if (tiff) [pb setData:tiff forType:NSPasteboardTypeTIFF];
+        [pb setData:[NSData data] forType:FROM_REMOTE];
         return (int64_t)pb.changeCount;
     }
 }
@@ -94,6 +101,8 @@ int64_t yr_clip_set_files(const char *const *paths, int n) {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         [pb clearContents];
         [pb writeObjects:urls];
+        [pb addTypes:@[ FROM_REMOTE ] owner:nil];
+        [pb setData:[NSData data] forType:FROM_REMOTE];
         return (int64_t)pb.changeCount;
     }
 }

@@ -47,6 +47,14 @@ int64_t yr_clip_set_text(const char *text, size_t len) {
     return yr_clip_count();
 }
 
+/* the mark (clipboard.h yr_clip_from_remote): a format of our own, one byte. With the clipboard open */
+static UINT mark_format(void) { return RegisterClipboardFormatW(L"YRemote.FromRemote"); }
+static void mark_put(void) {
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 1);
+    if (g && !SetClipboardData(mark_format(), g)) GlobalFree(g);
+}
+bool yr_clip_from_remote(void) { return IsClipboardFormatAvailable(mark_format()) != 0; }
+
 /* ---- images: "PNG" as apps put it, else CF_DIB (made PNG with WIC); set as both ---- */
 
 static IWICImagingFactory *wic(void) {
@@ -186,6 +194,7 @@ int64_t yr_clip_set_image(const uint8_t *png, size_t len) {
             EmptyClipboard();
             if (SetClipboardData(CF_DIB, dib)) dib = NULL;
             if (SetClipboardData(RegisterClipboardFormatW(L"PNG"), pg)) pg = NULL;
+            mark_put();
             CloseClipboard();
         }
     }
@@ -239,6 +248,7 @@ int64_t yr_clip_set_files(const char *const *paths, int n) {
         if (OpenClipboard(NULL)) {
             EmptyClipboard();
             if (SetClipboardData(CF_HDROP, g)) g = NULL;
+            mark_put();
             CloseClipboard();
         }
         if (g) GlobalFree(g);

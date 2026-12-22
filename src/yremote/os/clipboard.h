@@ -24,5 +24,8 @@ int64_t yr_clip_set_image(const uint8_t *png, size_t len);   /* the count after,
 /* the files on the clipboard (copied in Finder / Explorer): their paths (each malloc'd, UTF-8) into out: the count */
 int yr_clip_files(char **out, int max);
 int64_t yr_clip_set_files(const char *const *paths, int n);
+/* what is there now is an image or files yr_clip_set_* put there, in this process or another of ours (they mark it): it
+ * came from a connected computer, and is not sent on (two computers viewing each other would send it round for ever) */
+bool yr_clip_from_remote(void);
 
 #endif

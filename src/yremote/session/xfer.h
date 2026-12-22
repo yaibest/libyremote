@@ -15,8 +15,12 @@
 #include <stdint.h>
 
 #define YR_XFER_QUEUE 16             /* files waiting to be sent; past it yr_xfer_send refuses */
-#define YR_XFER_IN_ITEMS 4096        /* messages come and not yet handled; past either the file coming is failed */
+#define YR_XFER_IN_ITEMS 4096        /* messages come and not yet handled; the channel is held (hold) at
+                                      * YR_XFER_IN_HOLD; past either of these the file coming is failed */
 #define YR_XFER_IN_BYTES (64u << 20)
+#define YR_XFER_IN_HOLD (4u << 20)
+#define YR_XFER_CTL (32u << 10)      /* accepts, ends and cancels waiting for a full channel; past it dropped (only a
+                                      * peer that asks without reading the answers gets there) */
 
 enum { YR_XFER_SENDING = 1, YR_XFER_RECEIVING, YR_XFER_SENT, YR_XFER_RECEIVED, YR_XFER_FAILED };
 
@@ -35,6 +39,7 @@ typedef struct {
     /* one whole message onto the channel: 0 sent, 1 busy (the channel is full: tried again after writable), -1 gone */
     int (*send)(void *u, const void *buf, size_t len);
     void (*event)(void *u, const yr_xfer_ev *e);   /* from the worker: progress at most 4 times a second, and the end */
+    void (*hold)(void *u, bool on);  /* the disk is behind: no more of the channel for now / go on; NULL: none (any thread) */
     void *u;
     const char *dir;                 /* received files go here (made when missing); NULL: nothing is accepted */
     const char *clip_dir;            /* a clipboard image lands here (NULL: dir), to be put on the clipboard and removed */
@@ -52,6 +57,8 @@ uint32_t yr_xfer_send(yr_xfer *x, const char *path);
 uint32_t yr_xfer_send_flags(yr_xfer *x, const char *path, uint16_t flags);
 /* what this side takes from now on (the host: by what was granted) */
 void yr_xfer_accept(yr_xfer *x, unsigned accept);
+/* nothing new is taken while the person's screen is locked (tools.md): what is coming goes on */
+void yr_xfer_lock(yr_xfer *x, bool locked);
 /* what the other side can do (proto/caps.h YR_FEAT_*): with YR_FEAT_FILES_Z its blocks go compressed when that helps */
 void yr_xfer_peer_feat(yr_xfer *x, unsigned feat);
 void yr_xfer_cancel(yr_xfer *x, uint32_t id);

@@ -21,6 +21,11 @@
 
 #define WQ_ITEMS 4096              /* to a client: past either bound it is dropped (it stopped reading) */
 #define WQ_BYTES (64u << 20)
+#define WQ_PAUSE_BYTES (4u << 20)  /* a client this far behind: its channels are paused (the peer's sends wait) ... */
+#define WQ_PAUSE_ITEMS 1024
+#define WQ_GO_BYTES (1u << 20)     /* ... until it caught up to here */
+#define WQ_GO_ITEMS 256
+#define CHANS 80                   /* channels with bytes kept for libnpf, or paused (libnpf has 64) */
 #define OWNED 512                  /* objects with an owner (8 windows x a few connections x their streams, the host's) */
 #define AGENT 0
 
@@ -47,6 +52,16 @@ typedef struct {
 
 typedef struct { uint32_t id; uint8_t kind; uint8_t owner; } owned;
 
+/* one channel's way out and in: what libnpf had no room for (YR_NP_KEEP at most), who paused it */
+typedef struct {
+    uint32_t ch;                   /* 0: free */
+    int ci;                        /* whose */
+    wmsg *head, *tail;
+    size_t bytes;
+    bool flushing, kick, gone;     /* one thread sends at a time; kick: look again; gone: closed meanwhile */
+    bool held_client, held_queue;  /* paused by the client, by its full queue */
+} chan;
+
 typedef struct { yr_relay *r; int ci; } client_arg;
 
 struct yr_relay {
@@ -56,6 +71,7 @@ struct yr_relay {
     client c[YR_RELAY_CLIENTS + 1];
     client_arg args[YR_RELAY_CLIENTS + 1];
     owned own[OWNED];
+    chan chans[CHANS];
     bool closing;
     bool has_pw;
     bool owner_free;               /* the owner's devices need no password */
@@ -90,6 +106,116 @@ static void own_drop(yr_relay *r, uint8_t kind, uint32_t id) {
 static bool may(yr_relay *r, int ci, uint8_t kind, uint32_t id) {
     int o = owner_of(r, kind, id);
     return ci == AGENT ? (o < 0 || o == AGENT) : o == ci;
+}
+
+/* ---- the channels' bytes (under the lock where not said) ---- */
+
+static chan *chan_of(yr_relay *r, uint32_t ch, bool make) {
+    chan *fr = NULL;
+    for (int i = 0; ch && i < CHANS; i++) {
+        if (r->chans[i].ch == ch) return &r->chans[i];
+        if (!r->chans[i].ch && !fr) fr = &r->chans[i];
+    }
+    if (!make || !ch || !fr) return NULL;
+    memset(fr, 0, sizeof *fr);
+    fr->ch = ch;
+    return fr;
+}
+
+static void chan_drop(yr_relay *r, uint32_t ch) {
+    chan *c = chan_of(r, ch, false);
+    if (!c) return;
+    for (wmsg *w = c->head; w;) { wmsg *x = w->next; free(w); w = x; }
+    c->head = c->tail = NULL;
+    c->bytes = 0;
+    if (c->flushing) c->gone = true;   /* (the thread sending on it frees the slot) */
+    else memset(c, 0, sizeof *c);
+}
+
+static void own_drop(yr_relay *r, uint8_t kind, uint32_t id);
+static bool ev_to(yr_relay *r, int ci, uint8_t op, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint8_t f1, int32_t rc,
+                  const void *data, size_t len);
+
+/* what is kept for a channel handed to libnpf, in order, as far as it takes it. Called without the lock, on any thread
+ * (a libnpf hook too); one thread at a time does it, another's call makes that one look again */
+static void chan_flush(yr_relay *r, uint32_t ch) {
+    uv_mutex_lock(&r->lock);
+    chan *c = chan_of(r, ch, false);
+    if (!c) { uv_mutex_unlock(&r->lock); return; }
+    c->kick = true;
+    if (c->flushing) { uv_mutex_unlock(&r->lock); return; }
+    c->flushing = true;
+    while (c->kick && !c->gone) {
+        c->kick = false;
+        while (c->head && !c->gone) {
+            wmsg *w = c->head;
+            c->head = w->next;
+            if (!c->head) c->tail = NULL;
+            int ci = c->ci;
+            uv_mutex_unlock(&r->lock);
+            int rc = yr_node_send(r->node, ch, w + 1, w->len);
+            if (rc == NPF_OK) ev_to(r, ci, YR_NP_EV_SENT, ch, (uint32_t)w->len, 0, 0, 0, 0, NULL, 0);
+            uv_mutex_lock(&r->lock);
+            if (rc == NPF_EBUSY && !c->gone) {   /* (channel_writable comes: here again) */
+                w->next = c->head;
+                c->head = w;
+                if (!c->tail) c->tail = w;
+                break;
+            }
+            c->bytes -= w->len < c->bytes ? w->len : c->bytes;
+            free(w);
+        }
+    }
+    c->flushing = false;
+    if (c->gone || (!c->head && !c->held_client && !c->held_queue)) {
+        for (wmsg *w = c->head; w;) { wmsg *x = w->next; free(w); w = x; }
+        memset(c, 0, sizeof *c);
+    }
+    uv_mutex_unlock(&r->lock);
+}
+
+/* a client's bytes for its channel */
+static void chan_send(yr_relay *r, int ci, uint32_t ch, const void *data, size_t len) {
+    if (!len) return;
+    wmsg *w = malloc(sizeof *w + len);
+    uv_mutex_lock(&r->lock);
+    chan *c = w ? chan_of(r, ch, true) : NULL;
+    if (!c || c->bytes + len > YR_NP_KEEP) {   /* (a client that does not count its bytes: ended, not a hole in them) */
+        own_drop(r, K_CHANNEL, ch);
+        chan_drop(r, ch);
+        r->overflows++;
+        uv_mutex_unlock(&r->lock);
+        free(w);
+        yr_node_close_channel(r->node, ch);
+        ev_to(r, ci, YR_NP_EV_CHANNEL_CLOSED, ch, 0, 0, 0, 0, 0, NULL, 0);
+        return;
+    }
+    w->next = NULL;
+    w->len = len;
+    memcpy(w + 1, data, len);
+    c->ci = ci;
+    if (c->tail) c->tail->next = w;
+    else c->head = w;
+    c->tail = w;
+    c->bytes += len;
+    uv_mutex_unlock(&r->lock);
+    chan_flush(r, ch);
+}
+
+/* a channel's reading held or let go: client (it asked) or its full queue. Without the lock */
+static void chan_hold(yr_relay *r, int ci, uint32_t ch, bool client_asks, bool on) {
+    uv_mutex_lock(&r->lock);
+    chan *c = chan_of(r, ch, on);
+    bool was = c && (c->held_client || c->held_queue), now = was;
+    if (c) {
+        if (client_asks) c->held_client = on;
+        else c->held_queue = on;
+        c->ci = ci;
+        now = c->held_client || c->held_queue;
+        if (!now && !c->head && !c->flushing) memset(c, 0, sizeof *c);
+    }
+    uv_mutex_unlock(&r->lock);
+    if (c && was != now) yr_node_pause_channel(r->node, ch, now);
 }
 
 /* ---- queues ---- */
@@ -215,11 +341,18 @@ static void h_channel_open(void *u, uint32_t session, uint32_t service, uint32_t
 
 static void h_channel_data(void *u, uint32_t ch, const void *buf, size_t len) {
     yr_relay *r = u;
-    if (len <= YR_NP_MAX) ev_to(r, route(r, K_CHANNEL, ch), YR_NP_EV_CHANNEL_DATA, ch, 0, 0, 0, 0, 0, buf, len);
+    if (len > YR_NP_MAX) return;
+    int o = route(r, K_CHANNEL, ch);
+    ev_to(r, o, YR_NP_EV_CHANNEL_DATA, ch, 0, 0, 0, 0, 0, buf, len);
+    uv_mutex_lock(&r->lock);
+    bool full = r->c[o].live && (r->c[o].qbytes > WQ_PAUSE_BYTES || r->c[o].nq > WQ_PAUSE_ITEMS);
+    uv_mutex_unlock(&r->lock);
+    if (full) chan_hold(r, o, ch, false, true);   /* (writer_run lets it go on) */
 }
 
 static void h_channel_writable(void *u, uint32_t ch) {
     yr_relay *r = u;
+    chan_flush(r, ch);
     ev_to(r, route(r, K_CHANNEL, ch), YR_NP_EV_CHANNEL_WRITABLE, ch, 0, 0, 0, 0, 0, NULL, 0);
 }
 
@@ -228,6 +361,7 @@ static void h_channel_closed(void *u, uint32_t ch) {
     int o = route(r, K_CHANNEL, ch);
     uv_mutex_lock(&r->lock);
     own_drop(r, K_CHANNEL, ch);
+    chan_drop(r, ch);
     uv_mutex_unlock(&r->lock);
     ev_to(r, o, YR_NP_EV_CHANNEL_CLOSED, ch, 0, 0, 0, 0, 0, NULL, 0);
 }
@@ -284,6 +418,14 @@ static void writer_run(void *arg) {
         free(w);
         uv_mutex_lock(&r->lock);
         if (rc != 0) { yr_ipc_shutdown(c->p); break; }
+        if (c->qbytes < WQ_GO_BYTES && c->nq < WQ_GO_ITEMS)
+            for (int i = 0; i < CHANS; i++) {
+                if (!r->chans[i].ch || !r->chans[i].held_queue || r->chans[i].ci != ca->ci) continue;
+                uint32_t ch = r->chans[i].ch;
+                uv_mutex_unlock(&r->lock);
+                chan_hold(r, ca->ci, ch, false, false);
+                uv_mutex_lock(&r->lock);
+            }
     }
     uv_mutex_unlock(&r->lock);
 }
@@ -386,7 +528,8 @@ static void serve(yr_relay *r, int ci, const yr_np_msg *m) {
         break;
     }
     case YR_NP_SEND_FRAME: if (check(r, ci, K_MEDIA, m->a)) yr_node_send_frame(n, m->a, m->f1 != 0, m->data, m->len); break;
-    case YR_NP_SEND: if (check(r, ci, K_CHANNEL, m->a)) yr_node_send(n, m->a, m->data, m->len); break;
+    case YR_NP_SEND: if (check(r, ci, K_CHANNEL, m->a)) chan_send(r, ci, m->a, m->data, m->len); break;
+    case YR_NP_PAUSE: if (check(r, ci, K_CHANNEL, m->a)) chan_hold(r, ci, m->a, true, m->f1 != 0); break;
     case YR_NP_CLOSE_MEDIA:
         if (check(r, ci, K_MEDIA, m->a)) {
             uv_mutex_lock(&r->lock);
@@ -399,6 +542,7 @@ static void serve(yr_relay *r, int ci, const yr_np_msg *m) {
         if (check(r, ci, K_CHANNEL, m->a)) {
             uv_mutex_lock(&r->lock);
             own_drop(r, K_CHANNEL, m->a);
+            chan_drop(r, m->a);
             uv_mutex_unlock(&r->lock);
             yr_node_close_channel(n, m->a);
         }
@@ -535,7 +679,11 @@ static void forget(yr_relay *r, int ci) {
     int ng = 0;
     uv_mutex_lock(&r->lock);
     for (int i = 0; i < OWNED; i++)
-        if (r->own[i].id && r->own[i].owner == ci) { gone[ng++] = r->own[i]; memset(&r->own[i], 0, sizeof r->own[i]); }
+        if (r->own[i].id && r->own[i].owner == ci) {
+            gone[ng++] = r->own[i];
+            if (r->own[i].kind == K_CHANNEL) chan_drop(r, r->own[i].id);
+            memset(&r->own[i], 0, sizeof r->own[i]);
+        }
     client *c = &r->c[ci];
     c->live = false;
     for (wmsg *w = c->head; w;) { wmsg *x = w->next; free(w); w = x; }
@@ -624,8 +772,8 @@ static void start(yr_relay *r, int ci, yr_ipc *p) {
     memcpy(conf, r->conf, sizeof conf);
     uv_mutex_unlock(&r->lock);
     /* (first: the session process gets the access password; a window only that the service is there) */
-    if (ci == AGENT) ev_to(r, AGENT, YR_NP_EV_CONF, of, 0, 0, 0, has, 0, has ? conf : NULL, has ? sizeof conf : 0);
-    else ev_to(r, ci, YR_NP_EV_CONF, 0, 0, 0, 0, 0, 0, NULL, 0);
+    if (ci == AGENT) ev_to(r, AGENT, YR_NP_EV_CONF, of, 1, 0, 0, has, 0, has ? conf : NULL, has ? sizeof conf : 0);
+    else ev_to(r, ci, YR_NP_EV_CONF, 0, 1, 0, 0, 0, 0, NULL, 0);
     uv_thread_create(&c->writer, writer_run, &r->args[ci]);
     uv_thread_create(&c->reader, reader_run, &r->args[ci]);
 }

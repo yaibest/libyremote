@@ -10,6 +10,8 @@ typedef struct {
     const char *label;       /* "best.yai.yremote": launchd's labels (<label>.service, <label>.agent) */
     const char *sys_dir;     /* the service's folder under %ProgramData% / Application Support (Windows: "ycode\\desk");
                               * NULL: id */
+    int user_host;           /* 1: main hands "--user-host ..." to yr_user_host_main (service/user_host.h): the process
+                              * with the person's rights that files need; 0: the host engine offers no files */
 } yr_ident;
 
 void yr_ident_set(const yr_ident *id);   /* kept by pointer (a static of the program's) */

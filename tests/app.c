@@ -7,4 +7,4 @@
 
 const yb_app_info YB_APP = { "yremote-test", "YRemote test", "YREMOTE_", ".yremote-test", "best.yai.yremote.test", "0.0.0" };
 
-const yr_ident yr_test_ident = { "yremote-test", "YRemote test", "best.yai.yremote.test", NULL };
+const yr_ident yr_test_ident = { "yremote-test", "YRemote test", "best.yai.yremote.test", NULL, 0 };

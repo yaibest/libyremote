@@ -80,6 +80,7 @@ static yr_desk_conn *front_ctl(yr_desk *d) {   /* the computer in front, when it
 /* this computer's clipboard has copied files or an image: sent as such (the computer in front, the program's side) */
 static bool clip_send_files_or_image(yr_desk *d) {
     char *paths[YR_CLIP_FILES_MAX];
+    if (yr_clip_from_remote()) return true;   /* (another process of ours put it: it came from a remote computer) */
     int n = yr_clip_files(paths, YR_CLIP_FILES_MAX);
     yr_desk_conn *f = front_ctl(d);
     if (n > 0) {

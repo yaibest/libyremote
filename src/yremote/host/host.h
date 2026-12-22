@@ -60,7 +60,8 @@ typedef struct {
     void (*clip)(void *u, const char *text, size_t len);
     /* a viewer came or went (for the indicator and the log) */
     void (*viewers)(void *u, int count);
-    /* a file's progress, arrival or failure (session/xfer.h), from the files engine's thread */
+    /* a file's progress, arrival or failure (session/xfer.h), from the files engine's thread. In the user's
+     * process (host/uhost.h), which also puts what comes for the clipboard on it: its words only */
     void (*file)(void *u, const yr_xfer_ev *e);
     void *u;
 } yr_host_hooks;
@@ -120,10 +121,8 @@ typedef struct {
 } yr_host_viewer;
 int yr_host_viewers(yr_host *h, yr_host_viewer *out, int max);
 void yr_host_drop(yr_host *h, int slot);   /* that viewer's connection ended (at the next tick) */
-/* a file to the first viewer with files granted: its id, or 0 (none, the queue full) */
+/* a file to the first viewer with files granted: 0 when there is none (or no user's process yet) */
 uint32_t yr_host_send_file(yr_host *h, const char *path);
-/* a clipboard image or copied file (flags YR_FILE_CLIP_*) to every viewer with the clipboard granted: how many took it */
-int yr_host_send_clip(yr_host *h, const char *path, uint16_t flags);
 /* the access password changed (or came late: a session process gets it from the service) */
 void yr_host_set_access(yr_host *h, bool has, const uint8_t salt[16], const uint8_t key[32], bool owner_free);
 /* the reason the viewers are told when the host closes (YR_BYE_UPDATE: they come back; default YR_BYE_HOST) */

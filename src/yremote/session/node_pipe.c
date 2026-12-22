@@ -17,9 +17,12 @@
 #include <string.h>
 
 #define PENDING 32                 /* calls waiting at once (the engine's threads: a few) */
-#define EVQ_ITEMS 1024             /* hooks queued: past either bound the pipe is dropped (a stuck engine) */
+#define EVQ_ITEMS 1024             /* hooks queued: past either bound the pipe is read no further until there is room (the
+                                    * service then pauses the channels); only past 4 times it, when a hook waits for a
+                                    * reply behind them, the pipe is dropped */
 #define EVQ_BYTES (32u << 20)
 #define CALL_WAIT_MS 10000
+#define CREDITS 80                 /* channels with bytes on their way (libnpf has 64); more: not counted */
 
 typedef struct {
     bool used, done;
@@ -42,6 +45,10 @@ struct yr_npipe {
     uv_mutex_t wlock;              /* one writer at a time on the pipe */
     uv_cond_t evcv;
     pending pend[PENDING];
+    int waiting;                   /* calls waiting for their reply */
+    uv_cond_t roomcv;              /* the queue got room */
+    bool counts;                   /* the service tells what it sent */
+    struct { uint32_t ch; size_t out; bool busy; } credit[CREDITS];
     uint32_t next_id;
     ev *head, *tail;
     size_t nev, evbytes;
@@ -59,6 +66,7 @@ static void set_lost(yr_npipe *n) {
     uv_cond_broadcast(&n->confcv);
     for (int i = 0; i < PENDING; i++) if (n->pend[i].used) uv_cond_signal(&n->pend[i].cv);
     uv_cond_signal(&n->evcv);
+    uv_cond_broadcast(&n->roomcv);
     uv_mutex_unlock(&n->lock);
     yr_ipc_shutdown(n->p);
 }
@@ -101,13 +109,30 @@ static void reader_run(void *arg) {
             n->conf = true;
             n->has_pw = m.f1 && m.len == 48;
             n->owner_free = m.a != 0;
+            n->counts = m.b != 0;
             if (n->has_pw) { memcpy(n->salt, m.data, 16); memcpy(n->key, m.data + 16, 32); }
             uv_cond_broadcast(&n->confcv);
             uv_mutex_unlock(&n->lock);
             free(buf);
             continue;
         }
-        if (n->nev >= EVQ_ITEMS || n->evbytes + len > EVQ_BYTES) {   /* (the engine stopped taking hooks) */
+        if (m.op == YR_NP_EV_SENT) {   /* (room again: told as the channel's writable, in the queue's order) */
+            bool tell = false;
+            for (int i = 0; i < CREDITS; i++) {
+                if (n->credit[i].ch != m.a || !m.a) continue;
+                n->credit[i].out = n->credit[i].out > m.b ? n->credit[i].out - m.b : 0;
+                tell = n->credit[i].busy && n->credit[i].out < YR_NP_CREDIT / 2;
+                if (tell) n->credit[i].busy = false;
+                if (!n->credit[i].out && !n->credit[i].busy) n->credit[i].ch = 0;
+                break;
+            }
+            if (!tell) { uv_mutex_unlock(&n->lock); free(buf); continue; }
+            m.op = YR_NP_EV_CHANNEL_WRITABLE;
+        } else if (m.op == YR_NP_EV_CHANNEL_WRITABLE && n->counts) { uv_mutex_unlock(&n->lock); free(buf); continue; }
+        if (m.op == YR_NP_EV_CHANNEL_CLOSED)
+            for (int i = 0; i < CREDITS; i++) if (n->credit[i].ch == m.a) memset(&n->credit[i], 0, sizeof n->credit[i]);
+        while ((n->nev >= EVQ_ITEMS || n->evbytes + len > EVQ_BYTES) && !n->waiting && !n->stop && !n->lost) uv_cond_wait(&n->roomcv, &n->lock);
+        if (n->nev >= 4 * EVQ_ITEMS || n->evbytes + len > 4 * (size_t)EVQ_BYTES) {   /* (the engine stopped taking hooks) */
             uv_mutex_unlock(&n->lock);
             free(buf);
             break;
@@ -173,7 +198,8 @@ static void hooker_run(void *arg) {
         n->head = e->next;
         if (!n->head) n->tail = NULL;
         n->nev--;
-        n->evbytes -= e->m.len;
+        n->evbytes -= e->m.len < n->evbytes ? e->m.len : n->evbytes;
+        uv_cond_signal(&n->roomcv);
         uv_mutex_unlock(&n->lock);
         if (!n->stop) hook(n, &e->m);
         free(e);
@@ -192,6 +218,7 @@ yr_npipe *yr_npipe_open(const char *name, const yr_node_hooks *hooks, void *u, b
     n->u = u;
     n->hold = hold;
     uv_cond_init(&n->confcv);
+    uv_cond_init(&n->roomcv);
     uv_mutex_init(&n->lock);
     uv_mutex_init(&n->wlock);
     uv_cond_init(&n->evcv);
@@ -237,6 +264,7 @@ void yr_npipe_close(yr_npipe *n) {
     uv_mutex_lock(&n->lock);
     n->stop = true;
     uv_cond_signal(&n->evcv);
+    uv_cond_broadcast(&n->roomcv);
     uv_mutex_unlock(&n->lock);
     yr_ipc_shutdown(n->p);
     uv_thread_join(&n->reader);
@@ -246,6 +274,7 @@ void yr_npipe_close(yr_npipe *n) {
     for (int i = 0; i < PENDING; i++) uv_cond_destroy(&n->pend[i].cv);
     uv_cond_destroy(&n->evcv);
     uv_cond_destroy(&n->confcv);
+    uv_cond_destroy(&n->roomcv);
     uv_mutex_destroy(&n->wlock);
     uv_mutex_destroy(&n->lock);
     free(n);
@@ -279,6 +308,8 @@ static bool call(yr_npipe *n, yr_np_msg *m, yr_np_msg *reply) {
     q->used = true;
     q->done = false;
     q->id = m->id = ++n->next_id ? n->next_id : ++n->next_id;
+    n->waiting++;
+    uv_cond_broadcast(&n->roomcv);   /* (a reader waiting for room reads on: the reply is behind what waits) */
     uv_mutex_unlock(&n->lock);
     bool ok = put(n, m) == 0;
     uv_mutex_lock(&n->lock);
@@ -292,6 +323,7 @@ static bool call(yr_npipe *n, yr_np_msg *m, yr_np_msg *reply) {
     else free(q->data);
     q->data = NULL;
     q->used = false;
+    n->waiting--;
     uv_mutex_unlock(&n->lock);
     return ok;
 }
@@ -320,7 +352,20 @@ static void simple(yr_npipe *n, uint8_t op, uint32_t a) {
 
 void yr_npipe_end(yr_npipe *n, uint32_t service) { simple(n, YR_NP_END, service); }
 void yr_npipe_close_media(yr_npipe *n, uint32_t media) { simple(n, YR_NP_CLOSE_MEDIA, media); }
-void yr_npipe_close_channel(yr_npipe *n, uint32_t channel) { simple(n, YR_NP_CLOSE_CHANNEL, channel); }
+void yr_npipe_close_channel(yr_npipe *n, uint32_t channel) {
+    uv_mutex_lock(&n->lock);
+    for (int i = 0; i < CREDITS; i++) if (channel && n->credit[i].ch == channel) memset(&n->credit[i], 0, sizeof n->credit[i]);
+    uv_mutex_unlock(&n->lock);
+    simple(n, YR_NP_CLOSE_CHANNEL, channel);
+}
+
+void yr_npipe_pause_channel(yr_npipe *n, uint32_t channel, bool paused) {
+    yr_np_msg m = { 0 };
+    m.op = YR_NP_PAUSE;
+    m.a = channel;
+    m.f1 = paused;
+    put(n, &m);
+}
 
 int yr_npipe_open_media(yr_npipe *n, uint32_t session, uint32_t service, int tag, int prio, int max_age_ms, int fec,
                         int fec_ratio, uint32_t *media) {
@@ -363,6 +408,22 @@ int yr_npipe_send_frame(yr_npipe *n, uint32_t media, bool key, const void *buf, 
 }
 
 int yr_npipe_send(yr_npipe *n, uint32_t channel, const void *buf, size_t len) {
+    uv_mutex_lock(&n->lock);
+    int at = -1;
+    for (int i = 0; n->counts && i < CREDITS; i++) {
+        if (n->credit[i].ch == channel) { at = i; break; }
+        if (!n->credit[i].ch && at < 0) at = i;
+    }
+    if (at >= 0) {
+        if (n->credit[at].ch == channel && n->credit[at].out && n->credit[at].out + len > YR_NP_CREDIT) {
+            n->credit[at].busy = true;
+            uv_mutex_unlock(&n->lock);
+            return NPF_EBUSY;
+        }
+        if (n->credit[at].ch != channel) { memset(&n->credit[at], 0, sizeof n->credit[at]); n->credit[at].ch = channel; }
+        n->credit[at].out += len;
+    }
+    uv_mutex_unlock(&n->lock);
     yr_np_msg m = { 0 };
     m.op = YR_NP_SEND;
     m.a = channel;

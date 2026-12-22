@@ -372,6 +372,11 @@ void yr_node_close_media(yr_node *n, uint32_t media) {
     if (n->pipe) yr_npipe_close_media(n->pipe, media);
     else npf_media_close(n->n, media);
 }
+void yr_node_pause_channel(yr_node *n, uint32_t channel, bool paused) {
+    if (n->pipe) yr_npipe_pause_channel(n->pipe, channel, paused);
+    else npf_channel_pause(n->n, channel, paused);
+}
+
 void yr_node_close_channel(yr_node *n, uint32_t channel) {
     if (n->pipe) yr_npipe_close_channel(n->pipe, channel);
     else npf_channel_close(n->n, channel);

@@ -75,6 +75,8 @@ struct yr_viewer {
     bool stalled;
     bool told;                       /* hooks.state has the state as it is */
     uint32_t files;                  /* the host's files channel (files granted) */
+    uv_mutex_t hold_lock;
+    uint32_t hold_ch;                /* files as files_hold reads it (under hold_lock) */
     /* the pointer's moves on a media stream of their own in the answer's slot (plans/09 S2): opened by the decoder's
      * thread once live (not from a hook: over a service's pipe the call waits for the thread that runs the hooks) */
     uint32_t moves;
@@ -298,7 +300,14 @@ static void hook_channel_open(void *u, uint32_t session, uint32_t service, uint3
     yr_viewer *v = u;
     uv_mutex_lock(&v->lock);
     if (service == v->service && tag == YR_TAG_INPUT) v->input = channel;
-    if (service == v->service && tag == YR_TAG_FILES) v->files = channel;
+    if (service == v->service && tag == YR_TAG_FILES) {   /* (another one when the host's user process came back: from its start) */
+        yr_msg_reader_free(&v->files_rd);
+        yr_msg_reader_init(&v->files_rd);
+        v->files = channel;
+        uv_mutex_lock(&v->hold_lock);
+        v->hold_ch = channel;
+        uv_mutex_unlock(&v->hold_lock);
+    }
     uv_mutex_unlock(&v->lock);
 }
 
@@ -357,6 +366,15 @@ static int files_send(void *u, const void *buf, size_t len) {
     if (!ch) return -1;
     int rc = yr_node_send(v->node, ch, buf, len);   /* (the engine's worker: no lock held) */
     return rc == NPF_OK ? 0 : rc == NPF_EBUSY ? 1 : -1;
+}
+
+/* (from hook_channel_data too, with v->lock held: the channel's number has a lock of its own) */
+static void files_hold(void *u, bool on) {
+    yr_viewer *v = u;
+    uv_mutex_lock(&v->hold_lock);
+    uint32_t ch = v->hold_ch;
+    uv_mutex_unlock(&v->hold_lock);
+    if (ch) yr_node_pause_channel(v->node, ch, on);
 }
 
 static void files_event(void *u, const yr_xfer_ev *e) {
@@ -668,6 +686,7 @@ yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap) {
     yb_snprintf(v->name, sizeof v->name, "%s", c->name ? c->name : "");
     v->cfg.name = v->name;
     uv_mutex_init(&v->lock);
+    uv_mutex_init(&v->hold_lock);
     uv_cond_init(&v->cv);
     yr_ring_init(&v->queue, YR_DECODE_QUEUE, 32u << 20);
     yr_msg_reader_init(&v->main_rd);
@@ -679,7 +698,7 @@ yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap) {
     else yr_downloads_dir(fdir, sizeof fdir);
     char cdir[1100];
     yb_snprintf(cdir, sizeof cdir, "%s/.yremote-clipboard", fdir);
-    yr_xfer_cfg xc = { .send = files_send, .event = files_event, .u = v, .dir = fdir, .clip_dir = cdir,
+    yr_xfer_cfg xc = { .send = files_send, .event = files_event, .hold = files_hold, .u = v, .dir = fdir, .clip_dir = cdir,
                        .accept = YR_XFER_ACCEPT_FILES | YR_XFER_ACCEPT_CLIP };   /* (what it asked for) */
     v->xfer = yr_xfer_open(&xc);
     if (c->play_audio && (c->want & YR_PERM_AUDIO)) {

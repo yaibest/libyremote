@@ -40,13 +40,125 @@ static HANDLE console_token(void) {
     return dup;
 }
 
-/* the person's token at the console (WTSQueryUserToken: a service only), primary */
+/* the token of the person logged in, in this process's session (the service itself, in none: the console's), primary.
+ * WTSQueryUserToken: for SYSTEM only; UAC's filtered token, not an elevated one */
 static HANDLE user_token(void) {
     HANDLE t = NULL, dup = NULL;
-    if (!WTSQueryUserToken(WTSGetActiveConsoleSessionId(), &t)) return NULL;
+    DWORD sid = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &sid) || !sid) sid = WTSGetActiveConsoleSessionId();
+    if (!WTSQueryUserToken(sid, &t)) return NULL;
     if (!DuplicateTokenEx(t, MAXIMUM_ALLOWED, NULL, SecurityIdentification, TokenPrimary, &dup)) dup = NULL;
     CloseHandle(t);
     return dup;
+}
+
+struct yr_pio { HANDLE rd, wr; };
+
+bool yr_proc_is_system(void) {
+    HANDLE t = NULL;
+    BYTE b[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD n = 0;
+    bool is = false;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) {
+        is = GetTokenInformation(t, TokenUser, b, sizeof b, &n) && IsWellKnownSid(((TOKEN_USER *)b)->User.Sid, WinLocalSystemSid);
+        CloseHandle(t);
+    }
+    return is;
+}
+
+yr_proc *yr_proc_start_io(const char *const *argv, int as, yr_pio **io, char *err, size_t errcap) {
+    char cl[4096];
+    cmdline(argv, cl, sizeof cl);
+    HANDLE in_r = NULL, in_w = NULL, out_r = NULL, out_w = NULL, tok = NULL;
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    BYTE lbuf[256];
+    SIZE_T ln = sizeof lbuf;
+    STARTUPINFOEXA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    memset(&pi, 0, sizeof pi);
+    BOOL ok = CreatePipe(&in_r, &in_w, &sa, 1 << 16) && CreatePipe(&out_r, &out_w, &sa, 1 << 16) &&
+              SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0) && SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+    /* (these two handles and no other: what the session process has open stays its own) */
+    HANDLE give[2] = { in_r, out_w };
+    si.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)lbuf;
+    bool list = ok && InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &ln);
+    ok = list && UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, give, sizeof give, NULL, NULL);
+    si.StartupInfo.cb = sizeof si;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = in_r;
+    si.StartupInfo.hStdOutput = out_w;
+    si.StartupInfo.lpDesktop = as != YR_PROC_HERE ? "winsta0\\default" : NULL;
+    DWORD fl = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+    if (ok && as != YR_PROC_HERE) {
+        void *env = NULL;
+        tok = as == YR_PROC_CONSOLE_USER ? user_token() : console_token();
+        ok = tok != NULL;
+        if (ok) {
+            CreateEnvironmentBlock(&env, tok, FALSE);
+            ok = CreateProcessAsUserA(tok, argv[0], cl, NULL, NULL, TRUE, fl | CREATE_UNICODE_ENVIRONMENT, env, NULL, &si.StartupInfo, &pi);
+        }
+        DWORD e = GetLastError();
+        if (env) DestroyEnvironmentBlock(env);
+        SetLastError(e);
+    } else if (ok) ok = CreateProcessA(argv[0], cl, NULL, NULL, TRUE, fl, NULL, NULL, &si.StartupInfo, &pi);
+    if (!ok) yb_snprintf(err, errcap, "start %s: %lu%s", argv[0], GetLastError(), as == YR_PROC_CONSOLE_USER && !tok ? " (nobody logged in)" : "");
+    if (list) DeleteProcThreadAttributeList(si.lpAttributeList);
+    if (tok) CloseHandle(tok);
+    if (in_r) CloseHandle(in_r);
+    if (out_w) CloseHandle(out_w);
+    if (!ok) {
+        if (in_w) CloseHandle(in_w);
+        if (out_r) CloseHandle(out_r);
+        return NULL;
+    }
+    CloseHandle(pi.hThread);
+    yr_proc *p = yb_calloc(1, sizeof *p);
+    p->h = pi.hProcess;
+    *io = yb_calloc(1, sizeof **io);
+    (*io)->rd = out_r;
+    (*io)->wr = in_w;
+    return p;
+}
+
+yr_pio *yr_pio_std(void) {
+    yr_pio *p = yb_calloc(1, sizeof *p);
+    p->rd = GetStdHandle(STD_INPUT_HANDLE);
+    p->wr = GetStdHandle(STD_OUTPUT_HANDLE);
+    SetHandleInformation(p->rd, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(p->wr, HANDLE_FLAG_INHERIT, 0);
+    SetStdHandle(STD_INPUT_HANDLE, NULL);
+    SetStdHandle(STD_OUTPUT_HANDLE, NULL);
+    return p;
+}
+
+long yr_pio_read(yr_pio *p, void *buf, size_t cap) {
+    DWORD n = 0;
+    if (ReadFile(p->rd, buf, cap > (1u << 20) ? 1u << 20 : (DWORD)cap, &n, NULL)) return (long)n;
+    return GetLastError() == ERROR_BROKEN_PIPE ? 0 : -1;
+}
+
+int yr_pio_write(yr_pio *p, const void *buf, size_t len) {
+    const char *b = buf;
+    while (len) {
+        DWORD n = 0;
+        if (!p->wr || !WriteFile(p->wr, b, len > (1u << 16) ? 1u << 16 : (DWORD)len, &n, NULL) || !n) return -1;
+        b += n;
+        len -= n;
+    }
+    return 0;
+}
+
+void yr_pio_end(yr_pio *p) {
+    if (p->wr) CloseHandle(p->wr);
+    p->wr = NULL;
+}
+
+void yr_pio_free(yr_pio *p) {
+    if (!p) return;
+    yr_pio_end(p);
+    if (p->rd) CloseHandle(p->rd);
+    free(p);
 }
 
 yr_proc *yr_proc_start(const char *const *argv, int as, char *err, size_t errcap) {

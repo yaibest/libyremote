@@ -38,6 +38,7 @@ enum {
     YR_NP_REQUEST,          /* = f1 key proof, data type NUL json -> rc (0 sent), f2 ok, data the reply ("" none):
                              *   a platform request on the service's node: account_get, device_list
                              *   (an administrator's), account_login, account_logout (one with the rights now); answered when the platform answers (10 s at most waited) */
+    YR_NP_PAUSE,            /*   a channel, f1: its bytes stop coming (the peer's sends then wait) or go on */
     YR_NP_REPLY = 32,       /* service -> agent: rc, a, b, f1, data as the call says */
     /* service -> agent: the node's hooks */
     YR_NP_EV_SESSION = 40,  /* a session, f1 up */
@@ -49,11 +50,18 @@ enum {
     YR_NP_EV_MEDIA_CLOSED,  /* a media */
     YR_NP_EV_SERVICE_END,   /* a service */
     YR_NP_EV_CONF,          /* the first message after attaching: f1 has a password, data salt (16) + key (32); a the owner's
-                             * devices need none */
+                             * devices need none; b 1: this service tells what it sent (YR_NP_EV_SENT) */
     YR_NP_EV_ANSWERED,      /* a service, rc, b channel, data the host's body */
     YR_NP_EV_CHANNEL_OPEN,  /* a session, b service, c channel, d tag */
     YR_NP_EV_MEDIA_OPEN,    /* a session, b service, c media, d tag */
+    YR_NP_EV_SENT,          /* a channel, b bytes: of a client's SENDs, now libnpf's (YR_NP_CREDIT) */
 };
+
+/* a client's bytes on one channel not yet told sent: past it yr_node_send says NPF_EBUSY, below half channel_writable
+ * comes. The service keeps what libnpf has no room for: with a client that does not count, up to YR_NP_KEEP, then the
+ * channel is closed (never a hole in its bytes) */
+#define YR_NP_CREDIT (1u << 20)
+#define YR_NP_KEEP (8u << 20)
 
 #define YR_NP_SKIP_HOLES 0x80   /* OPEN_MEDIA's f1: the peer skips holes (session/node.h yr_stream_opt.skip_holes) */
 

@@ -6,6 +6,7 @@
 #include "yremote/os/progdir.h"
 #include "yremote/os/time.h"
 #include "yremote/proto/access.h"
+#include "yremote/proto/upipe.h"
 #include "yremote/service/conf.h"
 
 #include <stdlib.h>
@@ -63,4 +64,46 @@ void test_service_conf(void) {
     CHECK(yr_conf_set_owner_free(d, false));
     CHECK(yr_conf_load(d, &c) && !c.owner_free);
     yr_conf_free(&c);
+}
+
+/* ---- the user's process's pipe (proto/upipe.h) ---- */
+
+typedef struct { int n; yr_up_msg last; uint8_t data[64]; } up_seen;
+static void up_msg(void *u, const yr_up_msg *m) {
+    up_seen *s = u;
+    s->n++;
+    s->last = *m;
+    if (m->len && m->len <= sizeof s->data) memcpy(s->data, m->data, m->len);
+}
+
+void test_proto_upipe(void) {
+    uint8_t b[YR_UP_HEAD * 2 + 5];
+    yr_up_head(b, YR_UP_BYTES, 11, 0x1234, 5);
+    memcpy(b + YR_UP_HEAD, "hello", 5);
+    yr_up_head(b + YR_UP_HEAD + 5, YR_UP_GONE, 0, 7, 0);
+    up_seen s = { 0 };
+    yr_up_reader r;
+    yr_up_reader_init(&r);
+    CHECK_EQ(yr_up_feed(&r, b, sizeof b, up_msg, &s), 0);
+    CHECK_EQ(s.n, 2);
+    CHECK(s.last.op == YR_UP_GONE && s.last.conn == 7 && s.last.len == 0);
+    for (size_t i = 0; i < YR_UP_HEAD + 5; i++) CHECK_EQ(yr_up_feed(&r, b + i, 1, up_msg, &s), 0);   /* (a byte at a time) */
+    CHECK(s.n == 3 && s.last.op == YR_UP_BYTES && s.last.cls == 11 && s.last.conn == 0x1234 && s.last.len == 5 && !memcmp(s.data, "hello", 5));
+    yr_up_head(b, YR_UP_BYTES, 11, 1, YR_UP_DATA_MAX + 1);   /* (too long: the pipe is over, for good) */
+    CHECK_EQ(yr_up_feed(&r, b, YR_UP_HEAD, up_msg, &s), -1);
+    yr_up_head(b, YR_UP_GONE, 0, 1, 0);
+    CHECK_EQ(yr_up_feed(&r, b, YR_UP_HEAD, up_msg, &s), -1);
+    CHECK_EQ(s.n, 3);
+    yr_up_reader_free(&r);
+
+    static yr_up_event e, g;
+    e.kind = 4; e.out = true; e.flags = 6; e.id = 99; e.done = 1ull << 40; e.total = 1ull << 41;
+    memset(e.name, 'n', sizeof e.name - 1);
+    strcpy(e.path, "/tmp/a file");
+    uint8_t eb[YR_UP_EVENT_MAX];
+    size_t n = yr_up_event_put(eb, sizeof eb, &e);
+    CHECK(n && yr_up_event_get(eb, n, &g));
+    CHECK(g.kind == 4 && g.out && g.flags == 6 && g.id == 99 && g.done == e.done && g.total == e.total && !strcmp(g.name, e.name) &&
+          !strcmp(g.path, e.path) && !g.why[0]);
+    for (size_t k = 0; k < n; k++) CHECK(!yr_up_event_get(eb, k, &g));   /* (cut anywhere: refused) */
 }

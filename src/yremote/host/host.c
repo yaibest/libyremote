@@ -1,4 +1,6 @@
 #include "yremote/host/host.h"
+#include "yremote/host/uhost.h"
+#include "yremote/base/ident.h"
 #include "yremote/os/capture.h"
 #include "yremote/base/yrutil.h"
 #include "yremote/os/files.h"
@@ -40,13 +42,18 @@
 #define THUMB_SHIFT 96              /* rows either way from the round's first picture (288 screen rows at 1080) */
 #define SCROLL_THUMB_US 2000000u    /* thumbnails taken while a wheel came this recently */
 
+/* what the user's process does for a viewer, each on a channel of its own (tool_tag) */
+enum { T_FILES, TOOLS };
+
 typedef struct conn {
     bool used;                      /* the slot is taken (asked, being decided, live or dying) */
     bool live;                      /* answered and streams open */
     bool dead;                      /* to be torn down by the tick */
     const char *why;                /* why it died (the log) */
     uint32_t session, service, chan, input, media, cursor;
-    uint32_t files;                 /* the files channel (granted files): its messages to xfer */
+    uint16_t uid;                   /* its number for the user's process: not used again soon, as the slot is */
+    bool told;                      /* the user's process knows it */
+    uint32_t tool[TOOLS];           /* its channels to the user's process, 0 none */
     uint32_t audio;                 /* the sound stream (granted sound) */
     uint32_t moves;                 /* the viewer's stream of pointer moves, in the slot the answer gave (plans/09 S2) */
     uint32_t hint_gen;              /* the scroll hint it was sent last (yr_host's hint_gen) */
@@ -62,9 +69,6 @@ typedef struct conn {
     yr_scenes scenes;               /* under the engine lock, cleared at each key frame */
     uint32_t move_seq;              /* the newest input that placed the pointer (a move, a button with where): an older
                                      * move from the stream is stale and dropped */
-    struct files_ctx *fctx;
-    yr_xfer *xfer;
-    yr_msg_reader files_rd;
     unsigned grant;
     yr_hello hello;
     char peer[96];
@@ -109,6 +113,8 @@ typedef struct conn {
 struct yr_host {
     yr_host_cfg cfg;
     yr_node *node;
+    yr_uhost *uh;                   /* the user's process; NULL: this program has none (yr_ident.user_host) */
+    uint16_t next_uid;
     uv_mutex_t lock;                /* conns, the source's state */
     uv_mutex_t src_lock;            /* the source's starts and stops, in order (taken before lock) */
     conn conns[YR_HOST_CONNS];
@@ -212,7 +218,7 @@ static void cursor_send(yr_host *h, uint32_t media, int kind);
 static conn *by_chan(yr_host *h, uint32_t ch) {
     for (int i = 0; i < YR_HOST_CONNS; i++)
         if (h->conns[i].used && !h->conns[i].dead && ch &&
-            (h->conns[i].chan == ch || h->conns[i].input == ch || h->conns[i].files == ch))
+            (h->conns[i].chan == ch || h->conns[i].input == ch))
             return &h->conns[i];
     return NULL;
 }
@@ -807,27 +813,123 @@ static void audio_apply(yr_host *h) {
     uv_mutex_unlock(&h->aud_lock);
 }
 
-/* ---- files (session/xfer.h): the engine's channel ---- */
+/* ---- the user's process (host/uhost.h): files, and what else touches the person's things ---- */
 
-typedef struct files_ctx { yr_host *h; uint32_t ch; } files_ctx;
+static const uint8_t tool_tag[TOOLS] = { YR_TAG_FILES };
+static const unsigned tool_perm[TOOLS] = { YR_PERM_FILE | YR_PERM_CLIP };   /* any of them */
 
-static int files_send(void *u, const void *buf, size_t len) {
-    files_ctx *f = u;
-    int rc = yr_node_send(f->h->node, f->ch, buf, len);   /* (the engine's worker: no lock held) */
+static int tool_of(uint8_t tag) {
+    for (int t = 0; t < TOOLS; t++) if (tool_tag[t] == tag) return t;
+    return -1;
+}
+
+static conn *by_uid(yr_host *h, uint16_t uid) {
+    for (int i = 0; i < YR_HOST_CONNS; i++) if (h->conns[i].used && !h->conns[i].dead && h->conns[i].live && h->conns[i].uid == uid) return &h->conns[i];
+    return NULL;
+}
+
+/* whether anyone here may use it (called without the lock) */
+static void user_want(yr_host *h) {
+    if (!h->uh) return;
+    bool any = false;
+    uv_mutex_lock(&h->lock);
+    for (int i = 0; i < YR_HOST_CONNS; i++) {
+        conn *c = &h->conns[i];
+        for (int t = 0; t < TOOLS; t++) any |= c->used && c->live && !c->dead && c->media && (c->grant & tool_perm[t]);
+    }
+    uv_mutex_unlock(&h->lock);
+    yr_uhost_want(h->uh, any);
+}
+
+/* a channel for tool t of viewer uid, and the process told (without the lock) */
+static bool tool_open(yr_host *h, uint16_t uid, int t, int prio) {
+    uint32_t session = 0, service = 0, ch = 0;
+    uv_mutex_lock(&h->lock);
+    conn *c = by_uid(h, uid);
+    if (c && !c->tool[t]) { session = c->session; service = c->service; }
+    uv_mutex_unlock(&h->lock);
+    if (!session || yr_node_open_channel(h->node, session, service, tool_tag[t], prio, &ch) != NPF_OK || !ch) return false;
+    yr_uhost_put(h->uh, YR_UP_OPENED, tool_tag[t], uid, NULL, 0);   /* (before the channel's bytes can come) */
+    uv_mutex_lock(&h->lock);
+    c = by_uid(h, uid);
+    bool ok = c && !c->tool[t];
+    if (ok) c->tool[t] = ch;
+    uv_mutex_unlock(&h->lock);
+    if (!ok) yr_node_close_channel(h->node, ch);
+    return ok;
+}
+
+/* the process told of a viewer, once, and its files channel opened */
+static void user_tell(yr_host *h, uint16_t uid) {
+    if (!h->uh || !yr_uhost_up(h->uh)) return;
+    uv_mutex_lock(&h->lock);
+    conn *c = by_uid(h, uid);
+    bool tell = c && c->media && !c->told && (c->grant & tool_perm[T_FILES]);
+    uint32_t grant = c ? c->grant : 0, feat = c ? c->hello.feat : 0;
+    if (tell) c->told = true;
+    uv_mutex_unlock(&h->lock);
+    if (!tell) return;
+    yr_uhost_put_u32(h->uh, YR_UP_CONN, uid, grant, &feat);
+    tool_open(h, uid, T_FILES, 3);   /* (prio 3: files give way to the picture, transport.md) */
+}
+
+static void u_up(void *u) {
+    yr_host *h = u;
+    uint16_t ids[YR_HOST_CONNS];
+    int n = 0;
+    uv_mutex_lock(&h->lock);
+    for (int i = 0; i < YR_HOST_CONNS; i++) if (h->conns[i].used && h->conns[i].live) ids[n++] = h->conns[i].uid;
+    uv_mutex_unlock(&h->lock);
+    for (int i = 0; i < n; i++) user_tell(h, ids[i]);
+}
+
+/* (the viewers see their channels close, and them again when the process is back) */
+static void u_down(void *u) {
+    yr_host *h = u;
+    uint32_t gone[YR_HOST_CONNS * TOOLS];
+    int n = 0;
+    uv_mutex_lock(&h->lock);
+    for (int i = 0; i < YR_HOST_CONNS; i++) {
+        h->conns[i].told = false;
+        for (int t = 0; t < TOOLS; t++) if (h->conns[i].tool[t]) { gone[n++] = h->conns[i].tool[t]; h->conns[i].tool[t] = 0; }
+    }
+    uv_mutex_unlock(&h->lock);
+    for (int i = 0; i < n; i++) yr_node_close_channel(h->node, gone[i]);
+}
+
+static uint32_t tool_chan(yr_host *h, uint16_t uid, uint8_t cls, bool take) {
+    int t = tool_of(cls);
+    uv_mutex_lock(&h->lock);
+    conn *c = t >= 0 ? by_uid(h, uid) : NULL;
+    uint32_t ch = c ? c->tool[t] : 0;
+    if (c && take) c->tool[t] = 0;
+    uv_mutex_unlock(&h->lock);
+    return ch;
+}
+
+static int u_send(void *u, uint16_t uid, uint8_t cls, const void *buf, size_t len) {
+    yr_host *h = u;
+    uint32_t ch = tool_chan(h, uid, cls, false);
+    int rc = ch ? yr_node_send(h->node, ch, buf, len) : NPF_ENOENT;   /* (no lock held: node.h) */
     return rc == NPF_OK ? 0 : rc == NPF_EBUSY ? 1 : -1;
 }
 
-static void files_event(void *u, const yr_xfer_ev *e) {
-    files_ctx *f = u;
-    if (f->h->cfg.hooks.file) f->h->cfg.hooks.file(f->h->cfg.hooks.u, e);
+static void u_broken(void *u, uint16_t uid, uint8_t cls) {
+    yr_host *h = u;
+    uint32_t ch = tool_chan(h, uid, cls, true);
+    if (ch) { yr_node_close_channel(h->node, ch); yr_uhost_put(h->uh, YR_UP_CLOSED, cls, uid, NULL, 0); }
 }
 
-static int on_files(void *u, const yr_msg *m) {
-    msg_ctx *x = u;
-    if (!(x->c->grant & (YR_PERM_FILE | YR_PERM_CLIP)) || !x->c->xfer) return 0;   /* (not granted: dropped, security.md) */
-    yr_xfer_msg(x->c->xfer, m);
-    return 0;
+static void u_hold(void *u, uint32_t channel, bool on) { yr_node_pause_channel(((yr_host *)u)->node, channel, on); }
+
+static void u_event(void *u, uint16_t uid, const yr_up_event *e) {
+    yr_host *h = u;
+    (void)uid;
+    yr_xfer_ev ev = { e->kind, e->out, e->id, e->name, e->path[0] ? e->path : NULL, e->done, e->total, e->why[0] ? e->why : NULL, e->flags };
+    if (h->cfg.hooks.file) h->cfg.hooks.file(h->cfg.hooks.u, &ev);
 }
+
+static void u_log(void *u, uint16_t uid, const char *line) { (void)u; (void)uid; (void)line; }
 
 static void decide_run(void *arg) {
     decide_job *j = arg;
@@ -967,31 +1069,6 @@ static void decide_run(void *arg) {
                 uv_mutex_unlock(&h->lock);
             }
         }
-        if (grant & (YR_PERM_FILE | YR_PERM_CLIP)) {   /* (prio 3: files give way to the picture, transport.md; the
-                                                         * clipboard's images and copied files go there too) */
-            uint32_t fch = 0;
-            if (yr_node_open_channel(h->node, c->session, c->service, YR_TAG_FILES, 3, &fch) == NPF_OK && fch) {
-                char dir[1024];
-                if (h->cfg.files_dir) yb_snprintf(dir, sizeof dir, "%s", h->cfg.files_dir);
-                else yr_downloads_dir(dir, sizeof dir);
-                files_ctx *fc = yb_calloc(1, sizeof *fc);
-                fc->h = h;
-                fc->ch = fch;
-                char cdir[1100];
-                yb_snprintf(cdir, sizeof cdir, "%s/.yremote-clipboard", dir);
-                yr_xfer_cfg xc = { .send = files_send, .event = files_event, .u = fc, .dir = dir, .clip_dir = cdir,
-                                   .accept = ((grant & YR_PERM_FILE) ? YR_XFER_ACCEPT_FILES : 0u) |
-                                             ((grant & YR_PERM_CLIP) ? YR_XFER_ACCEPT_CLIP : 0u) };
-                yr_xfer *xf = yr_xfer_open(&xc);
-                if (xf) yr_xfer_peer_feat(xf, c->hello.feat);   /* (the viewer takes compressed blocks: hello's feat) */
-                uv_mutex_lock(&h->lock);
-                c->files = fch;
-                c->fctx = fc;
-                c->xfer = xf;
-                yr_msg_reader_init(&c->files_rd);
-                uv_mutex_unlock(&h->lock);
-            }
-        }
     } else if (!fine) {
         fprintf(stderr, "yremote host: no encoder: %s\n", err);
         uv_mutex_lock(&h->lock);
@@ -1021,7 +1098,10 @@ static void decide_run(void *arg) {
         c->dead = true;
     }
     int n = live_count(h), ck = h->cursor_kind;
+    uint16_t uid = c->uid;
     uv_mutex_unlock(&h->lock);
+    user_want(h);
+    if (rc == NPF_OK) user_tell(h, uid);
     source_apply(h);
     audio_apply(h);
     if (rc == NPF_OK && h->cfg.hooks.viewers) h->cfg.hooks.viewers(h->cfg.hooks.u, n);
@@ -1055,6 +1135,8 @@ static void hook_request(void *u, uint32_t session, uint32_t service, const char
         c->mode = YR_Q_SHARP;   /* (until its first YR_MSG_VIEW says otherwise; an older viewer never does) */
         c->session = session;
         c->service = service;
+        if (!++h->next_uid) h->next_uid = 1;
+        c->uid = h->next_uid;
         yr_msg_reader_init(&c->main_rd);
         yr_msg_reader_init(&c->input_rd);
     }
@@ -1081,17 +1163,31 @@ static void hook_session(void *u, uint32_t session, bool up) {
 
 static void hook_channel_data(void *u, uint32_t channel, const void *buf, size_t len) {
     yr_host *h = u;
+    uint16_t uid = 0;
+    int tool = -1;
+    bool may = false;
     uv_mutex_lock(&h->lock);
+    for (int i = 0; channel && tool < 0 && i < YR_HOST_CONNS; i++)
+        for (int t = 0; t < TOOLS; t++) if (h->conns[i].used && h->conns[i].tool[t] == channel) {
+            tool = t;
+            uid = h->conns[i].uid;
+            may = !h->conns[i].dead && (h->conns[i].grant & tool_perm[t]);   /* (not granted: dropped here, security.md) */
+            h->conns[i].last_rx_us = yr_now_us();
+        }
+    if (tool >= 0) {
+        uv_mutex_unlock(&h->lock);
+        if (may && !yr_uhost_bytes(h->uh, uid, tool_tag[tool], channel, buf, len)) u_broken(h, uid, tool_tag[tool]);
+        return;
+    }
     conn *c = by_chan(h, channel);
     if (c) {
         c->last_rx_us = yr_now_us();
         msg_ctx x = { h, c };
-        bool input = channel == c->input, files = channel == c->files;
-        int r = files ? yr_msg_feed(&c->files_rd, buf, len, on_files, &x)
-                      : yr_msg_feed(input ? &c->input_rd : &c->main_rd, buf, len, input ? on_input : on_main, &x);
+        bool input = channel == c->input;
+        int r = yr_msg_feed(input ? &c->input_rd : &c->main_rd, buf, len, input ? on_input : on_main, &x);
         if (r < 0) {
             c->dead = true;
-            c->why = files ? "bad file messages" : input ? "bad input messages" : "bad messages";
+            c->why = input ? "bad input messages" : "bad messages";
         }
     }
     uv_mutex_unlock(&h->lock);
@@ -1141,16 +1237,23 @@ static void hook_channel_closed(void *u, uint32_t channel) {
     uv_mutex_lock(&h->lock);
     conn *c = by_chan(h, channel);
     if (c && channel == c->chan) { c->dead = true; c->why = "the main channel closed"; }
-    if (c && channel == c->files && c->xfer) { c->files = 0; yr_xfer_reset(c->xfer); }
+    uint16_t uid = 0;
+    int tool = -1;
+    for (int i = 0; channel && i < YR_HOST_CONNS; i++)
+        for (int t = 0; t < TOOLS; t++) if (h->conns[i].tool[t] == channel) { h->conns[i].tool[t] = 0; tool = t; uid = h->conns[i].uid; }
     uv_mutex_unlock(&h->lock);
+    if (tool >= 0) { yr_uhost_forget(h->uh, uid, tool_tag[tool]); yr_uhost_put(h->uh, YR_UP_CLOSED, tool_tag[tool], uid, NULL, 0); }
 }
 
 static void hook_channel_writable(void *u, uint32_t channel) {
     yr_host *h = u;
     uv_mutex_lock(&h->lock);
-    conn *c = by_chan(h, channel);
-    if (c && channel == c->files && c->xfer) yr_xfer_writable(c->xfer);
+    uint16_t uid = 0;
+    int tool = -1;
+    for (int i = 0; channel && i < YR_HOST_CONNS; i++)
+        for (int t = 0; t < TOOLS; t++) if (h->conns[i].used && h->conns[i].tool[t] == channel) { tool = t; uid = h->conns[i].uid; }
     uv_mutex_unlock(&h->lock);
+    if (tool >= 0) yr_uhost_writable(h->uh, uid, tool_tag[tool]);
 }
 
 /* ---- the tick: tiers, rates, idle connections, teardown ---- */
@@ -1176,15 +1279,15 @@ static void conn_free(yr_host *h, conn *c) {
     if (e) yr_venc_close(e);
     if (c->decider_running) uv_thread_join(&c->decider);
     uv_mutex_lock(&h->lock);   /* (out of the hooks' reach first: they find it by its channel, under the lock) */
-    yr_xfer *xf = c->xfer;
-    uint32_t files = c->files;
-    c->xfer = NULL;
-    c->files = 0;
+    uint32_t tools[TOOLS];
+    memcpy(tools, c->tool, sizeof tools);
+    memset(c->tool, 0, sizeof c->tool);
+    bool told = c->told;
+    uint16_t uid = c->uid;
+    c->told = false;
     uv_mutex_unlock(&h->lock);
-    if (xf) yr_xfer_close(xf);   /* (its worker sends with no lock: closed off it) */
-    free(c->fctx);
-    c->fctx = NULL;
-    if (files) yr_node_close_channel(h->node, files);
+    if (h->uh && told) { yr_uhost_forget(h->uh, uid, 0); yr_uhost_put(h->uh, YR_UP_GONE, 0, uid, NULL, 0); }
+    for (int t = 0; t < TOOLS; t++) if (tools[t]) yr_node_close_channel(h->node, tools[t]);
     if (c->media) yr_node_close_media(h->node, c->media);
     if (c->cursor) yr_node_close_media(h->node, c->cursor);
     if (c->audio) yr_node_close_media(h->node, c->audio);
@@ -1194,7 +1297,6 @@ static void conn_free(yr_host *h, conn *c) {
     uv_mutex_lock(&h->lock);
     yr_msg_reader_free(&c->main_rd);
     yr_msg_reader_free(&c->input_rd);
-    yr_msg_reader_free(&c->files_rd);
     free(c->out);
     uv_once(&ctxs_once, ctxs_init);
     uv_mutex_lock(&ctxs_lock);
@@ -1207,6 +1309,7 @@ static void conn_free(yr_host *h, conn *c) {
     uv_mutex_unlock(&h->lock);
     source_apply(h);
     audio_apply(h);
+    user_want(h);
     if (h->cfg.hooks.viewers) h->cfg.hooks.viewers(h->cfg.hooks.u, n);
 }
 
@@ -1229,7 +1332,7 @@ static uint32_t capacity_kbps(const yr_media_stats *ms) {
 static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *si, bool have_si, const yr_media_stats *msp,
                       bool have_ms) {
     if (have_si) { c->path = si->path; c->rtt_ms = si->rtt_ms; }
-    if (have_si && c->xfer) yr_xfer_rtt(c->xfer, si->rtt_ms);   /* (files give way to the picture) */
+    if (have_si && c->told && si->rtt_ms >= 0) yr_uhost_put_u32(h->uh, YR_UP_RTT, c->uid, (uint32_t)si->rtt_ms, NULL);   /* (files give way to the picture) */
     if (!have_ms) return false;
     yr_media_stats ms = *msp;
     /* the tier by the path's round trip, not one a still screen inflates: few packets, each ACK waits (a 40 ms path
@@ -1518,6 +1621,11 @@ yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap) {
             fprintf(stderr, "yremote host: the speakers put back as they were before the last run muted them\n");
         }
     }
+    if (yr_ident_get()->user_host) {
+        yr_uhost_cfg uc = { .files_dir = c->files_dir, .up = u_up, .down = u_down, .send = u_send, .broken = u_broken, .hold = u_hold,
+                            .event = u_event, .log = u_log, .u = h };
+        h->uh = yr_uhost_open(&uc);
+    }
     uv_thread_create(&h->tick, tick_run, h);
     return h;
 }
@@ -1550,6 +1658,7 @@ void yr_host_close(yr_host *h) {
     for (int i = 0; i < YR_HOST_CONNS; i++) if (h->conns[i].used) conn_free(h, &h->conns[i]);
     source_apply(h);   /* (nobody watches: stopped) */
     audio_apply(h);
+    yr_uhost_close(h->uh);   /* (before the node: its threads use it; no hook reaches it, every connection is gone) */
     yr_node_close(h->node);
     if (h->opus) opus_encoder_destroy(h->opus);
     for (int i = 0; i < YR_HOST_CONNS; i++) uv_mutex_destroy(&h->conns[i].enc_lock);
@@ -1648,25 +1757,22 @@ void yr_host_stats_get(yr_host *h, yr_host_stats *s) {
     uv_mutex_unlock(&h->lock);
 }
 
-int yr_host_send_clip(yr_host *h, const char *path, uint16_t flags) {
+uint32_t yr_host_send_file(yr_host *h, const char *path) {
+    uint16_t uid = 0;
+    size_t n = strlen(path);
     uv_mutex_lock(&h->lock);
-    int n = 0;
-    for (int i = 0; i < YR_HOST_CONNS; i++) {
+    for (int i = 0; i < YR_HOST_CONNS && !uid; i++) {
         conn *c = &h->conns[i];
-        if (c->live && !c->dead && c->xfer && c->files && (c->grant & YR_PERM_CLIP)) n += yr_xfer_send_flags(c->xfer, path, flags) != 0;
+        if (c->live && !c->dead && c->tool[T_FILES] && (c->grant & YR_PERM_FILE)) uid = c->uid;
     }
     uv_mutex_unlock(&h->lock);
-    return n;
-}
-
-uint32_t yr_host_send_file(yr_host *h, const char *path) {
-    uv_mutex_lock(&h->lock);
-    yr_xfer *x = NULL;
-    for (int i = 0; i < YR_HOST_CONNS && !x; i++)
-        if (h->conns[i].live && !h->conns[i].dead && h->conns[i].xfer && h->conns[i].files) x = h->conns[i].xfer;
-    uint32_t id = x ? yr_xfer_send(x, path) : 0;
-    uv_mutex_unlock(&h->lock);
-    return id;
+    if (!uid || !n || n >= YR_UP_PATH_MAX) return 0;
+    uint8_t *b = yb_malloc(n + 2);
+    b[0] = b[1] = 0;   /* (flags) */
+    memcpy(b + 2, path, n);
+    bool ok = yr_uhost_put(h->uh, YR_UP_SEND, YR_TAG_FILES, uid, b, n + 2);
+    free(b);
+    return ok;
 }
 
 int yr_host_viewers(yr_host *h, yr_host_viewer *out, int max) {

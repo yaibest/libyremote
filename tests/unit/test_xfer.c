@@ -24,6 +24,8 @@ typedef struct side {
     int received, sent_files, failed;
     char last_path[1400];
     uint16_t last_flags;
+    char why[64];                /* the last failure's */
+    int busy_every, calls;       /* only every n-th send is taken, the others busy (0: never) */
 } side;
 
 static int deliver(void *u, const yr_msg *m) {
@@ -35,6 +37,7 @@ static int deliver(void *u, const yr_msg *m) {
 static int s_send(void *u, const void *buf, size_t len) {
     side *s = u;
     uv_mutex_lock(&s->lock);
+    if (s->busy_every && ++s->calls % s->busy_every) { uv_mutex_unlock(&s->lock); return 1; }
     if (s->broken || (s->cut_after && s->sent + len > s->cut_after)) { s->broken = true; uv_mutex_unlock(&s->lock); return -1; }
     s->sent += len;
     uv_mutex_unlock(&s->lock);
@@ -50,7 +53,7 @@ static void s_event(void *u, const yr_xfer_ev *e) {
     uv_mutex_lock(&s->lock);
     if (e->kind == YR_XFER_RECEIVED) { s->received++; s->last_flags = e->flags; yb_snprintf(s->last_path, sizeof s->last_path, "%s", e->path); }
     if (e->kind == YR_XFER_SENT) s->sent_files++;
-    if (e->kind == YR_XFER_FAILED) s->failed++;
+    if (e->kind == YR_XFER_FAILED) { s->failed++; yb_snprintf(s->why, sizeof s->why, "%s", e->why ? e->why : ""); }
     uv_mutex_unlock(&s->lock);
 }
 
@@ -178,6 +181,28 @@ void test_session_xfer(void) {
     CHECK(wait_for(&b, &b.received, 1, 10000));
     yr_xfer_stats_get(a.x, &st);
     CHECK(same_file(txt, b.last_path) && st.sent_bytes < tsz);   /* (resumed) */
+    unpair(&a, &b);
+
+    /* 2c. a channel mostly busy, both ways (the accept too): waited for, nothing lost */
+    pair(&a, &b, dir);
+    a.busy_every = 2;
+    b.busy_every = 70;                                            /* (the accept refused 69 times, 50 ms each: longer than any fixed retry) */
+    yr_xfer_send(a.x, txt);
+    CHECK(wait_for(&b, &b.received, 1, 15000));
+    CHECK(wait_for(&a, &a.sent_files, 1, 2000));
+    CHECK(same_file(txt, b.last_path));
+    unpair(&a, &b);
+
+    /* 2d. the screen locked: refused with its word; unlocked: taken */
+    pair(&a, &b, dir);
+    yr_xfer_lock(b.x, true);
+    yr_xfer_send(a.x, txt);
+    CHECK(wait_for(&a, &a.failed, 1, 5000));
+    CHECK(!strcmp(a.why, "locked"));
+    CHECK_EQ(b.received, 0);
+    yr_xfer_lock(b.x, false);
+    yr_xfer_send(a.x, txt);
+    CHECK(wait_for(&b, &b.received, 1, 10000));
     unpair(&a, &b);
 
     /* 3. a clipboard image: refused where only files are taken, put in clip_dir where the clipboard is */

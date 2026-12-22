@@ -35,15 +35,19 @@ struct yr_xfer {
     inmsg *head, *tail;
     size_t nin, inbytes;
     bool in_overflow;
+    bool hold, held, holding;        /* the channel is to stop; it was told so; a thread is telling it */
     struct { uint32_t id; uint16_t flags; char path[1024]; } q[YR_XFER_QUEUE];
     char clip_dir[1024];
     unsigned accept;                 /* under lock */
+    bool locked;                     /* under lock */
     int nq;
     uint32_t next_id;
     uint32_t cancel_id;              /* asked to stop (yr_xfer_cancel) */
     bool reset;                      /* the channel went (yr_xfer_reset) */
     uint32_t rate;                   /* the sender's limit (0: none); under lock */
     bool peer_z;                     /* the other side takes compressed blocks (YR_FEAT_FILES_Z); under lock */
+    uint8_t ctl[YR_XFER_CTL];        /* the worker's: control messages the channel was too full for, before any data */
+    size_t ctl_len;
     int base_rtt, next_base_rtt;     /* the lowest RTT of the window, and of the window being gathered */
     uint64_t base_since;
     double tokens;                   /* the worker's */
@@ -97,12 +101,32 @@ static int put(yr_xfer *x, const uint8_t *b, size_t n) {
     return r == 0 ? 1 : -1;
 }
 
-static void put_ctl(yr_xfer *x, const uint8_t *b, size_t n) {   /* (control messages: retried briefly when busy) */
-    for (int i = 0; i < 50 && n; i++) {
-        int r = x->cfg.send(x->cfg.u, b, n);
-        if (r != 1) return;
-        yr_sleep_us(10000);
+/* the channel told to stop or go on, as x->hold says now; with no lock (one thread tells at a time, the last word wins) */
+static void hold_apply(yr_xfer *x) {
+    if (!x->cfg.hold) return;
+    uv_mutex_lock(&x->lock);
+    while (!x->holding && x->hold != x->held) {
+        bool on = x->hold;
+        x->holding = true;
+        uv_mutex_unlock(&x->lock);
+        x->cfg.hold(x->cfg.u, on);
+        uv_mutex_lock(&x->lock);
+        x->held = on;
+        x->holding = false;
     }
+    uv_mutex_unlock(&x->lock);
+}
+
+/* a control message: after the ones that wait, all of them before the next data (tx_pump) */
+static void put_ctl(yr_xfer *x, const uint8_t *b, size_t n) {
+    if (!n || x->ctl_len + n > sizeof x->ctl) return;
+    memcpy(x->ctl + x->ctl_len, b, n);
+    x->ctl_len += n;
+}
+static bool ctl_flush(yr_xfer *x) {   /* true: none waits */
+    if (x->ctl_len && x->cfg.send(x->cfg.u, x->ctl, x->ctl_len) == 1) return false;
+    x->ctl_len = 0;   /* (sent, or the channel is gone) */
+    return true;
 }
 
 /* ---- sending ---- */
@@ -168,6 +192,7 @@ static void tx_accepted(yr_xfer *x, uint32_t id, uint64_t offset) {
 
 /* sends what the channel takes: true when it is waiting for writable */
 static bool tx_pump(yr_xfer *x) {
+    if (!ctl_flush(x)) return true;
     if (x->tx.pending_len) {
         int r = put(x, x->tx.pending, x->tx.pending_len);
         if (r == 0) return true;
@@ -230,6 +255,7 @@ static bool tx_pump(yr_xfer *x) {
         yb_sha256_done(&x->tx.sha, sha);
         size_t n = yr_file_done_put(b, sizeof b, x->tx.id, sha);
         put_ctl(x, b, n);
+        ctl_flush(x);
         tx_end(x, true, NULL);
     }
     return false;
@@ -255,7 +281,9 @@ static void rx_offer(yr_xfer *x, const yr_file_offer *o) {
     uint8_t b[64];
     uv_mutex_lock(&x->lock);
     unsigned acc = x->accept;
+    bool locked = x->locked;
     uv_mutex_unlock(&x->lock);
+    if (locked) { put_ctl(x, b, yr_file_cancel_put(b, sizeof b, o->id, YR_FILE_CANCEL_LOCKED)); return; }
     bool clip = (o->flags & (YR_FILE_CLIP_IMAGE | YR_FILE_CLIP_FILES)) != 0;
     bool ok = x->dir[0] && (clip ? (acc & YR_XFER_ACCEPT_CLIP) : (acc & YR_XFER_ACCEPT_FILES)) &&
               (!(o->flags & YR_FILE_CLIP_IMAGE) || o->size <= (64u << 20));   /* (an image: 64 MB at most, input.md) */
@@ -357,7 +385,7 @@ static void handle(yr_xfer *x, const yr_msg *m) {
     else if (yr_file_accept_get(m, &id, &off)) tx_accepted(x, id, off);
     else if (yr_file_cancel_get(m, &id, &reason)) {
         if (x->rx.on && id == x->rx.id) rx_cancel(x, 0, reason != YR_FILE_CANCEL_BAD, "the sender stopped");
-        if (x->tx.state != TX_IDLE && id == x->tx.id) tx_end(x, false, reason == YR_FILE_CANCEL_REFUSED ? "refused" : "stopped");
+        if (x->tx.state != TX_IDLE && id == x->tx.id) tx_end(x, false, reason == YR_FILE_CANCEL_REFUSED ? "refused" : reason == YR_FILE_CANCEL_LOCKED ? "locked" : "stopped");
     }
 }
 
@@ -365,7 +393,7 @@ static void run(void *arg) {
     yr_xfer *x = arg;
     for (;;) {
         uv_mutex_lock(&x->lock);
-        bool waiting = x->tx.pending_len && !x->writable;
+        bool waiting = (x->tx.pending_len || x->ctl_len) && !x->writable;
         while (!x->stop && !x->head && !x->in_overflow && x->cancel_id == 0 && !x->reset &&
                (waiting || (x->tx.state == TX_IDLE && !x->nq) || x->tx.state == TX_OFFERED)) {
             uv_cond_timedwait(&x->cv, &x->lock, 50000000ull);
@@ -382,9 +410,13 @@ static void run(void *arg) {
         x->cancel_id = 0;
         bool reset = x->reset;
         x->reset = false;
+        bool unhold = x->hold;   /* (the whole queue is taken: room again) */
+        x->hold = false;
         uv_mutex_unlock(&x->lock);
+        if (unhold) hold_apply(x);
         if (reset) {   /* (what came before the channel went is dropped with it: a new offer starts afresh) */
             while (list) { inmsg *n = list->next; free(list); list = n; }
+            x->ctl_len = 0;
             if (x->tx.state != TX_IDLE) tx_end(x, false, "the connection went");
             if (x->rx.on) rx_cancel(x, 0, true, "the connection went");
             continue;
@@ -442,6 +474,12 @@ void yr_xfer_peer_feat(yr_xfer *x, unsigned feat) {
     uv_mutex_unlock(&x->lock);
 }
 
+void yr_xfer_lock(yr_xfer *x, bool locked) {
+    uv_mutex_lock(&x->lock);
+    x->locked = locked;
+    uv_mutex_unlock(&x->lock);
+}
+
 void yr_xfer_accept(yr_xfer *x, unsigned accept) {
     uv_mutex_lock(&x->lock);
     x->accept = accept;
@@ -494,8 +532,11 @@ bool yr_xfer_msg(yr_xfer *x, const yr_msg *m) {
     x->tail = n;
     x->nin++;
     x->inbytes += m->len;
+    bool hold = !x->hold && (x->inbytes > YR_XFER_IN_HOLD || x->nin > YR_XFER_IN_ITEMS / 2);
+    x->hold |= hold;
     uv_cond_signal(&x->cv);
     uv_mutex_unlock(&x->lock);
+    if (hold) hold_apply(x);
     return true;
 }
 

@@ -18,6 +18,16 @@ enum {
 };
 /* argv[0] is the program's path; NULL ends it */
 yr_proc *yr_proc_start(const char *const *argv, int as, char *err, size_t errcap);
+/* the same with the child's standard input and output as a pipe to this process (nothing else inherited but stderr) */
+typedef struct yr_pio yr_pio;
+yr_proc *yr_proc_start_io(const char *const *argv, int as, yr_pio **io, char *err, size_t errcap);
+yr_pio *yr_pio_std(void);        /* the child's end: this process's standard input and output, which nothing else uses then */
+long yr_pio_read(yr_pio *p, void *buf, size_t cap);   /* blocks: the bytes read, 0 at the end, -1 broken */
+int yr_pio_write(yr_pio *p, const void *buf, size_t len);   /* blocks until all is written: 0, or -1 broken */
+void yr_pio_end(yr_pio *p);      /* nothing more is written: the other end reads the end (not while a write runs) */
+void yr_pio_free(yr_pio *p);
+/* this process runs as the system (Windows: SYSTEM; elsewhere root): what touches the person's things is not for it */
+bool yr_proc_is_system(void);
 /* waits up to ms: true when it ended (its exit code in *code) */
 bool yr_proc_wait(yr_proc *p, int ms, int *code);
 unsigned long yr_proc_pid(const yr_proc *p);

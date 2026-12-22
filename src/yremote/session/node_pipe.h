@@ -23,6 +23,7 @@ int yr_npipe_send_frame(yr_npipe *n, uint32_t media, bool key, const void *buf, 
 int yr_npipe_send(yr_npipe *n, uint32_t channel, const void *buf, size_t len);
 void yr_npipe_close_media(yr_npipe *n, uint32_t media);
 void yr_npipe_close_channel(yr_npipe *n, uint32_t channel);
+void yr_npipe_pause_channel(yr_npipe *n, uint32_t channel, bool paused);
 bool yr_npipe_media_stats(yr_npipe *n, uint32_t media, yr_media_stats *s);
 bool yr_npipe_session(yr_npipe *n, uint32_t session, yr_session_info *s);
 void yr_npipe_session_peer(yr_npipe *n, uint32_t session, char *out, size_t cap);
