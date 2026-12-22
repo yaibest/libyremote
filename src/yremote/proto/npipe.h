@@ -72,10 +72,13 @@ bool yr_np_parse(const uint8_t *p, size_t len, yr_np_msg *m);
 size_t yr_np_write(const yr_np_msg *m, uint8_t *out, size_t cap);
 
 /* media stats as the data of a YR_NP_MEDIA_STATS reply (os-independent: node.h's yr_media_stats fields in order) */
-#define YR_NP_STATS_LEN 34          /* (25 before 2026-12-20: no capacity; still read, the capacity then 0) */
+#define YR_NP_STATS_LEN 38          /* (34 before 2026-12-22: no min_rtt; 25 before 2026-12-20: no capacity; both still
+                                     * read, what they lack 0) */
+#define YR_NP_STATS_LEN_V2 34
 #define YR_NP_STATS_LEN_V1 25
-/* v: target, srtt, dropped, fec, delay, jitter, bw_estimate, bw_age_ms; flags: 1 capacity_short, 2 app_limited */
-void yr_np_stats_put(uint8_t out[YR_NP_STATS_LEN], const uint32_t v[8], unsigned flags);
-bool yr_np_stats_get(const uint8_t *p, size_t len, uint32_t v[8], unsigned *flags);
+#define YR_NP_STATS_N 9
+/* v: target, srtt, dropped, fec, delay, jitter, bw_estimate, bw_age_ms, min_rtt; flags: 1 capacity_short, 2 app_limited */
+void yr_np_stats_put(uint8_t out[YR_NP_STATS_LEN], const uint32_t v[YR_NP_STATS_N], unsigned flags);
+bool yr_np_stats_get(const uint8_t *p, size_t len, uint32_t v[YR_NP_STATS_N], unsigned *flags);
 
 #endif

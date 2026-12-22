@@ -374,7 +374,7 @@ bool yr_npipe_media_stats(yr_npipe *n, uint32_t media, yr_media_stats *s) {
     m.op = YR_NP_MEDIA_STATS;
     m.a = media;
     if (!call(n, &m, &r)) return false;
-    uint32_t v[8];
+    uint32_t v[YR_NP_STATS_N];
     unsigned fl = 0;
     bool ok = r.rc == 1 && yr_np_stats_get(r.data, r.len, v, &fl);
     free((void *)r.data);
@@ -388,6 +388,7 @@ bool yr_npipe_media_stats(yr_npipe *n, uint32_t media, yr_media_stats *s) {
     s->fec_recovered = v[3];
     s->peer_delay_avg_ms = v[4];
     s->peer_jitter_ms = v[5];
+    s->min_rtt_ms = v[8];
     s->capacity_short = (fl & 1) != 0;
     return true;
 }

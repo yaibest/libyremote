@@ -405,8 +405,8 @@ static void serve(yr_relay *r, int ci, const yr_np_msg *m) {
         uint8_t d[YR_NP_STATS_LEN];
         bool ok = check(r, ci, K_MEDIA, m->a) && yr_node_media_stats(n, m->a, &s);
         if (!ok) memset(&s, 0, sizeof s);
-        const uint32_t v[8] = { s.target_bytes_s, s.srtt_ms, s.frames_dropped, s.fec_recovered, s.peer_delay_avg_ms,
-                                s.peer_jitter_ms, s.bw_bytes_s, s.bw_age_ms };
+        const uint32_t v[YR_NP_STATS_N] = { s.target_bytes_s, s.srtt_ms, s.frames_dropped, s.fec_recovered,
+                                            s.peer_delay_avg_ms, s.peer_jitter_ms, s.bw_bytes_s, s.bw_age_ms, s.min_rtt_ms };
         yr_np_stats_put(d, v, (s.capacity_short ? 1u : 0u) | (s.app_limited ? 2u : 0u));
         reply(r, ci, m->id, ok ? 1 : 0, 0, 0, 0, d, sizeof d);
         break;

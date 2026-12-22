@@ -29,13 +29,17 @@ static void accept_one(void *u) { acc *a = u; a->p = yr_ipc_accept(a->l); }
 
 /* the media stats over the service's pipe: the new length both ways, the old (25 bytes) still read */
 static void stats_lengths(void) {
-    const uint32_t v[8] = { 125000, 12, 3, 4, 20, 2, 4000000, 1500 };
+    const uint32_t v[YR_NP_STATS_N] = { 125000, 12, 3, 4, 20, 2, 4000000, 1500, 9 };
     uint8_t d[YR_NP_STATS_LEN];
     yr_np_stats_put(d, v, 3);
-    uint32_t got[8];
+    uint32_t got[YR_NP_STATS_N];
     unsigned fl = 0;
     CHECK(yr_np_stats_get(d, sizeof d, got, &fl));
     CHECK(!memcmp(got, v, sizeof v));
+    CHECK_EQ(fl, 3);
+    CHECK(yr_np_stats_get(d, YR_NP_STATS_LEN_V2, got, &fl));   /* (a service before min_rtt: its 34 bytes) */
+    CHECK_EQ(got[6], 4000000);
+    CHECK_EQ(got[8], 0);
     CHECK_EQ(fl, 3);
     CHECK(yr_np_stats_get(d, YR_NP_STATS_LEN_V1, got, &fl));   /* (an older service: its 25 bytes) */
     CHECK_EQ(got[0], 125000);

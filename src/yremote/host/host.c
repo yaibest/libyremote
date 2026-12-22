@@ -1207,6 +1207,9 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
     if (have_si && c->xfer) yr_xfer_rtt(c->xfer, si->rtt_ms);   /* (files give way to the picture) */
     if (!have_ms) return false;
     yr_media_stats ms = *msp;
+    /* the tier by the path's round trip, not one a still screen inflates: few packets, each ACK waits (a 40 ms path
+     * read 60-80 ms while still, the relay's 12 Mbit/s tier, and every new page began there: 2026-12-22) */
+    if (ms.min_rtt_ms && c->rtt_ms > 0 && (int)ms.min_rtt_ms < c->rtt_ms) c->rtt_ms = (int)ms.min_rtt_ms;
     c->target_kbps = ms.target_bytes_s / 125;
     if (ms.frames_dropped != c->libnpf_dropped) yr_ltr_lost(&c->ltr, now);   /* (too old here: a refresh) */
     c->libnpf_dropped = ms.frames_dropped;
@@ -1252,9 +1255,9 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
         if (c->cong_measured && capk > k) k = capk > t.max_kbps ? t.max_kbps : capk;
     }
     if (getenv("YREMOTE_LAB_RATE_LOG"))   /* (the lab: the rate's inputs each tick) */
-        fprintf(stderr, "rate: target %u bw %u age %u%s short %d dropped %u cap %u -> %u kbit/s\n", ms.target_bytes_s / 125,
+        fprintf(stderr, "rate: target %u bw %u age %u%s short %d dropped %u cap %u rtt %u/%u -> %u kbit/s\n", ms.target_bytes_s / 125,
                 ms.bw_bytes_s / 125, ms.bw_age_ms, ms.app_limited ? " app-limited" : "", ms.capacity_short, ms.frames_dropped,
-                c->cap_kbps, k);
+                c->cap_kbps, ms.srtt_ms, ms.min_rtt_ms, k);
     if (getenv("YREMOTE_LAB_RATE_FLOOR")) {   /* (experiment, research/: the encoder's rate held up while the screen is still) */
         uint32_t f = (uint32_t)atoi(getenv("YREMOTE_LAB_RATE_FLOOR"));
         if (k < f) k = f > t.max_kbps ? t.max_kbps : f;

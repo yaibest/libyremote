@@ -218,7 +218,13 @@ yr_node *yr_node_open(const yr_node_cfg *c, char *err, size_t errcap) {
     o.setup = &su;
     o.data_dir = c->data_dir;
     o.role = platform ? NPF_ROLE_NODE : NPF_ROLE_DIRECT;
-    o.overrides = platform ? "remote_admin = off\n" : NULL;
+    /* media_pace (libnpf 0013): frames paced at 2.5 x the bandwidth model while the path shows no queue, not at the
+     * average (at 40 ms RTT a frame waited behind the one before: acked 100-350 ms after it was given, 2026-12-22);
+     * YREMOTE_MEDIA_PACE=N the lab's (0 off) */
+    char ov[96];   /* (read by npf_create: engine_config.c copies the overrides into its conf) */
+    const char *mp = getenv("YREMOTE_MEDIA_PACE");
+    yb_snprintf(ov, sizeof ov, "%smedia_pace = %d\n", platform ? "remote_admin = off\n" : "", mp ? atoi(mp) : 250);
+    o.overrides = ov;
     o.log_level = getenv("YREMOTE_NPF_DEBUG") ? NPF_LEVEL_DEBUG : NPF_LEVEL_WARN;
     o.cb = &cb;
     o.app_name = c->app_name ? c->app_name : "yremote";
@@ -378,6 +384,7 @@ bool yr_node_media_stats(yr_node *n, uint32_t media, yr_media_stats *s) {
     if (npf_media_stats_get(n->n, media, &ms) != NPF_OK) return false;
     s->target_bytes_s = ms.target_rate;
     s->srtt_ms = ms.srtt_ms;
+    s->min_rtt_ms = ms.min_rtt_ms;
     s->frames_dropped = ms.frames_dropped;
     s->fec_recovered = ms.fec_recovered;
     s->tx.total = ms.tx_total_bytes;

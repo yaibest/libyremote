@@ -47,25 +47,27 @@ size_t yr_np_write(const yr_np_msg *m, uint8_t *out, size_t cap) {
     return w.ok ? w.at : 0;
 }
 
-void yr_np_stats_put(uint8_t out[YR_NP_STATS_LEN], const uint32_t v[8], unsigned flags) {
+void yr_np_stats_put(uint8_t out[YR_NP_STATS_LEN], const uint32_t v[YR_NP_STATS_N], unsigned flags) {
     yr_wr w = yr_wr_make(out, YR_NP_STATS_LEN);
     for (int i = 0; i < 6; i++) yr_wr_u32(&w, v[i]);
     yr_wr_u8(&w, (flags & 1) ? 1 : 0);   /* (where version 1 ended: its readers stop here) */
     yr_wr_u32(&w, v[6]);
     yr_wr_u32(&w, v[7]);
-    yr_wr_u8(&w, (uint8_t)(flags >> 1));
+    yr_wr_u8(&w, (uint8_t)(flags >> 1));   /* (where version 2 ended) */
+    yr_wr_u32(&w, v[8]);
 }
 
-bool yr_np_stats_get(const uint8_t *p, size_t len, uint32_t v[8], unsigned *flags) {
-    if (len != YR_NP_STATS_LEN && len != YR_NP_STATS_LEN_V1) return false;
+bool yr_np_stats_get(const uint8_t *p, size_t len, uint32_t v[YR_NP_STATS_N], unsigned *flags) {
+    if (len != YR_NP_STATS_LEN && len != YR_NP_STATS_LEN_V2 && len != YR_NP_STATS_LEN_V1) return false;
     yr_rd r = yr_rd_make(p, len);
     for (int i = 0; i < 6; i++) v[i] = yr_rd_u32(&r);
     *flags = yr_rd_u8(&r) ? 1u : 0u;
-    v[6] = v[7] = 0;
-    if (len == YR_NP_STATS_LEN) {
+    v[6] = v[7] = v[8] = 0;
+    if (len >= YR_NP_STATS_LEN_V2) {
         v[6] = yr_rd_u32(&r);
         v[7] = yr_rd_u32(&r);
         *flags |= (unsigned)(yr_rd_u8(&r) & 1) << 1;
     }
+    if (len == YR_NP_STATS_LEN) v[8] = yr_rd_u32(&r);
     return r.ok;
 }

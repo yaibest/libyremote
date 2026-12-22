@@ -105,6 +105,7 @@ typedef struct {
     yr_tx_bytes tx;
     uint32_t target_bytes_s;       /* what the congestion control lets the session send */
     uint32_t srtt_ms, frames_dropped, fec_recovered, peer_delay_avg_ms, peer_jitter_ms;
+    uint32_t min_rtt_ms;           /* the lowest lately (libnpf's); 0 not known (an older service's pipe) */
     bool capacity_short;
     /* the path's bottleneck as the congestion control measured it (wire bytes/s, 0 none): kept while this side sends
      * less (app_limited), what a burst after a still screen can start at (the host's rate: capacity_kbps) */
