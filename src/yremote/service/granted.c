@@ -7,6 +7,7 @@
 #include "yremote/os/clipboard.h"
 #include "yremote/os/cursor.h"
 #include "yremote/os/inject.h"
+#include "yremote/os/ipc.h"
 #include "yremote/os/net.h"
 #include "yremote/os/time.h"
 #include "yremote/proto/grant.h"
@@ -40,6 +41,12 @@ static struct {
     char *clip_in;
     size_t clip_len;
     int out_fd;
+    /* the service mode: the program's connection on grants_pipe (its reader thread owns it); the lines for it, written
+     * by its writer thread (no write under the lock) */
+    bool ipc_mode;
+    char *wq[OUT_LINES];
+    int nwq;
+    uv_cond_t wcv;
 } G;
 
 static void push(char **q, int *n, int cap, char *line) {   /* (under G.lock) the newest kept; full: the oldest goes */
@@ -76,7 +83,94 @@ static void reader(void *arg) {
     uv_mutex_unlock(&G.lock);
 }
 
+/* ---- the service mode's pipe: a connection at a time, read here, written by its own writer thread ---- */
+
+typedef struct { yr_ipc *p; bool dead; } wjob;
+static void writer(void *arg) {
+    wjob *w = arg;
+    for (;;) {
+        uv_mutex_lock(&G.lock);
+        while (!w->dead && !G.nwq) uv_cond_wait(&G.wcv, &G.lock);
+        char *line = NULL;
+        if (G.nwq) { line = G.wq[0]; memmove(G.wq, G.wq + 1, sizeof *G.wq * (size_t)(G.nwq - 1)); G.nwq--; }
+        bool dead = w->dead;
+        uv_mutex_unlock(&G.lock);
+        if (line) {
+            size_t n = strlen(line);
+            if (yr_ipc_write(w->p, line, n) != 0) dead = true;
+            memset(line, 0, n);
+            free(line);
+        }
+        if (dead && !line) return;
+    }
+}
+
+static void pipe_reader(void *arg) {
+    yr_ipc_listener *l = arg;
+    for (;;) {
+        yr_ipc *p = yr_ipc_accept(l);
+        if (!p) break;   /* (stopped: the process ends) */
+        fprintf(stderr, "yremote granted host: a program connected (pid %lu)\n", yr_ipc_peer_pid(p));
+        bool checked = false;   /* (who it is: only once it has written -- Windows impersonates a pipe's client only after a read) */
+        uv_mutex_lock(&G.lock);
+        for (int i = 0; i < G.nwq; i++) free(G.wq[i]);   /* (lines for the last program: not this one's) */
+        G.nwq = 0;
+        uv_mutex_unlock(&G.lock);
+        wjob w = { p, false };
+        uv_thread_t wt;
+        bool writing = false;   /* (its writer only once it is known to be the program: nothing goes to another) */
+        char buf[YR_GRANT_MSG_MAX + 2];
+        size_t len = 0;
+        bool skipping = false;
+        char c;
+        while (yr_ipc_read(p, &c, 1) == 0) {   /* (a byte at a time: lines of a few hundred bytes, a few a minute) */
+            if (!checked) {
+                if (!yr_ipc_peer_is_admin(p) && !yr_ipc_peer_ok(p)) {   /* (another user: never a grant) */
+                    fprintf(stderr, "yremote granted host: refused: the program is not an administrator's (pid %lu)\n", yr_ipc_peer_pid(p));
+                    break;
+                }
+                checked = true;
+                fprintf(stderr, "yremote granted host: the program is an administrator's: taken\n");
+                uv_thread_create(&wt, writer, &w);
+                writing = true;
+            }
+            if (c == '\n') {
+                if (!skipping && len) {
+                    uv_mutex_lock(&G.lock);
+                    push(G.in, &G.nin, IN_LINES, yb_strndup(buf, len));
+                    uv_mutex_unlock(&G.lock);
+                }
+                len = 0;
+                skipping = false;
+            } else if (!skipping) {
+                if (len == YR_GRANT_MSG_MAX) { skipping = true; len = 0; continue; }
+                buf[len++] = c;
+            }
+        }
+        fprintf(stderr, "yremote granted host: the program's connection ended\n");
+        uv_mutex_lock(&G.lock);
+        w.dead = true;
+        uv_cond_signal(&G.wcv);
+        uv_mutex_unlock(&G.lock);
+        yr_ipc_shutdown(p);
+        if (writing) uv_thread_join(&wt);
+        yr_ipc_close(p);
+        memset(buf, 0, sizeof buf);
+    }
+}
+
 static void say(const char *line, size_t n) {   /* (the loop's thread) a line out; a program gone: dropped */
+    if (G.ipc_mode) {   /* (to the writer thread of the program's connection: none now, dropped by it) */
+        char *s = yb_malloc(n + 2);
+        memcpy(s, line, n);
+        s[n] = '\n';
+        s[n + 1] = 0;
+        uv_mutex_lock(&G.lock);
+        push(G.wq, &G.nwq, OUT_LINES, s);
+        uv_cond_signal(&G.wcv);
+        uv_mutex_unlock(&G.lock);
+        return;
+    }
     char *s = yb_malloc(n + 1);
     memcpy(s, line, n);
     s[n] = '\n';
@@ -180,7 +274,7 @@ static void ask(yr_host *h, const yr_granted_opts *o, const yr_gask *a) {
         w->give.has_psk = true;
     }
     bool online = false;
-    w->give.number = o->platform_json ? yr_node_number(yr_host_node(h), &online) : 0;
+    w->give.number = o->platform_json || o->pipe ? yr_node_number(yr_host_node(h), &online) : 0;   /* (the service's node: its own platform) */
     yr_host_grant(h, &g);
     memset(&g, 0, sizeof g);
     if (w->give.number && online) {
@@ -201,7 +295,7 @@ static void ask(yr_host *h, const yr_granted_opts *o, const yr_gask *a) {
         if (PW.code[0]) yb_snprintf(w->give.code, sizeof w->give.code, "%s", PW.code);
     } else w->give.number = 0;
     if (w->give.number) { give_done(w); return; }
-    on_share(w, NULL, o->platform_json ? "platform" : "off");   /* (no code: the direct way alone, or why not) */
+    on_share(w, NULL, o->platform_json || o->pipe ? "platform" : "off");   /* (no code: the direct way alone, or why not) */
 }
 
 static int tell_viewers(yr_host *h, char *last, size_t cap) {   /* the viewers now */
@@ -226,6 +320,8 @@ static int tell_viewers(yr_host *h, char *last, size_t cap) {   /* the viewers n
 int yr_granted_run(const yr_granted_opts *o) {
     memset(&G, 0, sizeof G);
     uv_mutex_init(&G.lock);
+    uv_cond_init(&G.wcv);
+    G.ipc_mode = o->grants_pipe != NULL;
     G.out_fd = o->out_fd >= 0 ? o->out_fd : 1;
     static int in_fd;
     in_fd = o->in_fd >= 0 ? o->in_fd : 0;
@@ -237,6 +333,7 @@ int yr_granted_run(const yr_granted_opts *o) {
     hc.node.platform_json = o->platform_json;
     hc.node.platform_len = o->platform_len;
     hc.node.app_name = o->app_name;
+    hc.node.pipe = o->pipe;   /* (the service mode: its instance; the platform's and the direct port's are the service's) */
     static char name[128];
     yr_host_name(name, sizeof name);
     hc.name = name;
@@ -259,7 +356,13 @@ int yr_granted_run(const yr_granted_opts *o) {
         return 1;
     }
     uv_thread_t rt;
-    uv_thread_create(&rt, reader, &in_fd);   /* (not joined: it may sit in read() until the process ends) */
+    yr_ipc_listener *gl = NULL;
+    if (o->grants_pipe) {
+        char err2[200] = "";
+        gl = yr_ipc_listen_users(o->grants_pipe, err2, sizeof err2);
+        if (!gl) fprintf(stderr, "yremote granted host: the grants' pipe %s: %s\n", o->grants_pipe, err2);
+        else uv_thread_create(&rt, pipe_reader, gl);
+    } else uv_thread_create(&rt, reader, &in_fd);   /* (not joined: it may sit in read() until the process ends) */
     int64_t seen = yr_clip_count(), ours = seen;
     int kind = -1;
     uint64_t last_clip = 0, last_v = 0;
@@ -290,7 +393,7 @@ int yr_granted_run(const yr_granted_opts *o) {
             }
             free(in[i]);
         }
-        if (done || yr_service_stopping()) break;
+        if (done || yr_service_stopping() || (o->pipe && yr_node_lost(yr_host_node(h)))) break;   /* (the service went away) */
         int ck = yr_cursor_kind();
         if (ck != kind) { kind = ck; yr_host_cursor(h, ck); }
         if (clip) { ours = seen = yr_clip_set_text(clip, clip_len); free(clip); }
@@ -308,12 +411,15 @@ int yr_granted_run(const yr_granted_opts *o) {
         if (now - last_v >= 1000000u) {
             last_v = now;
             int nv = tell_viewers(h, last_viewers, sizeof last_viewers);
-            if (o->platform_json && nv == 0) pw_retire(h);
+            if ((o->platform_json || o->pipe) && nv == 0) pw_retire(h);
         }
     }
     yr_host_close(h);
     if (!o->source) yr_source_free(hc.source);
+    if (gl) { yr_ipc_listener_stop(gl); uv_thread_join(&rt); yr_ipc_listener_free(gl); }
     uv_mutex_lock(&G.lock);
+    for (int i = 0; i < G.nwq; i++) free(G.wq[i]);
+    G.nwq = 0;
     for (int i = 0; i < G.nin; i++) free(G.in[i]);
     for (int i = 0; i < G.nout; i++) free(G.out[i]);
     G.nin = G.nout = 0;

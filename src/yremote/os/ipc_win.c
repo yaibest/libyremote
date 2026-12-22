@@ -8,6 +8,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <sddl.h>
 
 #include <stdlib.h>
@@ -239,7 +241,13 @@ bool yr_ipc_peer_is_admin(yr_ipc *p) {
             TOKEN_LINKED_TOKEN lt;
             DWORD rl = 0;
             if (GetTokenInformation(tok, TokenLinkedToken, &lt, sizeof lt, &rl)) {
-                admin = CheckTokenMembership(lt.LinkedToken, sidbuf, &member) && member;
+                /* (read by SYSTEM, the linked token is a primary one: CheckTokenMembership wants an impersonation token,
+                 * duplicated as the first; without it an administrator's unelevated window was never one, 2026-12-22) */
+                HANDLE dup2 = NULL;
+                if (DuplicateToken(lt.LinkedToken, SecurityIdentification, &dup2)) {
+                    admin = CheckTokenMembership(dup2, sidbuf, &member) && member;
+                    CloseHandle(dup2);
+                } else admin = CheckTokenMembership(lt.LinkedToken, sidbuf, &member) && member;
                 CloseHandle(lt.LinkedToken);
             }
         }

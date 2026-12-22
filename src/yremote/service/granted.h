@@ -29,6 +29,12 @@ typedef struct {
     int in_fd, out_fd;            /* the program's messages (in: asks, drops; out: gives, viewers); -1: standard in/out */
     struct yr_source *source;     /* NULL: the screen */
     const char *app_name;         /* the node's (libnpf's app_name); NULL "yremote" */
+    /* the service mode (service.h: a session process of the system's service): the node over the service's pipe (its
+     * direct port and key are the service's: direct_port and psk say them for the gives), and the program's messages
+     * on a local pipe of their own (grants_pipe, yr_ipc_listen_users) instead of in_fd and out_fd: one program at a
+     * time, an administrator's or the system's (another user's connection is closed at once) */
+    const char *pipe;
+    const char *grants_pipe;
 } yr_granted_opts;
 
 int yr_granted_run(const yr_granted_opts *o);   /* 0 ended, 1 could not start */
