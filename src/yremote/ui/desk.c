@@ -427,7 +427,10 @@ static bool on_grab(void *u, int code, bool down, int mods) { (void)u; return TH
  * once Accessibility is there (asked by the program) */
 static void keygrab_follow(yr_desk *d) {
     double now = (double)yr_now_us() / 1e6;
-    if (!d->grab && now - d->grab_tried > 3 && d->host.app) {
+    /* (started only once there is a session or the program wants it: Windows' grab is a low-level keyboard hook, not one
+     * a program shows remote computers only now and then should carry from its start) */
+    bool needed = yr_desk_count(d) > 0 || (d->host.grab_wanted && d->host.grab_wanted(d->host.u));
+    if (!d->grab && needed && now - d->grab_tried > 3 && d->host.app) {
         d->grab_tried = now;
         d->grab_tried_once = true;
         d->grab = yr_keygrab_start(cui_app_native_window(d->host.app), on_grab, NULL);
