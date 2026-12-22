@@ -1,5 +1,6 @@
 /* A host only grants let in (granted.h). */
 #include "yremote/service/granted.h"
+#include "yremote/service/conf.h"
 #include "yremote/service/service.h"
 #include "yremote/base/yrutil.h"
 #include "yremote/host/host.h"
@@ -441,6 +442,10 @@ int yr_granted_run(const yr_granted_opts *o) {
             int k = yr_gmsg_parse(in[i], strlen(in[i]), &a, NULL, NULL);
             if (k == YR_GMSG_ASK) ask(h, o, &a);
             else if (k == YR_GMSG_CLAIM) { claim(h, in[i], strlen(in[i])); memset(in[i], 0, strlen(in[i])); }
+            else if (k == YR_GMSG_REKEY) {
+                yr_host_set_bye(h, YR_BYE_UPDATE);   /* (this process ends next: its viewers come back, with a new grant) */
+                if (o->rekey_dir && !yr_conf_rekey_ask(o->rekey_dir)) fprintf(stderr, "yremote granted host: the service could not be asked for a new key\n");
+            }
             else if (strstr(in[i], "\"msg\":\"hello\"")) last_viewers[0] = last_node[0] = 0;   /* (a program just connected: told all again) */
             else if (strstr(in[i], "\"msg\":\"drop\"")) {   /* (every viewer: the program's "end it") */
                 yr_host_viewer hv[YR_HOST_CONNS];

@@ -53,7 +53,7 @@ int yr_grants_live(const yr_grants *t, uint64_t now_us);
 
 /* ---- the messages ---- */
 
-enum { YR_GMSG_NONE = 0, YR_GMSG_ASK, YR_GMSG_GIVE, YR_GMSG_VIEWERS, YR_GMSG_NODE, YR_GMSG_CLAIM };
+enum { YR_GMSG_NONE = 0, YR_GMSG_ASK, YR_GMSG_GIVE, YR_GMSG_VIEWERS, YR_GMSG_NODE, YR_GMSG_CLAIM, YR_GMSG_REKEY };
 
 /* ask: the program -> the host process, for one grant */
 typedef struct {
@@ -110,7 +110,7 @@ size_t yr_gask_json(const yr_gask *a, char *out, size_t cap);
 size_t yr_ggive_json(const yr_ggive *g, char *out, size_t cap);
 size_t yr_gviewers_json(const yr_gviewers *v, char *out, size_t cap);
 /* the message's kind (YR_GMSG_*), its fields into the matching one of a / g / v (any may be NULL); NODE and CLAIM: read with
- * their own (above); NONE: not one */
+ * their own (above); REKEY: nothing in it; NONE: not one */
 int yr_gmsg_parse(const char *json, size_t len, yr_gask *a, yr_ggive *g, yr_gviewers *v);
 
 #endif

@@ -135,6 +135,7 @@ void test_proto_grant_msgs(void) {
     CHECK(!yr_gnode_parse(buf, n, &nd2));
     const char *inj = "{\"msg\":\"claim\",\"code\":\"A\\\",\\\"x\"}";   /* (a quote in it: none) */
     CHECK(!yr_gclaim_parse(inj, strlen(inj), &c2) && !c2.code[0]);
+    CHECK_EQ(yr_gmsg_parse("{\"msg\":\"rekey\"}", 15, NULL, NULL, NULL), YR_GMSG_REKEY);
     /* nothing else */
     CHECK_EQ(yr_gmsg_parse("[]", 2, &a2, &g2, &v2), YR_GMSG_NONE);
     CHECK_EQ(yr_gmsg_parse("{\"msg\":\"x\"}", 11, &a2, &g2, &v2), YR_GMSG_NONE);

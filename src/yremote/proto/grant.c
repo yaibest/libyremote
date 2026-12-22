@@ -231,6 +231,7 @@ int yr_gmsg_parse(const char *json, size_t len, yr_gask *a, yr_ggive *g, yr_gvie
         }
     } else if (m && !strcmp(m, "node")) kind = YR_GMSG_NODE;
     else if (m && !strcmp(m, "claim")) kind = YR_GMSG_CLAIM;
+    else if (m && !strcmp(m, "rekey")) kind = YR_GMSG_REKEY;
     yyjson_doc_free(doc);
     return kind;
 }

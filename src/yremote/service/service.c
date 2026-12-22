@@ -99,8 +99,8 @@ static void slog(const char *fmt, ...) {
     va_end(ap);
 }
 
-int yr_service_run(const yr_service_opts *o) {
-    uv_once(&S.once, s_init);
+#define SVC_AGAIN 2   /* ended to come up with a new direct key */
+static int service_once(const yr_service_opts *o) {
     if (o->system_only && yr_dir_lock_system(o->dir) != 0) { slog("cannot lock the folder %s to the system", o->dir); return 1; }
     yr_conf c;
     if (!yr_conf_load(o->dir, &c)) { slog("cannot use the folder %s", o->dir); return 1; }
@@ -151,7 +151,9 @@ int yr_service_run(const yr_service_opts *o) {
     int si = 0;
     uint64_t paused_until = 0, last_status = yr_now_us();
     uint32_t console = yr_console_session();
+    bool again = false;
     while (!stopping()) {
+        if ((again = yr_conf_rekey_take(o->dir))) { slog("a new direct key: every session ends"); break; }
         uint64_t now = yr_now_us();
         if (o->spawn_agent) {
             int code = 0;
@@ -216,5 +218,13 @@ int yr_service_run(const yr_service_opts *o) {
     if (ul) { yr_ipc_listener_stop(ul); uv_thread_join(&uat); yr_ipc_listener_free(ul); }
     yr_relay_close(relay);
     yr_conf_free(&c);
-    return 0;
+    uv_mutex_destroy(&child_lock);
+    return again ? SVC_AGAIN : 0;
+}
+
+int yr_service_run(const yr_service_opts *o) {
+    uv_once(&S.once, s_init);
+    int rc;
+    while ((rc = service_once(o)) == SVC_AGAIN && !stopping()) {}
+    return rc == SVC_AGAIN ? 0 : rc;
 }

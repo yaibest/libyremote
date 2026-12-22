@@ -27,6 +27,11 @@ typedef struct {
 /* reads dir (made when missing), making the direct key when there is none. false when dir cannot be made */
 bool yr_conf_load(const char *dir, yr_conf *c);
 void yr_conf_free(yr_conf *c);
+/* a new direct key: asked by the session process (a mark in dir, the service's own folder), done by the service within
+ * its next pass (yr_conf_rekey_take: the key's file gone, true; yr_conf_load makes another) */
+bool yr_conf_rekey_ask(const char *dir);
+bool yr_conf_rekey_take(const char *dir);
+
 /* the access password: a new salt, its key into <dir>/access (written aside, renamed), and into c when given */
 bool yr_conf_set_password(const char *dir, const char *pw, size_t len, yr_conf *c);
 

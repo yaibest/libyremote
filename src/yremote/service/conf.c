@@ -98,6 +98,24 @@ void yr_conf_agent_pipe(const char *dir, char *out, size_t cap) {
 #endif
 }
 
+bool yr_conf_rekey_ask(const char *dir) {
+    char p[1100];
+    yb_snprintf(p, sizeof p, "%s/rekey", dir);
+    FILE *f = yr_fopen(p, "wb");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+bool yr_conf_rekey_take(const char *dir) {
+    char p[1100], k[1100];
+    yb_snprintf(p, sizeof p, "%s/rekey", dir);
+    if (!yr_exists(p)) return false;
+    yb_snprintf(k, sizeof k, "%s/direct-key", dir);
+    yr_remove(k);   /* (the key first: ended between the two, the mark is still there and it is done again) */
+    yr_remove(p);
+    return !yr_exists(p);   /* (a mark that will not go: not for ever again) */
+}
+
 bool yr_conf_set_password(const char *dir, const char *pw, size_t len, yr_conf *c) {
     uint8_t salt[YR_SALT], key[YR_PWKEY];
     yr_random(salt, sizeof salt);
