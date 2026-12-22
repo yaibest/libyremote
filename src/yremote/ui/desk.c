@@ -271,18 +271,18 @@ void yr_desk_front_set(yr_desk *d, int i) {
 static void take_cfg(yr_desk *d, int slot, const yr_viewer_cfg *vc) {
     yr_desk_conn *c = &d->conns[slot];
     if (&c->vc != vc) c->vc = *vc;
-    if (vc->node.data_dir && vc->node.data_dir != c->s_dir) { yb_snprintf(c->s_dir, sizeof c->s_dir, "%s", vc->node.data_dir); }
-    if (vc->node.data_dir) c->vc.node.data_dir = c->s_dir;
-    if (vc->direct_host && vc->direct_host != c->s_host) yb_snprintf(c->s_host, sizeof c->s_host, "%s", vc->direct_host);
-    if (vc->direct_host) c->vc.direct_host = c->s_host;
-    if (vc->psk && vc->psk != c->s_psk) memcpy(c->s_psk, vc->psk, 32);
-    if (vc->psk) c->vc.psk = c->s_psk;
-    if (vc->access_password && vc->access_password != c->s_access) yb_snprintf(c->s_access, sizeof c->s_access, "%s", vc->access_password);
-    c->vc.access_password = vc->access_password ? c->s_access : NULL;
-    if (vc->grant && vc->grant != c->s_grant) yb_snprintf(c->s_grant, sizeof c->s_grant, "%.64s", vc->grant);
-    c->vc.grant = vc->grant ? c->s_grant : NULL;
-    if (vc->password && vc->password != c->s_password) yb_snprintf(c->s_password, sizeof c->s_password, "%s", vc->password);
-    c->vc.password = vc->password ? c->s_password : NULL;
+    if (vc->node.data_dir && vc->node.data_dir != c->own_dir) { yb_snprintf(c->own_dir, sizeof c->own_dir, "%s", vc->node.data_dir); }
+    if (vc->node.data_dir) c->vc.node.data_dir = c->own_dir;
+    if (vc->direct_host && vc->direct_host != c->own_host) yb_snprintf(c->own_host, sizeof c->own_host, "%s", vc->direct_host);
+    if (vc->direct_host) c->vc.direct_host = c->own_host;
+    if (vc->psk && vc->psk != c->own_psk) memcpy(c->own_psk, vc->psk, 32);
+    if (vc->psk) c->vc.psk = c->own_psk;
+    if (vc->access_password && vc->access_password != c->own_access) yb_snprintf(c->own_access, sizeof c->own_access, "%s", vc->access_password);
+    c->vc.access_password = vc->access_password ? c->own_access : NULL;
+    if (vc->grant && vc->grant != c->own_grant) yb_snprintf(c->own_grant, sizeof c->own_grant, "%.64s", vc->grant);
+    c->vc.grant = vc->grant ? c->own_grant : NULL;
+    if (vc->password && vc->password != c->own_password) yb_snprintf(c->own_password, sizeof c->own_password, "%s", vc->password);
+    c->vc.password = vc->password ? c->own_password : NULL;
     c->vc.hooks.file = conn_file;
     c->vc.hooks.picture = conn_picture;
     c->vc.hooks.state = conn_state;
@@ -301,8 +301,8 @@ static void open_slot(yr_desk *d, int slot) {
     c->view.v = c->v;
     if (!c->v) { c->state = YR_VS_CLOSED; yb_snprintf(c->why, sizeof c->why, "%s", err); }
     /* (a code and a grant are used once: the keys are pinned now, or a new grant comes) */
-    memset(c->s_password, 0, sizeof c->s_password);
-    memset(c->s_grant, 0, sizeof c->s_grant);
+    memset(c->own_password, 0, sizeof c->own_password);
+    memset(c->own_grant, 0, sizeof c->own_grant);
     c->vc.password = NULL;
     c->vc.grant = NULL;
 }
@@ -375,10 +375,10 @@ int yr_desk_add_display(yr_desk *d, int i, int display) {
     take_cfg(d, slot, &o->vc);
     /* (its own libnpf folder, a copy of the first's: the same keys pinned; direct keys need nothing more) */
     char dir[1100];
-    yb_snprintf(dir, sizeof dir, "%s~%d", o->s_dir[0] ? o->s_dir : ".", slot);
-    if (o->s_dir[0] && !yr_exists(dir)) yr_copy_tree(o->s_dir, dir, 0);
-    yb_snprintf(c->s_dir, sizeof c->s_dir, "%s", dir);
-    c->vc.node.data_dir = c->s_dir;
+    yb_snprintf(dir, sizeof dir, "%s~%d", o->own_dir[0] ? o->own_dir : ".", slot);
+    if (o->own_dir[0] && !yr_exists(dir)) yr_copy_tree(o->own_dir, dir, 0);
+    yb_snprintf(c->own_dir, sizeof c->own_dir, "%s", dir);
+    c->vc.node.data_dir = c->own_dir;
     c->vc.password = NULL;
     open_slot(d, slot);
     yr_desk_front_set(d, slot);
@@ -392,8 +392,8 @@ void yr_desk_close(yr_desk *d, int i) {
     if (c->v) yr_viewer_close(c->v);
     yr_remote_view_free(&c->view, cui_app_ui(NULL));
     c->used = false;
-    memset(c->s_psk, 0, sizeof c->s_psk);
-    memset(c->s_access, 0, sizeof c->s_access);
+    memset(c->own_psk, 0, sizeof c->own_psk);
+    memset(c->own_access, 0, sizeof c->own_access);
     if (d->front == i) {
         d->front = -1;
         for (int k = 0; k < YR_DESK_CONNS; k++) if (d->conns[k].used) { yr_desk_front_set(d, k); break; }

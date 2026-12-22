@@ -64,9 +64,9 @@ typedef struct {
     bool demo;
     int demo_rtt, demo_path, demo_look;
     double demo_live_at;
-    /* (the slot's copies of vc's strings) */
-    char s_dir[1100], s_host[128], s_access[128], s_grant[65], s_password[128];
-    uint8_t s_psk[32];
+    /* (the slot's copies of vc's strings: own_*, as s_host is a Windows macro, winsock's in_addr) */
+    char own_dir[1100], own_host[128], own_access[128], own_grant[65], own_password[128];
+    uint8_t own_psk[32];
 } yr_desk_conn;
 
 struct yr_desk;
