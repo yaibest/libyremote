@@ -52,7 +52,8 @@ enum {
     YR_NP_EV_MEDIA_CLOSED,  /* a media */
     YR_NP_EV_SERVICE_END,   /* a service */
     YR_NP_EV_CONF,          /* the first message after attaching: f1 has a password, data salt (16) + key (32); a the owner's
-                             * devices need none; b 1: this service tells what it sent (YR_NP_EV_SENT) */
+                             * devices need none; b 1: this service tells what it sent (YR_NP_EV_SENT); c the tools opened here (YR_PERM_*),
+                             * d 1: ports into the local network too */
     YR_NP_EV_ANSWERED,      /* a service, rc, b channel, data the host's body */
     YR_NP_EV_CHANNEL_OPEN,  /* a session, b service, c channel, d tag */
     YR_NP_EV_MEDIA_OPEN,    /* a session, b service, c media, d tag */

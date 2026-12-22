@@ -200,7 +200,32 @@ static void conn_welcome(void *u, const yr_welcome *w) {
     c->view.host_os = w->os;   /* (the key mapping's "auto": a byte, read by the UI thread) */
     uv_mutex_lock(&h->d->lock);   /* (the UI reads the name: libnpf's thread writes it once) */
     if (w->name[0]) yb_snprintf(c->name, sizeof c->name, "%s", w->name);
+    c->grant = w->grant;
     uv_mutex_unlock(&h->d->lock);
+    yb_wake_ui();
+}
+
+/* the permissions named, for people: "control, files" */
+void yr_desk_perms_text(char *out, size_t cap, unsigned perms) {
+    static const struct { unsigned bit; int s; } m[] = { { YR_PERM_CONTROL, YRD_p_control }, { YR_PERM_CLIP, YRD_p_clip },
+        { YR_PERM_FILE, YRD_p_file }, { YR_PERM_AUDIO, YRD_p_audio }, { YR_PERM_LOGIN, YRD_p_login }, { YR_PERM_FS, YRD_p_fs },
+        { YR_PERM_TERM, YRD_p_term }, { YR_PERM_FWD, YRD_p_fwd }, { YR_PERM_PRIVACY, YRD_p_privacy }, { YR_PERM_POWER, YRD_p_power } };
+    size_t o = 0;
+    out[0] = 0;
+    for (size_t i = 0; i < YR_COUNT(m) && o + 1 < cap; i++)
+        if (perms & m[i].bit) o += (size_t)yb_snprintf(out + o, cap - o, "%s%s", o ? YRD_S(YRD_p_sep) : "", YRD_S(m[i].s));
+}
+
+static void conn_perms(void *u, unsigned grant) {   /* (the host's person took some back: said on the page, the entries follow) */
+    hook_u *h = u;
+    yr_desk_conn *c = &h->d->conns[h->slot];
+    char w[160];
+    uv_mutex_lock(&h->d->lock);
+    yr_desk_perms_text(w, sizeof w, c->grant & ~grant);
+    c->grant = grant;
+    if (w[0]) { YRD_F(c->file_line, sizeof c->file_line, YRD_taken_back, KIT_TS("what", w)); c->file_pct = -1; }
+    uv_mutex_unlock(&h->d->lock);
+    c->view.control = (grant & YR_PERM_CONTROL) != 0;
     yb_wake_ui();
 }
 
@@ -305,6 +330,7 @@ static void take_cfg(yr_desk *d, int slot, const yr_viewer_cfg *vc) {
     c->vc.name = vc->name ? c->own_name : NULL;
     c->vc.hooks.file = conn_file;
     c->vc.ask_files = true;
+    c->vc.hooks.perms = conn_perms;
     c->vc.hooks.picture = conn_picture;
     c->vc.hooks.state = conn_state;
     c->vc.hooks.welcome = conn_welcome;

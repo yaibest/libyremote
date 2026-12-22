@@ -124,10 +124,8 @@ int yr_agent_run_as(const char *dir, const char *pipe, yr_source *src, int mode)
     hc.hooks.clip = agent_clip;
     hc.trust_owner = true;
     hc.screen_check = !src;
-    hc.has_password = c.has_pw;
-    hc.owner_free = c.owner_free;
-    memcpy(hc.pw_salt, c.pw_salt, sizeof hc.pw_salt);
-    memcpy(hc.pw_key, c.pw_key, sizeof hc.pw_key);
+    hc.access = c.acc;
+    hc.login = true;
     hc.log_path = readable ? c.log_path : NULL;
     /* (macOS: the session process is the person's, root's folder is not for it: their own) */
     static char limits[1200];
@@ -144,9 +142,8 @@ int yr_agent_run_as(const char *dir, const char *pipe, yr_source *src, int mode)
         yr_conf_free(&c);
         return 1;
     }
-    bool has = false, owner_free = false;
-    uint8_t salt[16], key[32];
-    if (yr_node_pipe_conf(yr_host_node(h), &has, salt, key, &owner_free)) yr_host_set_access(h, has, salt, key, owner_free);   /* (the service's) */
+    yr_access_conf ac;
+    if (yr_node_pipe_conf(yr_host_node(h), &ac)) yr_host_set_access(h, &ac);   /* (the service's) */
     else if (!readable) fprintf(stderr, "yremote agent: no settings from the service, none readable: unattended refused\n");
     yr_node_pipe_release(yr_host_node(h));
     int64_t seen = yr_clip_count(), ours = seen;

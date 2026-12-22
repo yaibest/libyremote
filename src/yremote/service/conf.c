@@ -3,10 +3,71 @@
 #include "yremote/base/yrutil.h"
 #include "yremote/os/files.h"
 #include "yremote/os/net.h"
+#include "yremote/proto/caps.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+void yr_conf_access_load(const char *dir, yr_access_conf *a, bool *pw_old) {
+    char p[1100], t[2 * (YR_SALT + YR_PWKEY) + 4] = "";
+    memset(a, 0, sizeof *a);
+    *pw_old = false;
+    yb_snprintf(p, sizeof p, "%s/access", dir);
+    FILE *f = yr_fopen(p, "rb");
+    if (f) {
+        size_t n = fread(t, 1, sizeof t - 1, f);
+        fclose(f);
+        a->has_password = n >= 2 * (YR_SALT + YR_PWKEY) && yr_hex_get(t, 2 * YR_SALT, a->pw_salt, YR_SALT) &&
+                          yr_hex_get(t + 2 * YR_SALT, 2 * YR_PWKEY, a->pw_key, YR_PWKEY);
+        *pw_old = a->has_password && strcmp(t + 2 * (YR_SALT + YR_PWKEY), " 2") != 0;
+    }
+    yb_snprintf(p, sizeof p, "%s/owner-no-password", dir);
+    a->owner_free = yr_exists(p) != 0;
+    yb_snprintf(p, sizeof p, "%s/tools", dir);
+    f = yr_fopen(p, "rb");
+    if (f) {
+        size_t n = fread(t, 1, YR_TOOLS_TEXT - 1, f);
+        fclose(f);
+        t[n] = 0;
+        if (!yr_tools_parse(t, &a->tools, &a->fwd_lan)) { a->tools = 0; a->fwd_lan = false; }   /* (not one of ours: closed) */
+    }
+}
+
+static const struct { const char *word; unsigned bit; bool lan; } TOOL_WORDS[] = {
+    { "fs", YR_PERM_FS, false }, { "term", YR_PERM_TERM, false }, { "fwd", YR_PERM_FWD, false }, { "fwd-lan", YR_PERM_FWD, true },
+    { "privacy", YR_PERM_PRIVACY, false }, { "power", YR_PERM_POWER, false } };
+
+void yr_tools_text(unsigned tools, bool fwd_lan, char out[YR_TOOLS_TEXT]) {
+    size_t o = 0;
+    out[0] = 0;
+    for (size_t i = 0; i < YR_COUNT(TOOL_WORDS); i++)
+        if ((tools & TOOL_WORDS[i].bit) && (TOOL_WORDS[i].bit != YR_PERM_FWD || TOOL_WORDS[i].lan == fwd_lan))
+            o += (size_t)yb_snprintf(out + o, YR_TOOLS_TEXT - o, "%s%s", o ? " " : "", TOOL_WORDS[i].word);
+}
+
+bool yr_tools_parse(const char *text, unsigned *tools, bool *fwd_lan) {
+    *tools = 0;
+    *fwd_lan = false;
+    for (const char *s = text; *s;) {
+        size_t n = strcspn(s, " ,\r\n");
+        size_t i = 0;
+        while (n && i < YR_COUNT(TOOL_WORDS) && (strlen(TOOL_WORDS[i].word) != n || memcmp(TOOL_WORDS[i].word, s, n))) i++;
+        if (n && i == YR_COUNT(TOOL_WORDS)) return false;
+        if (n) { *tools |= TOOL_WORDS[i].bit; *fwd_lan |= TOOL_WORDS[i].lan; }
+        s += n;
+        if (*s) s++;
+    }
+    return true;
+}
+
+bool yr_conf_set_tools(const char *dir, unsigned tools, bool fwd_lan) {
+    char p[1100], t[YR_TOOLS_TEXT];
+    yb_snprintf(p, sizeof p, "%s/tools", dir);
+    yr_tools_text(tools, fwd_lan, t);
+    if (!t[0]) { yr_remove(p); return !yr_exists(p); }
+    return yr_file_replace(p, t, strlen(t));
+}
 
 bool yr_conf_load(const char *dir, yr_conf *c) {
     memset(c, 0, sizeof *c);
@@ -22,22 +83,11 @@ bool yr_conf_load(const char *dir, yr_conf *c) {
         fclose(f);
         if (!c->platform_len) { free(c->platform); c->platform = NULL; }
     }
-    yb_snprintf(p, sizeof p, "%s/access", c->dir);
-    f = yr_fopen(p, "rb");
-    if (f) {
-        char hex[2 * (YR_SALT + YR_PWKEY) + 4] = "";
-        size_t n = fread(hex, 1, sizeof hex - 1, f);
-        fclose(f);
-        c->has_pw = n >= 2 * (YR_SALT + YR_PWKEY) && yr_hex_get(hex, 2 * YR_SALT, c->pw_salt, YR_SALT) &&
-                    yr_hex_get(hex + 2 * YR_SALT, 2 * YR_PWKEY, c->pw_key, YR_PWKEY);
-        c->pw_old = c->has_pw && strcmp(hex + 2 * (YR_SALT + YR_PWKEY), " 2") != 0;
-    }
+    yr_conf_access_load(c->dir, &c->acc, &c->pw_old);
     yb_snprintf(c->log_path, sizeof c->log_path, "%s/sessions.log", c->dir);
     yb_snprintf(c->npf_dir, sizeof c->npf_dir, "%s/host-npf", c->dir);
     yb_snprintf(p, sizeof p, "%s/agent-as-user", c->dir);
     c->agent_as_user = yr_exists(p) != 0;
-    yb_snprintf(p, sizeof p, "%s/owner-no-password", c->dir);
-    c->owner_free = yr_exists(p) != 0;
     yb_snprintf(p, sizeof p, "%s/direct-key", c->dir);
     f = yr_fopen(p, "rb");
     if (f) {
@@ -145,10 +195,10 @@ bool yr_conf_set_password(const char *dir, const char *pw, size_t len, yr_conf *
     strcat(hex, " 2");   /* (made under the rules of yr_pw_weak: one without it is older, pw_old) */
     bool ok = yr_file_replace(p, hex, strlen(hex));
     if (ok && c) {
-        c->has_pw = true;
+        c->acc.has_password = true;
         c->pw_old = false;
-        memcpy(c->pw_salt, salt, sizeof salt);
-        memcpy(c->pw_key, key, sizeof key);
+        memcpy(c->acc.pw_salt, salt, sizeof salt);
+        memcpy(c->acc.pw_key, key, sizeof key);
     }
     return ok;
 }

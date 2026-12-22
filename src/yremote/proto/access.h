@@ -4,6 +4,7 @@
 #define YR_ACCESS_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* the check that decides for a caller, in this order: the first that applies, and no other after it */
 enum {
@@ -25,5 +26,20 @@ typedef struct {
 } yr_access_in;
 
 int yr_access_way(const yr_access_in *in);
+
+/* how this computer is set to be entered: read by the service (service/conf.h), told to the session process with its
+ * pipe's first message, kept by the host engine */
+typedef struct {
+    bool has_password;
+    uint8_t pw_salt[16], pw_key[32];
+    bool owner_free;                /* the owner account's devices need no password */
+    unsigned tools;                 /* YR_PERM_TOOLS bits the person opened here; 0 at first */
+    bool fwd_lan;                   /* YR_PERM_FWD: into the local network too, not only this computer */
+} yr_access_conf;
+
+/* the most a way gives (YR_PERM_*). By this time's way, not by how the device was paired once: someone let in by the
+ * person's yes (a caller on the phone talked them into it, perhaps) never gets the tools or the logon screen.
+ * login: this host reaches the logon screen (it is the service's) */
+unsigned yr_access_max(int way, const yr_access_conf *c, bool login);
 
 #endif

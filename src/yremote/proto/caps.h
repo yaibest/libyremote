@@ -19,7 +19,14 @@
 
 enum {
     YR_PERM_VIEW = 1, YR_PERM_CONTROL = 2, YR_PERM_CLIP = 4, YR_PERM_FILE = 8, YR_PERM_AUDIO = 16, YR_PERM_LOGIN = 32,
-    YR_PERM_ALL = 63
+    YR_PERM_ALL = 63,         /* (what a host gives without its person having opened anything: the tools below are not in it) */
+    /* the remote tools (security.md "权限分项"): off until opened at the host's computer */
+    YR_PERM_FS = 64,          /* browse and manage its disks */
+    YR_PERM_TERM = 128,       /* terminals */
+    YR_PERM_FWD = 256,        /* forward ports to it */
+    YR_PERM_PRIVACY = 512,    /* its screen black while controlled */
+    YR_PERM_POWER = 1024,     /* restart it, shut it down */
+    YR_PERM_TOOLS = 1984
 };
 enum { YR_AUTH_NONE = 0, YR_AUTH_CODE = 1, YR_AUTH_ACCOUNT = 2, YR_AUTH_PASSWORD = 3,
        YR_AUTH_GRANT = 4 };   /* GRANT: proof is a one-time grant's token in hex (proto/grant.h) */
@@ -31,7 +38,13 @@ enum {
     YR_FEAT_LOCK = 4,         /* locks its screen when the session ends (yr_view.lock) */
     YR_FEAT_444 = 8,          /* can send this viewer 4:4:4 (yr_view.chroma) */
     YR_FEAT_SAS = 16,         /* sends Ctrl+Alt+Del (YR_MSG_SAS) */
-    YR_FEAT_ALL = 31
+    /* a host's tools (what it can do at all; whether this viewer may is the grant's) */
+    YR_FEAT_FS = 32,
+    YR_FEAT_TERM = 64,
+    YR_FEAT_FWD = 128,
+    YR_FEAT_PRIVACY = 256,
+    YR_FEAT_POWER = 512,
+    YR_FEAT_ALL = 1023
 };
 
 typedef struct {
@@ -109,6 +122,9 @@ size_t yr_welcome_json(const yr_welcome *w, char *out, size_t cap);
 bool yr_welcome_parse(const char *json, size_t len, yr_welcome *w);
 size_t yr_displays_json(const yr_display *d, int n, char *out, size_t cap);
 bool yr_displays_parse(const char *json, size_t len, yr_display *d, int *n);
+/* YR_MSG_PERMS: what the viewer is granted from now on (only less than before) */
+size_t yr_perms_json(unsigned grant, char *out, size_t cap);
+bool yr_perms_parse(const char *json, size_t len, unsigned *grant);
 size_t yr_view_json(const yr_view *v, char *out, size_t cap);
 bool yr_view_parse(const char *json, size_t len, yr_view *v);
 

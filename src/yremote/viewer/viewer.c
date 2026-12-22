@@ -73,6 +73,8 @@ struct yr_viewer {
     uint16_t want_w, want_h;        /* (under lock) the picture area asked for: yr_viewer_size */
     uint8_t mode;                   /* (under lock) the quality asked for: yr_viewer_mode (YR_Q_*) */
     yr_view_ask ask;                /* (under lock) the control center's: yr_viewer_ask (plans/11 T4, T5) */
+    unsigned grant_now;             /* (under lock) what the host grants: the welcome's, then less (YR_MSG_PERMS) */
+    bool perms_tell;                /* it changed: the hook told after on_main, off the lock */
     unsigned host_feat;             /* (under lock) the welcome's YR_FEAT_* */
     bool stalled;
     bool told;                       /* hooks.state has the state as it is */
@@ -178,6 +180,12 @@ static void reask_later(yr_viewer *v, const char *why) {
     v->reask = true;
     v->reask_at = yr_now_us() + (uint64_t)ms * 1000u;
     set_state(v, YR_VS_CONNECTING, why);
+}
+
+/* files taken only as asked for and given (security-review-2 V11) */
+static void files_accept(yr_viewer *v, unsigned grant) {
+    unsigned g = grant & v->cfg.want;
+    yr_xfer_accept(v->xfer, (g & YR_PERM_FILE ? YR_XFER_ACCEPT_FILES : 0) | (g & YR_PERM_CLIP ? YR_XFER_ACCEPT_CLIP : 0));
 }
 
 /* ---- hooks (libnpf's thread) ---- */
@@ -307,12 +315,12 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
     if (sized) view_send(v);   /* (the picture area said before the channel was there: the host fits to it now) */
     if (ok && v->xfer) {
         yr_xfer_peer_feat(v->xfer, w.feat);   /* (the host takes compressed blocks: the welcome's feat) */
-        unsigned g = w.grant & v->cfg.want;   /* (only what was asked for and given: security-review-2 V11) */
-        yr_xfer_accept(v->xfer, (g & YR_PERM_FILE ? YR_XFER_ACCEPT_FILES : 0) | (g & YR_PERM_CLIP ? YR_XFER_ACCEPT_CLIP : 0));
+        files_accept(v, w.grant);
     }
     if (ok) {
         uv_mutex_lock(&v->lock);
         v->host_feat = w.feat;
+        v->grant_now = w.grant;
         bool asked = v->ask.cap_kbps || v->ask.fps || v->ask.chroma || v->ask.mute || v->ask.lock;
         uv_mutex_unlock(&v->lock);
         if (asked) view_send(v);   /* (asked before the channel was there, or a new service after a reconnect) */
@@ -361,6 +369,12 @@ static int on_main(void *u, const yr_msg *m) {
             v->disp_gen++;
             v->disp_tell = true;
         }
+    }
+    unsigned g;
+    if (m->type == YR_MSG_PERMS && yr_perms_parse((const char *)m->body, m->len, &g)) {   /* (only ever less) */
+        v->grant_now &= g;
+        v->perms_tell = true;
+        files_accept(v, v->grant_now);
     }
     yr_scroll_hint sh;
     if (yr_scroll_hint_get(m, &sh)) v->hint = sh;   /* (under the lock: on_main runs in the hook, which holds it) */
@@ -436,7 +450,11 @@ static void hook_channel_data(void *u, uint32_t channel, const void *buf, size_t
     }
     bool tell = v->disp_tell;
     v->disp_tell = false;
+    bool perms = v->perms_tell;
+    unsigned grant = v->grant_now;
+    v->perms_tell = false;
     uv_mutex_unlock(&v->lock);
+    if (perms && v->cfg.hooks.perms) v->cfg.hooks.perms(v->cfg.hooks.u, grant);
     if (tell && v->cfg.hooks.displays) v->cfg.hooks.displays(v->cfg.hooks.u);
 }
 
@@ -890,6 +908,13 @@ void yr_viewer_ask(yr_viewer *v, const yr_view_ask *a) {
     v->ask = *a;
     uv_mutex_unlock(&v->lock);
     if (!same) view_send(v);
+}
+
+unsigned yr_viewer_grant(yr_viewer *v) {
+    uv_mutex_lock(&v->lock);
+    unsigned g = v->state == YR_VS_LIVE ? v->grant_now : 0;
+    uv_mutex_unlock(&v->lock);
+    return g;
 }
 
 void yr_viewer_ask_get(yr_viewer *v, yr_view_ask *a, unsigned *host_feat) {

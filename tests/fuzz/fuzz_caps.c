@@ -10,5 +10,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) {
     if (yr_welcome_parse(s, n, &w)) { size_t k = yr_welcome_json(&w, out, sizeof out); yr_welcome ww; if (k && !yr_welcome_parse(out, k, &ww)) abort(); }
     yr_view_parse(s, n, &v);
     yr_displays_parse(s, n, ds, &nd);
+    unsigned g;
+    if (yr_perms_parse(s, n, &g)) { size_t k = yr_perms_json(g, out, sizeof out); unsigned g2; if (!k || !yr_perms_parse(out, k, &g2) || g2 != g) abort(); }
     return 0;
 }

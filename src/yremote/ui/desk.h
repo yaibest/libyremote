@@ -58,6 +58,7 @@ typedef struct {
     double rate_t;
     float fps, mbps;
     uint8_t codec, chroma;            /* what the welcome said */
+    unsigned grant;                   /* YR_PERM_*: what the host grants now (d->lock) */
     yr_viewer_cfg vc;                 /* how it was opened (its strings this slot's own, below) */
     bool relayed;                     /* opened again through the relay only, this time */
     int want_display;                 /* that display once live (a tab of its own); -1 none */
@@ -158,6 +159,7 @@ void yr_desk_stats(const yr_desk_conn *c, yr_viewer_stats *st);  /* a session's 
 const char *yr_desk_state_text(const yr_desk_conn *c);
 const char *yr_desk_why_text(const char *why);
 const char *yr_desk_path_text(int path);
+void yr_desk_perms_text(char *out, size_t cap, unsigned perms);   /* YR_PERM_* named: "control, files" */
 /* a file's line for people (sent, received, why not): the page's card, and the program's for its host's files */
 void yr_desk_file_text(char *out, size_t cap, const yr_xfer_ev *e);
 

@@ -117,7 +117,7 @@ static int service_once(const yr_service_opts *o) {
     char err[256] = "";
     yr_relay *relay = yr_relay_open(&nc, err, sizeof err);
     if (!relay) { slog("libnpf: %s", err); yr_conf_free(&c); return 1; }
-    yr_relay_set_conf(relay, c.has_pw, c.pw_salt, c.pw_key, c.owner_free);
+    yr_relay_set_conf(relay, &c.acc);
     char pipe[1100];
     yr_conf_agent_pipe(c.dir, pipe, sizeof pipe);
     uv_mutex_init(&child_lock);

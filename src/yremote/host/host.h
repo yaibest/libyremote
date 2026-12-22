@@ -86,10 +86,9 @@ typedef struct {
                                      * at once ({"why":"screen"}) instead of waiting on the system's prompt */
     bool trust_owner;               /* a caller logged in to this computer's owner account (the platform's) gets in without
                                      * the decide hook: the same person's other computer (plans/08 Y4); with an access
-                                     * password set it gives that too, unless owner_free (security-review-2 V2) */
-    bool owner_free;                /* "my account's devices need no password", off by default */
-    bool has_password;
-    uint8_t pw_salt[16], pw_key[32];
+                                     * password set it gives that too, unless access.owner_free (security-review-2 V2) */
+    yr_access_conf access;          /* the password, the tools opened... (proto/access.h) */
+    bool login;                     /* this host reaches the logon screen (the service's session process): YR_PERM_LOGIN */
     /* the session log (security.md "记录"): one JSON line when a viewer comes and when it goes; NULL none */
     const char *log_path;
     const char *limits_path;        /* the wrong passwords counted (proto/limits.h), over restarts; NULL: in memory only */
@@ -125,15 +124,21 @@ typedef struct {
     char name[64];                   /* its device's name (its hello's) */
     char peer[96];                   /* its number or its key's start, "-" a direct one */
     unsigned grant;                  /* YR_PERM_* */
+    int way;                         /* how it was let in (proto/access.h YR_WAY_*) */
     bool mute, lock;                 /* it asked this computer's speakers muted, its screen locked at the end */
     int seconds;
 } yr_host_viewer;
 int yr_host_viewers(yr_host *h, yr_host_viewer *out, int max);
 void yr_host_drop(yr_host *h, int slot);   /* that viewer's connection ended (at the next tick) */
+/* some of what a viewer was granted taken back (YR_PERM_*; view: the same as yr_host_drop): what is going on stops, it is
+ * told, and the same device does not get it back by coming again within 10 minutes. Nothing gives more */
+void yr_host_revoke(yr_host *h, int slot, unsigned perms);
+/* the remote tools a host here can offer at all (YR_PERM_TOOLS bits), for the settings that open them */
+unsigned yr_host_tools(void);
 /* a file to the first viewer with files granted: 0 when there is none (or no user's process yet) */
 uint32_t yr_host_send_file(yr_host *h, const char *path);
 /* the access password changed (or came late: a session process gets it from the service) */
-void yr_host_set_access(yr_host *h, bool has, const uint8_t salt[16], const uint8_t key[32], bool owner_free);
+void yr_host_set_access(yr_host *h, const yr_access_conf *c);
 /* the reason the viewers are told when the host closes (YR_BYE_UPDATE: they come back; default YR_BYE_HOST) */
 void yr_host_set_bye(yr_host *h, int reason);
 /* this computer's clipboard changed: its text to every viewer with the clipboard granted */

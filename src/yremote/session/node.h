@@ -10,6 +10,8 @@
 #ifndef YR_NODE_H
 #define YR_NODE_H
 
+#include "yremote/proto/access.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -171,7 +173,7 @@ int yr_node_request(yr_node *n, const char *type, const char *json, bool key_pro
 /* a node over the pipe whose service went away (the session process ends) */
 bool yr_node_lost(yr_node *n);
 /* over the pipe: the service's access password settings (the first thing it sends): false when none came */
-bool yr_node_pipe_conf(yr_node *n, bool *has_pw, uint8_t salt[16], uint8_t key[32], bool *owner_free);
+bool yr_node_pipe_conf(yr_node *n, yr_access_conf *out);
 void yr_node_pipe_release(yr_node *n);   /* the hooks held (pipe_hold) start now */
 
 /* a key from a passphrase, for the lab and tests (direct mode): BLAKE2b of it */

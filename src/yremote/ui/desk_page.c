@@ -468,7 +468,7 @@ static void cc_tools(cui_ctx *ui, yr_desk_conn *c) {
     unsigned feat = 0;
     yr_view_ask a;
     yr_viewer_ask_get(c->v, &a, &feat);
-    if (kit_menu_item(ui, YRD_S(YRD_sas), .icon = CUI_ICON_KEYBOARD, .disabled = !(feat & YR_FEAT_SAS) || !c->view.control)) yr_viewer_sas(c->v);
+    if (kit_menu_item(ui, YRD_S(YRD_sas), .icon = CUI_ICON_KEYBOARD, .disabled = !(feat & YR_FEAT_SAS) || !c->view.control || !(c->grant & YR_PERM_LOGIN))) yr_viewer_sas(c->v);
     if (kit_menu_item(ui, YRD_S(YRD_clip_sync), .icon = CUI_ICON_CLIPBOARD, .checked = D->clip_on)) D->clip_on = !D->clip_on;
     if ((D->host.features & YR_DESK_F_SEND_FILE) && D->host.app && kit_menu_item(ui, YRD_S(YRD_send_file), .icon = CUI_ICON_UPLOAD)) {
         char path[1100];

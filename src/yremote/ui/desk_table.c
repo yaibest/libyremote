@@ -2,7 +2,7 @@
 #include "yremote/ui/desk_ids.h"
 
 /* the ids in order (sorted: kit_tr_find searches them) */
-static const char *const names[134] = {
+static const char *const names[146] = {
     "actual",
     "asking",
     "banner",
@@ -81,6 +81,17 @@ static const char *const names[134] = {
     "km-physical",
     "km-physical-d",
     "nav-all",
+    "p-audio",
+    "p-clip",
+    "p-control",
+    "p-file",
+    "p-fs",
+    "p-fwd",
+    "p-login",
+    "p-power",
+    "p-privacy",
+    "p-sep",
+    "p-term",
     "path-none",
     "path-p2p",
     "path-relay",
@@ -123,6 +134,7 @@ static const char *const names[134] = {
     "tab-add-device",
     "tab-add-display",
     "tab-name",
+    "taken-back",
     "try-again",
     "view-only",
     "viewers",
@@ -140,16 +152,16 @@ static const char *const names[134] = {
 };
 
 /* 0 plain text, 1 only $platform in it, 2 other variables */
-static const unsigned char kinds[134] = {
+static const unsigned char kinds[146] = {
     0, 0, 2, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 2, 0, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 2, 0, 0, 0,
-    0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 2, 2, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 
 /* en-US */
-static const char *const t_en_US[134] = {
+static const char *const t_en_US[146] = {
     "1:1",
     "Waiting for the other side to allow it\342\200\246",
     "Being controlled \302\267 \001n\002 connected here",
@@ -228,6 +240,17 @@ static const char *const t_en_US[134] = {
     "As they are",
     "each key as the key it is",
     "All devices",
+    "sound",
+    "clipboard",
+    "control",
+    "files",
+    "file browser",
+    "port forwarding",
+    "logon screen",
+    "restart and shut down",
+    "privacy screen",
+    ", ",
+    "terminal",
     "\342\200\224",
     "Direct",
     "Relay UDP",
@@ -270,6 +293,7 @@ static const char *const t_en_US[134] = {
     "Connect another computer",
     "Display \001n\002 (\001width\002 \303\227 \001height\002) in a new tab",
     "\001name\002 \302\267 Display \001n\002",
+    "Taken back at that computer: \001what\002",
     "Connect again",
     "View",
     "Connected to this computer",
@@ -287,7 +311,7 @@ static const char *const t_en_US[134] = {
 };
 
 /* zh-CN: NULL where it has none (the next table down gives it) */
-static const char *const t_zh_CN[134] = {
+static const char *const t_zh_CN[146] = {
     "1:1",
     "\347\255\211\345\257\271\346\226\271\345\205\201\350\256\270\342\200\246",
     "\350\242\253\346\216\247\344\270\255 \302\267 \346\234\254\346\234\272\346\255\243\350\242\253 \001n\002 \345\217\260\346\216\247\345\210\266",
@@ -366,6 +390,17 @@ static const char *const t_zh_CN[134] = {
     "\345\216\237\346\240\267",
     "\346\257\217\344\270\252\351\224\256\345\217\221\345\256\203\350\207\252\345\267\261",
     "\345\205\250\351\203\250\350\256\276\345\244\207",
+    "\345\243\260\351\237\263",
+    "\345\211\252\350\264\264\346\235\277",
+    "\346\223\215\344\275\234",
+    "\346\224\266\345\217\221\346\226\207\344\273\266",
+    "\346\265\217\350\247\210\346\226\207\344\273\266",
+    "\347\253\257\345\217\243\346\230\240\345\260\204",
+    "\347\231\273\345\275\225\347\225\214\351\235\242",
+    "\351\207\215\345\220\257\345\222\214\345\205\263\346\234\272",
+    "\351\230\262\347\252\245",
+    "\343\200\201",
+    "\347\273\210\347\253\257",
     "\342\200\224",
     "\347\233\264\350\277\236",
     "\344\270\255\350\275\254 UDP",
@@ -408,6 +443,7 @@ static const char *const t_zh_CN[134] = {
     "\350\277\236\346\216\245\346\226\260\350\256\276\345\244\207",
     "\346\230\276\347\244\272\345\261\217 \001n\002\357\274\210\001width\002 \303\227 \001height\002\357\274\211\357\274\214\346\226\260\346\240\207\347\255\276",
     "\001name\002 \302\267 \346\230\276\347\244\272\345\261\217 \001n\002",
+    "\345\257\271\346\226\271\346\224\266\345\233\236\344\272\206\357\274\232\001what\002",
     "\351\207\215\346\226\260\350\277\236\346\216\245",
     "\346\237\245\347\234\213",
     "\346\255\243\345\234\250\350\277\236\347\235\200\346\234\254\346\234\272",
@@ -433,4 +469,4 @@ static const kit_tr_lang langs[] = {
 
 static kit_tr_state state;   /* (i18n.c's: the tables in use, the packs, the text kept) */
 
-const kit_tr_catalog kit_tr_yremote_desk = { "yremote_desk", 134, names, kinds, langs, (int)(sizeof langs / sizeof langs[0]), &state };
+const kit_tr_catalog kit_tr_yremote_desk = { "yremote_desk", 146, names, kinds, langs, (int)(sizeof langs / sizeof langs[0]), &state };

@@ -46,6 +46,8 @@ typedef struct {
     void (*clip)(void *u, const char *text, size_t len);
     /* the host's pointer kind (YR_CK_*); on libnpf's thread */
     void (*cursor)(void *u, int kind);
+    /* the host's person took some of it back (YR_PERM_*: what is left) */
+    void (*perms)(void *u, unsigned grant);
     /* a file's progress, arrival or failure (session/xfer.h), from the files engine's thread */
     void (*file)(void *u, const yr_xfer_ev *e);
     void *u;
@@ -77,6 +79,7 @@ typedef struct yr_viewer yr_viewer;
 yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap);
 void yr_viewer_close(yr_viewer *v);
 int yr_viewer_state(yr_viewer *v);
+unsigned yr_viewer_grant(yr_viewer *v);   /* what the host grants now (YR_PERM_*), 0 before the welcome */
 /* input (any thread): seq and ms are filled in here */
 void yr_viewer_input(yr_viewer *v, yr_input *e);
 void yr_viewer_view(yr_viewer *v, const yr_view *view);

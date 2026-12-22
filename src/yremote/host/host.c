@@ -35,6 +35,8 @@
 #define TICK_US 250000u
 #define PW_TRIES 8                  /* sessions with an access password exchange open (the oldest replaced: it asks again) */
 #define PW_TRY_US 60000000ull       /* an exchange is good for a minute, and for one answer */
+#define TAKEN_N 16
+#define TAKEN_US 600000000ull
 #define LOG_MAX (4u << 20)          /* the session log: past it, the file becomes .old (one kept) */
 #define THUMB_W 640                 /* the scroll estimate's thumbnail (plans/10 X1): 3 screen rows a row at 1080 */
 #define THUMB_H 360
@@ -69,6 +71,7 @@ typedef struct conn {
     uint32_t move_seq;              /* the newest input that placed the pointer (a move, a button with where): an older
                                      * move from the stream is stale and dropped */
     unsigned grant;
+    int way;                        /* YR_WAY_*: how it was let in this time */
     yr_hello hello;
     char dev[YR_DEV_ID];            /* who it is (session/node.h yr_dev_id) */
     char peer[96];                  /* the same for people: its number or its key's start, "-" a direct one */
@@ -141,6 +144,8 @@ struct yr_host {
     uint32_t input_seq;             /* the newest input injected (into the next frames' headers: input to photon) */
     int cursor_kind;
     struct { uint32_t session; yr_pake p; uint64_t at; } pw[PW_TRIES];
+    struct { char dev[YR_DEV_ID]; unsigned perms; uint64_t at; } taken[TAKEN_N];   /* taken back from a device lately
+                                     * (yr_host_revoke), until TAKEN_US after its connection ended; the oldest forgotten */
     yr_refusals refused;            /* what the person said no to lately; under ask_lock */
     uv_mutex_t ask_lock;            /* one question to the person at a time (taken with no other lock) */
     yr_limits limits;               /* how often the password may be tried (under the lock), kept in cfg.limits_path */
@@ -663,8 +668,8 @@ static int on_main(void *u, const yr_msg *m) {
         break;
     }
     case YR_MSG_BYE: c->dead = true; c->why = "the viewer said bye"; break;
-    case YR_MSG_SAS:   /* (plans/11 T3's tools: only one who may control; the service's session process may send it) */
-        if (c->grant & YR_PERM_CONTROL) fprintf(stderr, "yremote host: Ctrl+Alt+Del %s\n", yr_inject_sas() == 0 ? "sent" : "not here");
+    case YR_MSG_SAS:   /* (plans/11 T3's tools: only one who may control and reach the logon screen; the service's session process may send it) */
+        if ((c->grant & YR_PERM_CONTROL) && (c->grant & YR_PERM_LOGIN)) fprintf(stderr, "yremote host: Ctrl+Alt+Del %s\n", yr_inject_sas() == 0 ? "sent" : "not here");
         break;
     case YR_MSG_CLIP_TEXT:
         if ((c->grant & YR_PERM_CLIP) && m->len && m->len <= YR_CLIP_INLINE && yb_utf8_valid((const char *)m->body, m->len) &&
@@ -751,7 +756,7 @@ static unsigned password_check(yr_host *h, conn *c, const yr_session_info *si, c
     if (!wait && open && hello->auth == YR_AUTH_PASSWORD) {
         uint8_t proof[YR_PROOF], confirm[YR_CONFIRM];
         if (yr_hex_get(hello->proof, 2 * YR_PROOF, proof, YR_PROOF) && yr_pake_check(&h->pw[s].p, proof, confirm)) {
-            grant = YR_PERM_VIEW | (hello->want & (YR_PERM_CONTROL | YR_PERM_CLIP | YR_PERM_FILE | YR_PERM_AUDIO));
+            grant = YR_PERM_VIEW | hello->want;   /* (cut to the way's most below: decide_run) */
             yr_hex_put(confirm, YR_CONFIRM, confirm_hex);
             yr_limits_ok(&h->limits, c->dev, wall);
         } else {
@@ -767,11 +772,11 @@ static unsigned password_check(yr_host *h, conn *c, const yr_session_info *si, c
         uint8_t nonce[YR_NONCE], msg[YR_PAKE_MSG];
         yr_random(nonce, sizeof nonce);
         char n[2 * YR_NONCE + 1], sl[2 * YR_SALT + 1], m[2 * YR_PAKE_MSG + 1];
-        if (yr_pake_host(&h->pw[s].p, h->cfg.pw_key, si->bind, nonce, msg)) {
+        if (yr_pake_host(&h->pw[s].p, h->cfg.access.pw_key, si->bind, nonce, msg)) {
             h->pw[s].session = c->session;
             h->pw[s].at = now;
             yr_hex_put(nonce, YR_NONCE, n);
-            yr_hex_put(h->cfg.pw_salt, YR_SALT, sl);
+            yr_hex_put(h->cfg.access.pw_salt, YR_SALT, sl);
             yr_hex_put(msg, YR_PAKE_MSG, m);
             yb_snprintf(why, cap, "{\"why\":\"password\",\"wrong\":%s,\"nonce\":\"%s\",\"salt\":\"%s\",\"pake\":\"%s\"}", wrong ? "true" : "false", n, sl, m);
         }
@@ -972,6 +977,25 @@ static void u_event(void *u, uint16_t uid, const yr_up_event *e) {
 
 static void u_log(void *u, uint16_t uid, const char *line) { (void)u; (void)uid; (void)line; }
 
+/* what was taken back from this device lately (under the lock) */
+static unsigned taken_from(yr_host *h, const char *dev, uint64_t now) {
+    for (int i = 0; i < TAKEN_N; i++)
+        if (h->taken[i].at && !strcmp(h->taken[i].dev, dev)) return now < h->taken[i].at + TAKEN_US ? h->taken[i].perms & ~(unsigned)YR_PERM_VIEW : 0;
+    return 0;
+}
+
+static void taken_note(yr_host *h, const char *dev, unsigned perms, uint64_t now) {
+    int at = 0;
+    for (int i = 0; i < TAKEN_N; i++) {
+        if (h->taken[i].at && !strcmp(h->taken[i].dev, dev)) { at = i; break; }
+        if (h->taken[i].at < h->taken[at].at) at = i;
+    }
+    if (strcmp(h->taken[at].dev, dev) || now >= h->taken[at].at + TAKEN_US) h->taken[at].perms = 0;
+    yb_snprintf(h->taken[at].dev, sizeof h->taken[at].dev, "%s", dev);
+    h->taken[at].perms |= perms;
+    h->taken[at].at = now;
+}
+
 /* the person asked (hooks.decide), one at a time, and not about a device they refused lately: requests that wait their
  * turn meanwhile are refused with it */
 static unsigned ask_person(yr_host *h, const yr_hello *hello, const yr_caller *who) {
@@ -994,7 +1018,7 @@ static void decide_run(void *arg) {
     int way = YR_WAY_NONE;
     if (ok && hello.v == YR_PROTO_VERSION) {
         uv_mutex_lock(&h->lock);
-        yr_access_in in = { h->cfg.grant_only, hello.auth == YR_AUTH_GRANT, h->cfg.has_password, false, h->cfg.owner_free, false };
+        yr_access_in in = { h->cfg.grant_only, hello.auth == YR_AUTH_GRANT, h->cfg.access.has_password, false, h->cfg.access.owner_free, false };
         uv_mutex_unlock(&h->lock);
         yr_session_info osi;
         bool have_osi = yr_node_session(h->node, c->session, &osi);   /* (not under the lock) */
@@ -1024,12 +1048,16 @@ static void decide_run(void *arg) {
             break;
         }
         case YR_WAY_PASSWORD: if (have_osi) grant = password_check(h, c, &osi, &hello, pw_why, sizeof pw_why, confirm); break;
-        case YR_WAY_OWNER: grant = YR_PERM_VIEW | YR_PERM_CONTROL | YR_PERM_CLIP | YR_PERM_FILE | YR_PERM_AUDIO; break;
+        case YR_WAY_OWNER: grant = YR_PERM_VIEW | hello.want; break;
         case YR_WAY_TRUSTED: grant = trusted | YR_PERM_VIEW; break;
         default: grant = ask_person(h, &hello, &who); break;
         }
     }
     grant &= hello.want | YR_PERM_VIEW;
+    uv_mutex_lock(&h->lock);
+    grant &= yr_access_max(way, &h->cfg.access, h->cfg.login) & ~taken_from(h, c->dev, yr_now_us());
+    c->way = way;
+    uv_mutex_unlock(&h->lock);
     /* the codec: both sides' best */
     uint16_t w = 0, hh = 0, fps = 0;
     /* (P2: 4:4:4 keeps coloured text sharp but costs more bits: offered only on a direct path, not through a relay) */
@@ -1167,7 +1195,7 @@ static void decide_run(void *arg) {
         json_esc(hello.name, nm, sizeof nm);
         json_esc(c->peer, pe, sizeof pe);
         log_line(h, "\"event\":\"start\",\"device\":\"%s\",\"peer\":\"%s\",\"name\":\"%s\",\"grant\":%u,\"password\":%s,\"path\":%d", c->dev, pe, nm,
-                 grant, h->cfg.has_password ? "true" : "false", c->path);
+                 grant, h->cfg.access.has_password ? "true" : "false", c->path);
         uv_mutex_lock(&h->lock);
         c->live_since_us = yr_now_us();
         uv_mutex_unlock(&h->lock);
@@ -1342,6 +1370,7 @@ static void conn_free(yr_host *h, conn *c) {
     if (e) yr_venc_close(e);
     if (c->decider_running) uv_thread_join(&c->decider);
     uv_mutex_lock(&h->lock);   /* (out of the hooks' reach first: they find it by its channel, under the lock) */
+    if (c->live && taken_from(h, c->dev, yr_now_us())) taken_note(h, c->dev, 0, yr_now_us());
     uint32_t tools[TOOLS];
     memcpy(tools, c->tool, sizeof tools);
     memset(c->tool, 0, sizeof c->tool);
@@ -1774,11 +1803,9 @@ void yr_host_clip(yr_host *h, const char *text, size_t len) {
     free(buf);
 }
 
-void yr_host_set_access(yr_host *h, bool has, const uint8_t salt[16], const uint8_t key[32], bool owner_free) {
+void yr_host_set_access(yr_host *h, const yr_access_conf *c) {
     uv_mutex_lock(&h->lock);
-    h->cfg.owner_free = owner_free;
-    h->cfg.has_password = has;
-    if (has) { memcpy(h->cfg.pw_salt, salt, 16); memcpy(h->cfg.pw_key, key, 32); }
+    h->cfg.access = *c;
     uv_mutex_unlock(&h->lock);
 }
 
@@ -1854,6 +1881,7 @@ int yr_host_viewers(yr_host *h, yr_host_viewer *out, int max) {
         yb_snprintf(v->name, sizeof v->name, "%s", c->hello.name);
         yb_snprintf(v->peer, sizeof v->peer, "%s", c->peer);
         v->grant = c->grant;
+        v->way = c->way;
         v->mute = c->want_mute;
         v->lock = c->want_lock;
         v->seconds = c->since_us && now > c->since_us ? (int)((now - c->since_us) / 1000000u) : 0;
@@ -1876,4 +1904,55 @@ void yr_host_drop(yr_host *h, int slot) {
     uv_mutex_lock(&h->lock);
     if (c->used && c->live && !c->dead) { c->dead = true; c->why = "this computer's person ended it"; }
     uv_mutex_unlock(&h->lock);
+}
+
+void yr_host_revoke(yr_host *h, int slot, unsigned perms) {
+    if (slot < 0 || slot >= YR_HOST_CONNS) return;
+    if (perms & YR_PERM_VIEW) { yr_host_drop(h, slot); return; }
+    uint32_t chan = 0, moves = 0, audio = 0, tools[TOOLS] = { 0 };
+    uint16_t uid = 0;
+    bool told = false;
+    uv_mutex_lock(&h->lock);
+    conn *c = &h->conns[slot];
+    unsigned gone = c->used && c->live && !c->dead ? c->grant & perms : 0, now = 0;
+    char dev[YR_DEV_ID];
+    if (gone) {
+        now = c->grant &= ~gone;
+        yb_snprintf(dev, sizeof dev, "%s", c->dev);
+        taken_note(h, c->dev, gone, yr_now_us());
+        chan = c->chan;
+        uid = c->uid;
+        told = c->told;
+        if (gone & YR_PERM_CONTROL) {
+            c->want_mute = false;
+            moves = c->moves;
+            c->moves = 0;
+            yr_input up = { .type = YR_IN_RELEASE_ALL };   /* (what it held down) */
+            if (h->cfg.hooks.inject) h->cfg.hooks.inject(h->cfg.hooks.u, &up);
+        }
+        if (gone & YR_PERM_AUDIO) { audio = c->audio; c->audio = 0; }
+        for (int t = 0; t < TOOLS; t++) if (c->tool[t] && !(now & tool_perm[t])) { tools[t] = c->tool[t]; c->tool[t] = 0; }
+    }
+    uv_mutex_unlock(&h->lock);
+    if (!gone) return;
+    char js[256];
+    uint8_t buf[300];
+    size_t jn = yr_perms_json(now, js, sizeof js), n = jn ? yr_msg_put(buf, sizeof buf, YR_MSG_PERMS, 0, js, jn) : 0;
+    if (n && chan) yr_node_send(h->node, chan, buf, n);   /* (all of this off the lock: node.h) */
+    if (moves) yr_node_close_media(h->node, moves);
+    if (audio) yr_node_close_media(h->node, audio);
+    if (h->uh && told) yr_uhost_put_u32(h->uh, YR_UP_PERMS, uid, now, NULL);
+    for (int t = 0; t < TOOLS; t++) if (tools[t]) {
+        yr_uhost_forget(h->uh, uid, tool_tag[t]);
+        yr_uhost_put(h->uh, YR_UP_CLOSED, tool_tag[t], uid, NULL, 0);
+        yr_node_close_channel(h->node, tools[t]);
+    }
+    audio_apply(h);
+    user_want(h);
+    log_line(h, "\"event\":\"taken back\",\"device\":\"%s\",\"perms\":%u,\"grant\":%u", dev, gone, now);
+    fprintf(stderr, "yremote host: taken back %#x, %#x left\n", gone, now);
+}
+
+unsigned yr_host_tools(void) {
+    return yr_ident_get()->user_host ? YR_PERM_FS | YR_PERM_TERM | YR_PERM_FWD | YR_PERM_POWER : YR_PERM_POWER;
 }

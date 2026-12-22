@@ -7,7 +7,7 @@
 #include <string.h>
 #include <yyjson.h>
 
-static const char *const perm_names[] = { "view", "control", "clip", "file", "audio", "login" };
+static const char *const perm_names[] = { "view", "control", "clip", "file", "audio", "login", "fs", "term", "fwd", "privacy", "power" };
 static const char *const codec_names[] = { NULL, "h264", "hevc", "vp9", "av1" };
 static const char *const auth_names[] = { "none", "code", "account", "password", "grant" };
 
@@ -314,6 +314,24 @@ bool yr_welcome_parse(const char *json, size_t len, yr_welcome *w) {
         w->ndisplays = displays_get(yyjson_obj_get(o, "displays"), w->displays);
         ok = w->v >= 1 && w->codec && (ch == 420 || ch == 444);
     }
+    yyjson_doc_free(doc);
+    return ok;
+}
+
+size_t yr_perms_json(unsigned grant, char *out, size_t cap) {
+    yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *o = yyjson_mut_obj(d);
+    yyjson_mut_obj_add_val(d, o, "grant", perms_arr(d, grant));
+    return finish(d, o, out, cap);
+}
+
+bool yr_perms_parse(const char *json, size_t len, unsigned *grant) {
+    *grant = 0;
+    yyjson_doc *doc = parse(json, len);
+    if (!doc) return false;
+    yyjson_val *a = yyjson_obj_get(yyjson_doc_get_root(doc), "grant");
+    bool ok = yyjson_is_arr(a);
+    if (ok) *grant = perms_get(a);
     yyjson_doc_free(doc);
     return ok;
 }

@@ -39,6 +39,7 @@ struct yr_xfer {
     struct { uint32_t id; uint16_t flags; char path[1024]; } q[YR_XFER_QUEUE];
     char clip_dir[1024];
     unsigned accept;                 /* under lock */
+    bool accept_new;                 /* it changed: what goes on may not any more */
     bool locked;                     /* under lock */
     int nq;
     uint32_t next_id;
@@ -281,6 +282,10 @@ static void rx_cancel(yr_xfer *x, uint8_t reason, bool keep_part, const char *wh
     x->rx.on = false;
 }
 
+static unsigned accept_bit(uint16_t flags) {
+    return flags & (YR_FILE_CLIP_IMAGE | YR_FILE_CLIP_FILES) ? YR_XFER_ACCEPT_CLIP : YR_XFER_ACCEPT_FILES;
+}
+
 static void ask_event(yr_xfer *x, int kind, const char *why) {
     char name[YR_FILE_NAME_MAX + 1];
     yr_file_name_clean(x->ask.o.name, strlen(x->ask.o.name), name, sizeof name);
@@ -432,7 +437,7 @@ static void run(void *arg) {
     for (;;) {
         uv_mutex_lock(&x->lock);
         bool waiting = (x->tx.pending_len || x->ctl_len) && !x->writable;
-        while (!x->stop && !x->head && !x->in_overflow && x->cancel_id == 0 && !x->answer_id && !x->reset &&
+        while (!x->stop && !x->head && !x->in_overflow && x->cancel_id == 0 && !x->answer_id && !x->accept_new && !x->reset &&
                (waiting || (x->tx.state == TX_IDLE && !x->nq) || x->tx.state == TX_OFFERED)) {
             uv_cond_timedwait(&x->cv, &x->lock, 50000000ull);
             if (x->ask.on && yr_now_us() - x->ask.at > YR_XFER_ASK_US) break;
@@ -447,6 +452,9 @@ static void run(void *arg) {
         x->in_overflow = false;
         uint32_t cancel = x->cancel_id;
         x->cancel_id = 0;
+        bool perms = x->accept_new;
+        unsigned acc = x->accept;
+        x->accept_new = false;
         uint32_t answer = x->answer_id;
         bool yes = x->answer_yes;
         x->answer_id = 0;
@@ -471,6 +479,15 @@ static void run(void *arg) {
             list = n;
         }
         if (overflow) rx_cancel(x, YR_FILE_CANCEL_DISK, true, "too slow");
+        if (perms) {   /* (the permission taken back meanwhile: either way stops) */
+            uint8_t b[32];
+            if (x->rx.on && !(acc & accept_bit(x->rx.flags))) rx_cancel(x, YR_FILE_CANCEL_REFUSED, true, "refused");
+            if (x->ask.on && !(acc & accept_bit(x->ask.o.flags))) ask_drop(x, YR_FILE_CANCEL_REFUSED, "refused");
+            if (x->tx.state != TX_IDLE && !(acc & accept_bit(x->tx.flags))) {
+                put_ctl(x, b, yr_file_cancel_put(b, sizeof b, x->tx.id, YR_FILE_CANCEL_USER));
+                tx_end(x, false, "refused");
+            }
+        }
         if (x->ask.on && answer == x->ask.o.id) {
             if (yes) {
                 yr_file_offer o = x->ask.o;
@@ -542,6 +559,8 @@ void yr_xfer_answer(yr_xfer *x, uint32_t id, bool yes) {
 void yr_xfer_accept(yr_xfer *x, unsigned accept) {
     uv_mutex_lock(&x->lock);
     x->accept = accept;
+    x->accept_new = true;
+    uv_cond_signal(&x->cv);
     uv_mutex_unlock(&x->lock);
 }
 

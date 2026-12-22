@@ -9,7 +9,7 @@ typedef struct yr_npipe yr_npipe;
 
 /* hold: the hooks wait for yr_npipe_release. Waits (2 s at most) for the service's settings (YR_NP_EV_CONF) */
 yr_npipe *yr_npipe_open(const char *name, const yr_node_hooks *hooks, void *u, bool hold, char *err, size_t errcap);
-bool yr_npipe_conf(yr_npipe *n, bool *has_pw, uint8_t salt[16], uint8_t key[32], bool *owner_free);
+bool yr_npipe_conf(yr_npipe *n, yr_access_conf *out);
 void yr_npipe_release(yr_npipe *n);
 void yr_npipe_close(yr_npipe *n);
 bool yr_npipe_lost(yr_npipe *n);   /* the service went away: the session process ends */
