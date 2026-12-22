@@ -18,6 +18,21 @@ static void try_pw(const uint8_t host_w[32], const uint8_t viewer_w[32], const u
     *viewer_ok = yr_confirm_eq(got, want);
 }
 
+static void refusals(void) {
+    yr_refusals l;
+    memset(&l, 0, sizeof l);
+    CHECK(!yr_refused_lately(&l, "aa", 5));
+    yr_refused_note(&l, "aa", 1000);
+    CHECK(yr_refused_lately(&l, "aa", 1000 + YR_REFUSED_US - 1) && !yr_refused_lately(&l, "bb", 1000));
+    CHECK(!yr_refused_lately(&l, "aa", 1000 + YR_REFUSED_US));
+    char id[16];
+    for (int i = 0; i < YR_REFUSED_N; i++) { yb_snprintf(id, sizeof id, "d%d", i); yr_refused_note(&l, id, 2000 + (uint64_t)i); }
+    CHECK(!yr_refused_lately(&l, "aa", 3000) && yr_refused_lately(&l, "d0", 3000));   /* (the oldest forgotten) */
+    yr_refused_note(&l, "d0", 5000);
+    yr_refused_note(&l, "x", 5001);
+    CHECK(yr_refused_lately(&l, "d0", 5002) && !yr_refused_lately(&l, "d1", 5002));
+}
+
 static void limits(void) {
     yr_limits l;
     memset(&l, 0, sizeof l);
@@ -103,5 +118,6 @@ void test_session_auth(void) {
     yr_hex_put((const uint8_t *)"\x01\xab\xff\x00", 4, hex);
     CHECK(!strcmp(hex, "01abff00") && yr_hex_get(hex, 8, back, 4) && back[1] == 0xab);
     CHECK(!yr_hex_get("01abfg00", 8, back, 4) && !yr_hex_get("01ab", 4, back, 4));
+    refusals();
     limits();
 }

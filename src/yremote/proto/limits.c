@@ -97,3 +97,18 @@ bool yr_limits_parse(const char *text, size_t len, yr_limits *l) {
     }
     return true;
 }
+
+bool yr_refused_lately(const yr_refusals *l, const char *id, uint64_t now) {
+    for (int i = 0; i < YR_REFUSED_N; i++) if (l->r[i].at && !strcmp(l->r[i].id, id)) return now - l->r[i].at < YR_REFUSED_US;
+    return false;
+}
+
+void yr_refused_note(yr_refusals *l, const char *id, uint64_t now) {
+    int at = 0;
+    for (int i = 0; i < YR_REFUSED_N; i++) {
+        if (l->r[i].at && !strcmp(l->r[i].id, id)) { at = i; break; }
+        if (l->r[i].at < l->r[at].at) at = i;
+    }
+    yb_snprintf(l->r[at].id, sizeof l->r[at].id, "%s", id);
+    l->r[at].at = now ? now : 1;
+}

@@ -96,6 +96,12 @@ typedef struct {
     bool lock;                /* the host's screen locked when this session ends */
 } yr_view;
 
+/* a name the other side says of itself, made safe to show (security.md: it may try to write lines of its own in a
+ * system's box, or to turn the text's direction): control characters, line separators, direction and other invisible
+ * format characters gone, runs of blanks one space, at most YR_NAME_SHOWN characters. Not UTF-8: "" */
+#define YR_NAME_SHOWN 40
+void yr_name_clean(const char *s, size_t len, char *out, size_t cap);
+
 /* the JSON text into out (NUL ended): its length, 0 when it does not fit */
 size_t yr_hello_json(const yr_hello *h, char *out, size_t cap);
 bool yr_hello_parse(const char *json, size_t len, yr_hello *h);

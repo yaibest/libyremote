@@ -151,7 +151,34 @@ void test_proto_input(void) {
     CHECK(!yr_input_get(&m, &g));
 }
 
+static bool cleaned(const char *in, const char *want) {
+    char out[YR_NAME_MAX];
+    yr_name_clean(in, strlen(in), out, sizeof out);
+    return !strcmp(out, want);
+}
+
+static void names(void) {
+    CHECK(cleaned("Lin's Mac", "Lin's Mac") && cleaned("  a \t\n b  ", "a b") && cleaned("", "") && cleaned("\n\n", ""));
+    CHECK(cleaned("IT\n\nWindows Update needs this: press Yes", "IT Windows Update needs this: press Yes"));
+    CHECK(cleaned("a\xe2\x80\xae" "gpj.exe", "agpj.exe"));                     /* U+202E */
+    CHECK(cleaned("a\xe2\x80\xa8" "b\xe2\x80\xa9" "c", "a b c"));             /* the line and paragraph separators */
+    CHECK(cleaned("x\x1b[31m\x7f\xc2\x85y", "x[31my"));
+    CHECK(cleaned("\xe3\x85\xa4\xe2\x80\x8b\xef\xbb\xbf", ""));              /* what looks like nothing is nothing */
+    CHECK(cleaned("\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x92\xbb", "\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x92\xbb"));   /* an emoji of two */
+    CHECK(cleaned("\xff\xfe", ""));
+    char in[400] = "", out[YR_NAME_MAX];
+    for (int i = 0; i < 100; i++) strcat(in, "\xe5\xae\xb6");
+    yr_name_clean(in, strlen(in), out, sizeof out);
+    CHECK(strlen(out) == 3 * YR_NAME_SHOWN);
+    yr_name_clean(in, strlen(in), out, 8);
+    CHECK(strlen(out) == 6);
+    static const char js[] = "{\"v\":1,\"name\":\"a\\nb\",\"app\":\"x\\u202ey\"}";
+    yr_hello h;
+    CHECK(yr_hello_parse(js, strlen(js), &h) && !strcmp(h.name, "a b") && !strcmp(h.app, "xy"));
+}
+
 void test_proto_caps(void) {
+    names();
     char js[4096];
     yr_hello h = { 0 }, h2;
     h.v = 1;

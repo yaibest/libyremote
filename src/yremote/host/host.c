@@ -141,6 +141,8 @@ struct yr_host {
     uint32_t input_seq;             /* the newest input injected (into the next frames' headers: input to photon) */
     int cursor_kind;
     struct { uint32_t session; yr_pake p; uint64_t at; } pw[PW_TRIES];
+    yr_refusals refused;            /* what the person said no to lately; under ask_lock */
+    uv_mutex_t ask_lock;            /* one question to the person at a time (taken with no other lock) */
     yr_limits limits;               /* how often the password may be tried (under the lock), kept in cfg.limits_path */
     uv_mutex_t limits_io;           /* one writer of that file */
     yr_grants grants;               /* one-time grants (proto/grant.h), under lock */
@@ -970,6 +972,17 @@ static void u_event(void *u, uint16_t uid, const yr_up_event *e) {
 
 static void u_log(void *u, uint16_t uid, const char *line) { (void)u; (void)uid; (void)line; }
 
+/* the person asked (hooks.decide), one at a time, and not about a device they refused lately: requests that wait their
+ * turn meanwhile are refused with it */
+static unsigned ask_person(yr_host *h, const yr_hello *hello, const yr_caller *who) {
+    if (!h->cfg.hooks.decide) return YR_PERM_VIEW;
+    uv_mutex_lock(&h->ask_lock);
+    unsigned grant = yr_refused_lately(&h->refused, who->id, yr_now_us()) ? 0 : h->cfg.hooks.decide(h->cfg.hooks.u, hello, who);
+    if (!grant) yr_refused_note(&h->refused, who->id, yr_now_us());
+    uv_mutex_unlock(&h->ask_lock);
+    return grant & YR_DECIDE_NOBODY ? 0 : grant;
+}
+
 static void decide_run(void *arg) {
     decide_job *j = arg;
     yr_host *h = j->h;
@@ -1013,7 +1026,7 @@ static void decide_run(void *arg) {
         case YR_WAY_PASSWORD: if (have_osi) grant = password_check(h, c, &osi, &hello, pw_why, sizeof pw_why, confirm); break;
         case YR_WAY_OWNER: grant = YR_PERM_VIEW | YR_PERM_CONTROL | YR_PERM_CLIP | YR_PERM_FILE | YR_PERM_AUDIO; break;
         case YR_WAY_TRUSTED: grant = trusted | YR_PERM_VIEW; break;
-        default: grant = h->cfg.hooks.decide ? h->cfg.hooks.decide(h->cfg.hooks.u, &hello, &who) : YR_PERM_VIEW; break;
+        default: grant = ask_person(h, &hello, &who); break;
         }
     }
     grant &= hello.want | YR_PERM_VIEW;
@@ -1647,6 +1660,7 @@ yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap) {
     uv_mutex_init(&h->lock);
     uv_mutex_init(&h->src_lock);
     uv_mutex_init(&h->log_lock);
+    uv_mutex_init(&h->ask_lock);
     uv_mutex_init(&h->aud_lock);
     uv_mutex_init(&h->stop_lock);
     uv_cond_init(&h->stop_cv);

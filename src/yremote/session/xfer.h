@@ -22,7 +22,15 @@
 #define YR_XFER_CTL (32u << 10)      /* accepts, ends and cancels waiting for a full channel; past it dropped (only a
                                       * peer that asks without reading the answers gets there) */
 
-enum { YR_XFER_SENDING = 1, YR_XFER_RECEIVING, YR_XFER_SENT, YR_XFER_RECEIVED, YR_XFER_FAILED };
+#define YR_XFER_KEEP_FREE (1ull << 30)   /* a file that would leave its volume less than this is not taken */
+#define YR_XFER_CLIP_MAX (64u << 20)     /* an image or a copied file of the clipboard: bigger is not taken (they come
+                                          * without being asked for) */
+#define YR_XFER_ASK_US 60000000u         /* (cfg.ask) no answer this long: refused */
+#define YR_XFER_ASK_KEEP_US 30000000u    /* after a yes: the files that follow within this of the last one's end come too
+                                          * (a drag of several is offered one by one) */
+
+/* (ASKED: an offer waits for yr_xfer_answer, or for its end: then FAILED or RECEIVING comes) */
+enum { YR_XFER_SENDING = 1, YR_XFER_RECEIVING, YR_XFER_SENT, YR_XFER_RECEIVED, YR_XFER_FAILED, YR_XFER_ASKED };
 
 typedef struct {
     int kind;                        /* YR_XFER_* */
@@ -44,8 +52,10 @@ typedef struct {
     const char *dir;                 /* received files go here (made when missing); NULL: nothing is accepted */
     const char *clip_dir;            /* a clipboard image lands here (NULL: dir), to be put on the clipboard and removed */
     unsigned accept;                 /* YR_XFER_ACCEPT_*: 0 is files only (with dir) */
+    bool ask;                        /* a file the other side sends by itself is asked about (YR_XFER_ASKED) before it is taken: a
+                                      * viewer's, whose host may be anyone (security-review-2 V11). Not the clipboard's */
 } yr_xfer_cfg;
-enum { YR_XFER_ACCEPT_FILES = 1, YR_XFER_ACCEPT_CLIP = 2 };
+enum { YR_XFER_ACCEPT_FILES = 1, YR_XFER_ACCEPT_CLIP = 2, YR_XFER_ACCEPT_NONE = 4 };
 
 typedef struct yr_xfer yr_xfer;
 
@@ -57,6 +67,8 @@ uint32_t yr_xfer_send(yr_xfer *x, const char *path);
 uint32_t yr_xfer_send_flags(yr_xfer *x, const char *path, uint16_t flags);
 /* what this side takes from now on (the host: by what was granted) */
 void yr_xfer_accept(yr_xfer *x, unsigned accept);
+/* the person's answer to YR_XFER_ASKED (any thread) */
+void yr_xfer_answer(yr_xfer *x, uint32_t id, bool yes);
 /* nothing new is taken while the person's screen is locked (tools.md): what is coming goes on */
 void yr_xfer_lock(yr_xfer *x, bool locked);
 /* what the other side can do (proto/caps.h YR_FEAT_*): with YR_FEAT_FILES_Z its blocks go compressed when that helps */

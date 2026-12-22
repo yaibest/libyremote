@@ -10,13 +10,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define YR_KEY_LEN 16                    /* a direct key's characters, of 31 (79 bits; those of before had 12) */
 #define YR_DIRECT_PORT 7300              /* direct connections to this computer */
 
 typedef struct {
     char dir[1024];
     char *platform;               /* platform.json, NUL ended, or NULL */
     size_t platform_len;
-    char key[64];                 /* the direct key (made once, 12 characters) */
+    char key[64];                 /* the direct key (made once, YR_KEY_LEN characters) */
     bool has_pw;
     bool pw_old;                  /* it was set before passwords had to be 10 characters and no common one: say so */
     uint8_t pw_salt[YR_SALT], pw_key[YR_PWKEY];

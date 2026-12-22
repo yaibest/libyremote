@@ -305,7 +305,11 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
     uv_mutex_unlock(&v->lock);
     if (impostor) yr_node_end(v->node, service);
     if (sized) view_send(v);   /* (the picture area said before the channel was there: the host fits to it now) */
-    if (ok && v->xfer) yr_xfer_peer_feat(v->xfer, w.feat);   /* (the host takes compressed blocks: the welcome's feat) */
+    if (ok && v->xfer) {
+        yr_xfer_peer_feat(v->xfer, w.feat);   /* (the host takes compressed blocks: the welcome's feat) */
+        unsigned g = w.grant & v->cfg.want;   /* (only what was asked for and given: security-review-2 V11) */
+        yr_xfer_accept(v->xfer, (g & YR_PERM_FILE ? YR_XFER_ACCEPT_FILES : 0) | (g & YR_PERM_CLIP ? YR_XFER_ACCEPT_CLIP : 0));
+    }
     if (ok) {
         uv_mutex_lock(&v->lock);
         v->host_feat = w.feat;
@@ -416,6 +420,8 @@ uint32_t yr_viewer_send_file(yr_viewer *v, const char *path) {
     uv_mutex_unlock(&v->lock);
     return open ? yr_xfer_send(v->xfer, path) : 0;
 }
+
+void yr_viewer_file_answer(yr_viewer *v, uint32_t id, bool yes) { yr_xfer_answer(v->xfer, id, yes); }
 
 static void hook_channel_data(void *u, uint32_t channel, const void *buf, size_t len) {
     yr_viewer *v = u;
@@ -721,7 +727,7 @@ yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap) {
     char cdir[1100];
     yb_snprintf(cdir, sizeof cdir, "%s/.yremote-clipboard", fdir);
     yr_xfer_cfg xc = { .send = files_send, .event = files_event, .hold = files_hold, .u = v, .dir = fdir, .clip_dir = cdir,
-                       .accept = YR_XFER_ACCEPT_FILES | YR_XFER_ACCEPT_CLIP };   /* (what it asked for) */
+                       .accept = YR_XFER_ACCEPT_NONE, .ask = c->ask_files };   /* (what is taken: by the welcome's grant) */
     v->xfer = yr_xfer_open(&xc);
     if (c->play_audio && (c->want & YR_PERM_AUDIO)) {
         char aerr[128];

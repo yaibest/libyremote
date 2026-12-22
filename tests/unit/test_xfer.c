@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <uv.h>
+#ifdef __APPLE__
+#include <sys/xattr.h>
+#endif
 
 typedef struct side {
     yr_xfer *x;
@@ -25,6 +28,8 @@ typedef struct side {
     char last_path[1400];
     uint16_t last_flags;
     char why[64];                /* the last failure's */
+    int asked;                   /* offers waiting for a yes seen, and the last one's id */
+    uint32_t ask_id;
     int busy_every, calls;       /* only every n-th send is taken, the others busy (0: never) */
 } side;
 
@@ -53,9 +58,12 @@ static void s_event(void *u, const yr_xfer_ev *e) {
     uv_mutex_lock(&s->lock);
     if (e->kind == YR_XFER_RECEIVED) { s->received++; s->last_flags = e->flags; yb_snprintf(s->last_path, sizeof s->last_path, "%s", e->path); }
     if (e->kind == YR_XFER_SENT) s->sent_files++;
+    if (e->kind == YR_XFER_ASKED) { s->asked++; s->ask_id = e->id; }
     if (e->kind == YR_XFER_FAILED) { s->failed++; yb_snprintf(s->why, sizeof s->why, "%s", e->why ? e->why : ""); }
     uv_mutex_unlock(&s->lock);
 }
+
+static bool pair_ask;   /* the receiver asks first */
 
 static void pair(side *a, side *b, const char *dir_b) {
     memset(a, 0, sizeof *a);
@@ -66,7 +74,7 @@ static void pair(side *a, side *b, const char *dir_b) {
         yr_msg_reader_init(&s[i]->rd);
         s[i]->peer = s[1 - i];
     }
-    yr_xfer_cfg ca = { .send = s_send, .event = s_event, .u = a }, cb = { .send = s_send, .event = s_event, .u = b, .dir = dir_b };
+    yr_xfer_cfg ca = { .send = s_send, .event = s_event, .u = a }, cb = { .send = s_send, .event = s_event, .u = b, .dir = dir_b, .ask = pair_ask };
     a->x = yr_xfer_open(&ca);
     b->x = yr_xfer_open(&cb);
 }
@@ -103,6 +111,59 @@ static bool same_file(const char *a, const char *b) {
     return same;
 }
 
+/* a viewer's side: what the host sends by itself waits for a yes; too big for the disk, too big for the clipboard: not
+ * taken; what is taken carries the system's "from another computer" mark (security-review-2 V11) */
+static void guarded(const char *src, const char *dir) {
+    side a, b;
+    pair_ask = true;
+    pair(&a, &b, dir);
+    pair_ask = false;
+    yr_xfer_send(a.x, src);
+    CHECK(wait_for(&b, &b.asked, 1, 5000));
+    yr_sleep_us(100000);
+    CHECK(b.received == 0 && a.failed == 0);   /* (nothing before the answer) */
+    yr_xfer_answer(b.x, b.ask_id, false);
+    CHECK(wait_for(&a, &a.failed, 1, 5000) && !strcmp(a.why, "refused") && b.received == 0);
+    yr_xfer_send(a.x, src);
+    CHECK(wait_for(&b, &b.asked, 2, 5000));
+    yr_xfer_answer(b.x, b.ask_id, true);
+    CHECK(wait_for(&b, &b.received, 1, 10000) && same_file(src, b.last_path));
+    yr_xfer_send(a.x, src);   /* (right after: the same drag's next one, not asked about again) */
+    CHECK(wait_for(&b, &b.received, 2, 10000) && b.asked == 2);
+#ifdef __APPLE__
+    char q[256];
+    CHECK(getxattr(b.last_path, "com.apple.quarantine", q, sizeof q, 0, 0) > 0);
+#elif defined(_WIN32)
+    char z[1500], line[64] = "";
+    yb_snprintf(z, sizeof z, "%s:Zone.Identifier", b.last_path);
+    FILE *f = yr_fopen(z, "rb");
+    CHECK(f && fgets(line, sizeof line, f) && fgets(line, sizeof line, f) && !strncmp(line, "ZoneId=3", 8));
+    if (f) fclose(f);
+#endif
+    yr_xfer_accept(b.x, YR_XFER_ACCEPT_NONE);   /* (nothing granted: nothing taken, nobody asked) */
+    yr_xfer_send(a.x, src);
+    CHECK(wait_for(&a, &a.failed, 2, 5000) && b.asked == 2 && b.received == 2);
+    unpair(&a, &b);
+
+    pair(&a, &b, dir);
+    yr_file_offer o;
+    memset(&o, 0, sizeof o);
+    uint8_t m[400];
+    o.id = 900;
+    o.size = 1ull << 60;
+    strcpy(o.name, "huge");
+    s_send(&a, m, yr_file_offer_put(m, sizeof m, &o));
+    CHECK(wait_for(&b, &b.failed, 1, 5000) && !strcmp(b.why, "full"));
+    yr_xfer_accept(b.x, YR_XFER_ACCEPT_FILES | YR_XFER_ACCEPT_CLIP);
+    o.id = 901;
+    o.size = YR_XFER_CLIP_MAX + 1;
+    o.flags = YR_FILE_CLIP_FILES;
+    s_send(&a, m, yr_file_offer_put(m, sizeof m, &o));
+    yr_sleep_us(200000);
+    CHECK(b.failed == 1 && b.received == 0);   /* (refused without a word) */
+    unpair(&a, &b);
+}
+
 void test_session_xfer(void) {
     char root[512], dir[600], src[600];
     const char *tmp = getenv("TMPDIR") ? getenv("TMPDIR") : getenv("TEMP") ? getenv("TEMP") : "/tmp";
@@ -126,6 +187,10 @@ void test_session_xfer(void) {
     CHECK(same_file(src, b.last_path));
     CHECK(strstr(b.last_path, "/report 2026.bin") != NULL);
     unpair(&a, &b);
+
+    char gdir[620];
+    yb_snprintf(gdir, sizeof gdir, "%s/guarded", root);
+    guarded(src, gdir);
 
     /* 2. cut at about 1.2 MB, then the same file again: resumed (the second send carries only the rest) */
     pair(&a, &b, dir);

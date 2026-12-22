@@ -132,3 +132,21 @@ bool yr_dir_is_system_locked(const char *path) {
     LocalFree(sd);
     return ok;
 }
+
+long long yr_disk_free(const char *dir) {
+    wchar_t *w = wide(dir);
+    ULARGE_INTEGER n;
+    BOOL ok = w && GetDiskFreeSpaceExW(w, &n, NULL, NULL);
+    free(w);
+    return ok ? (long long)n.QuadPart : -1;
+}
+
+/* the mark Explorer, SmartScreen and Office look at: a stream beside the file's bytes (NTFS; other volumes keep none) */
+bool yr_mark_foreign(const char *path) {
+    char p[1500];
+    if (yb_snprintf(p, sizeof p, "%s:Zone.Identifier", path) >= (int)sizeof p) return false;
+    FILE *f = yr_fopen(p, "wb");
+    if (!f) return false;
+    bool ok = fputs("[ZoneTransfer]\r\nZoneId=3\r\n", f) >= 0;
+    return fclose(f) == 0 && ok;
+}

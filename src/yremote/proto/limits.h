@@ -42,4 +42,12 @@ void yr_limits_ok(yr_limits *l, const char *id, int64_t now);
 size_t yr_limits_text(const yr_limits *l, char *out, size_t cap);
 bool yr_limits_parse(const char *text, size_t len, yr_limits *l);
 
+/* whom the person at the computer said no to lately: not asked about again for a while, so a caller cannot wear them
+ * down with one question after another (security-review-2 V10). In memory; times are a steady clock's microseconds */
+#define YR_REFUSED_N 16              /* past it: the oldest forgotten */
+#define YR_REFUSED_US 600000000ull
+typedef struct { struct { char id[YR_LIMIT_ID]; uint64_t at; } r[YR_REFUSED_N]; } yr_refusals;
+bool yr_refused_lately(const yr_refusals *l, const char *id, uint64_t now);
+void yr_refused_note(yr_refusals *l, const char *id, uint64_t now);
+
 #endif

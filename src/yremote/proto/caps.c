@@ -50,6 +50,51 @@ static void str_get(yyjson_val *o, const char *key, char *out, size_t cap) {
     out[n] = 0;
 }
 
+/* one character of valid UTF-8 at s: its length */
+static size_t u8_next(const unsigned char *s, uint32_t *cp) {
+    if (s[0] < 0x80) { *cp = s[0]; return 1; }
+    if (s[0] < 0xe0) { *cp = (uint32_t)(s[0] & 0x1f) << 6 | (s[1] & 0x3fu); return 2; }
+    if (s[0] < 0xf0) { *cp = (uint32_t)(s[0] & 0x0f) << 12 | (uint32_t)(s[1] & 0x3f) << 6 | (s[2] & 0x3fu); return 3; }
+    *cp = (uint32_t)(s[0] & 0x07) << 18 | (uint32_t)(s[1] & 0x3f) << 12 | (uint32_t)(s[2] & 0x3f) << 6 | (s[3] & 0x3fu);
+    return 4;
+}
+
+void yr_name_clean(const char *s, size_t len, char *out, size_t cap) {
+    size_t o = 0;
+    int n = 0;
+    bool blank = false;
+    if (!cap) return;
+    out[0] = 0;
+    if (!yb_utf8_valid(s, len)) return;
+    for (size_t i = 0; i < len && n < YR_NAME_SHOWN;) {
+        uint32_t c;
+        size_t k = u8_next((const unsigned char *)s + i, &c);
+        bool space = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) ||
+                     c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
+        /* (U+200D stays: emoji are joined by it; U+115F, U+1160, U+3164, U+FFA0, U+2800 look like nothing) */
+        bool gone = c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0xad || c == 0x34f || c == 0x61c || c == 0x115f || c == 0x1160 ||
+                    c == 0x17b4 || c == 0x17b5 || (c >= 0x180b && c <= 0x180f) || c == 0x200b || c == 0x200c || c == 0x200e || c == 0x200f ||
+                    (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0x2800 || c == 0x3164 || c == 0xfeff ||
+                    c == 0xffa0 || (c >= 0xfff0 && c <= 0xfffb) || (c >= 0xe0000 && c <= 0xe0fff);
+        if (space) blank = o > 0;
+        else if (!gone) {
+            if (o + k + blank >= cap) break;
+            if (blank) { out[o++] = ' '; n++; blank = false; if (n == YR_NAME_SHOWN) { o--; break; } }
+            memcpy(out + o, s + i, k);
+            o += k;
+            n++;
+        }
+        i += k;
+    }
+    out[o] = 0;
+}
+
+static void name_get(yyjson_val *o, const char *key, char *out, size_t cap) {
+    yyjson_val *v = yyjson_obj_get(o, key);
+    out[0] = 0;
+    if (yyjson_is_str(v)) yr_name_clean(yyjson_get_str(v), yyjson_get_len(v), out, cap);
+}
+
 static int64_t int_get(yyjson_val *o, const char *key, int64_t lo, int64_t hi, int64_t dflt) {
     yyjson_val *v = yyjson_obj_get(o, key);
     if (!yyjson_is_int(v)) return dflt;
@@ -129,8 +174,8 @@ bool yr_hello_parse(const char *json, size_t len, yr_hello *h) {
     if (ok) {
         h->v = (int)int_get(o, "v", 1, 1000, 0);
         ok = h->v >= 1;
-        str_get(o, "app", h->app, sizeof h->app);
-        str_get(o, "name", h->name, sizeof h->name);
+        name_get(o, "app", h->app, sizeof h->app);
+        name_get(o, "name", h->name, sizeof h->name);
         h->want = perms_get(yyjson_obj_get(o, "want"));
         h->feat = (unsigned)int_get(o, "feat", 0, 0xffff, 0) & YR_FEAT_ALL;   /* (an older viewer: none) */
         yyjson_val *dec = yyjson_obj_get(o, "decode"), *e;
@@ -255,8 +300,8 @@ bool yr_welcome_parse(const char *json, size_t len, yr_welcome *w) {
     bool ok = yyjson_is_obj(o);
     if (ok) {
         w->v = (int)int_get(o, "v", 1, 1000, 0);
-        str_get(o, "app", w->app, sizeof w->app);
-        str_get(o, "name", w->name, sizeof w->name);
+        name_get(o, "app", w->app, sizeof w->app);
+        name_get(o, "name", w->name, sizeof w->name);
         str_get(o, "proof", w->proof, sizeof w->proof);
         char os[16] = "";
         str_get(o, "os", os, sizeof os);   /* (an older host: none, unknown) */

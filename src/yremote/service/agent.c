@@ -32,25 +32,29 @@ static struct {
  * computer is asked in a system message box when someone is logged in and at the desktop; locked, the logon
  * screen, UAC, nobody: refused. The grant is decisions A3's default: see, control, sound (no clipboard, no files). */
 #define ASK_S 30
+static unsigned (*DECIDE)(void *u, const yr_hello *h, const yr_caller *c);
+void yr_agent_decide_by(unsigned (*fn)(void *u, const yr_hello *h, const yr_caller *c)) { DECIDE = fn; }
+
 static unsigned agent_decide(void *u, const yr_hello *h, const yr_caller *c) {
     (void)u;
     const char *peer = c->name;
-    if (getenv("YREMOTE_AUTO_ALLOW")) return YR_PERM_VIEW | YR_PERM_CONTROL | YR_PERM_CLIP | YR_PERM_FILE | YR_PERM_AUDIO;   /* (tests only) */
+    if (DECIDE) return DECIDE(u, h, c);
     char loc[32] = "";
     yr_locale(loc, sizeof loc);
     bool zh = !strncmp(loc, "zh", 2);   /* (this process has no interface table: the box's few words here, en and zh) */
-    char who[200], body[400];
-    bool known = !c->direct;
-    yb_snprintf(who, sizeof who, "%s%s%s", h->name[0] ? h->name : known ? peer : "?", h->name[0] && known ? " · " : "",
-                h->name[0] && known ? peer : "");
+    char body[700];
+    /* (the name is the other side's own words, yr_name_clean'ed: on a line of its own, said to be only that) */
+    const char *name = h->name[0] ? h->name : "?";
 #ifdef _WIN32   /* (Windows' box has the system's Yes / No: the body says which is which; macOS names its buttons) */
     const char *hint = zh ? "\n（是 = 允许，否 = 拒绝）" : "\n(Yes = allow, No = refuse)";
 #else
     const char *hint = "";
 #endif
-    if (zh) yb_snprintf(body, sizeof body, "%s 请求连接这台电脑，可以看画面、操作键盘鼠标。\n\n允许吗？%d 秒内不回答就拒绝。%s", who, ASK_S, hint);
-    else yb_snprintf(body, sizeof body, "%s asks to connect to this computer: to see the screen and use the keyboard and mouse.\n\n"
-                                       "Allow it? Refused if not answered in %d seconds.%s", who, ASK_S, hint);
+    if (zh) yb_snprintf(body, sizeof body, "对方自称：%s\n编号：%s\n\n允许后，对方能看画面、操作键盘鼠标。\n客服、银行、警察不会要你点允许；不认识就拒绝。\n\n"
+                                           "%d 秒内不回答就拒绝。%s", name, c->direct ? "直连，没有编号" : peer, ASK_S, hint);
+    else yb_snprintf(body, sizeof body, "It calls itself: %s\nNumber: %s\n\nIf you allow it, it can see the screen and use the keyboard and mouse.\n"
+                                        "Support desks, banks and the police never ask you to allow this. If in doubt, refuse.\n\n"
+                                        "Refused if not answered in %d seconds.%s", name, c->direct ? "none, a direct connection" : peer, ASK_S, hint);
     char title[160];
     yb_snprintf(title, sizeof title, zh ? "%s：有人请求连接" : "%s: someone asks to connect", yr_ident_get()->title);
     int r = yr_ask_person(title, body, zh ? "允许" : "Allow", zh ? "拒绝" : "Refuse", ASK_S);
@@ -60,7 +64,7 @@ static unsigned agent_decide(void *u, const yr_hello *h, const yr_caller *c) {
     }
     fprintf(stderr, "yremote agent: %s refused: %s\n", peer,
             r == YR_ASK_NOBODY ? "no access password and nobody at the desktop (unattended)" : "the person refused or did not answer");
-    return 0;
+    return r == YR_ASK_NOBODY ? YR_DECIDE_NOBODY : 0;
 }
 
 static void agent_inject(void *u, const yr_input *e) {

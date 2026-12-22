@@ -30,6 +30,11 @@ bool yr_dir_is_system_locked(const char *path);
 int yr_fseek64(FILE *f, unsigned long long offset);
 long long yr_file_size(const char *path);
 int yr_remove(const char *path);
+/* the bytes this person can still write in the folder's volume; -1 not known */
+long long yr_disk_free(const char *dir);
+/* the file marked as come from another computer, so the system warns before it is opened (macOS com.apple.quarantine,
+ * Windows Zone.Identifier): false when the volume keeps no such mark */
+bool yr_mark_foreign(const char *path);
 /* the person's downloads folder (where received files go) into out */
 void yr_downloads_dir(char *out, size_t cap);
 #ifdef _WIN32

@@ -7,7 +7,12 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <CoreServices/CoreServices.h>
+#include "yremote/base/ident.h"
+#endif
 
 FILE *yr_fopen(const char *path, const char *mode) { return fopen(path, mode); }
 int yr_chmod_private(const char *path) { return chmod(path, 0600); }
@@ -72,4 +77,29 @@ void yr_downloads_dir(char *out, size_t cap) {
 bool yr_dir_is_system_locked(const char *path) {
     struct stat st;
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == 0 && !(st.st_mode & (S_IWGRP | S_IWOTH));
+}
+
+long long yr_disk_free(const char *dir) {
+    struct statvfs v;
+    return statvfs(dir, &v) == 0 ? (long long)((unsigned long long)v.f_bavail * v.f_frsize) : -1;
+}
+
+bool yr_mark_foreign(const char *path) {
+#ifdef __APPLE__   /* (LaunchServices' own: Gatekeeper checks a program marked so, Finder asks before the first opening) */
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
+    CFStringRef agent = CFStringCreateWithCString(NULL, yr_ident_get()->title, kCFStringEncodingUTF8);
+    bool ok = false;
+    if (url && agent) {
+        const void *k[] = { kLSQuarantineAgentNameKey, kLSQuarantineTypeKey }, *v[] = { agent, kLSQuarantineTypeOtherDownload };
+        CFDictionaryRef d = CFDictionaryCreate(NULL, k, v, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        ok = d && CFURLSetResourcePropertyForKey(url, kCFURLQuarantinePropertiesKey, d, NULL);
+        if (d) CFRelease(d);
+    }
+    if (agent) CFRelease(agent);
+    if (url) CFRelease(url);
+    return ok;
+#else
+    (void)path;   /* (no such mark that the desktops agree on) */
+    return false;
+#endif
 }

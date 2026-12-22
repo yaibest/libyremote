@@ -27,16 +27,26 @@ static int file_pct(const yr_xfer_ev *e) {
     return e->total ? (int)(e->done * 100 / e->total) : 0;
 }
 
-static void file_text(char *out, size_t cap, const yr_xfer_ev *e) {
+/* a failure's word (session/xfer.c), in words; what the table does not have as it is */
+static const char *file_why(const char *why) {
+    static const struct { const char *k; int s; } m[] = {
+        { "refused", YRD_fw_refused }, { "locked", YRD_fw_locked }, { "full", YRD_fw_full }, { "stopped", YRD_fw_stopped },
+        { "the sender stopped", YRD_fw_stopped }, { "gone", YRD_fw_gone }, { "the connection went", YRD_fw_gone },
+        { "disk", YRD_fw_disk }, { "cannot rename", YRD_fw_disk }, { "cannot read", YRD_fw_read },
+        { "bad data", YRD_fw_bad }, { "the file did not match", YRD_fw_bad }, { "too slow", YRD_fw_slow } };
+    for (size_t i = 0; why && i < YR_COUNT(m); i++) if (!strcmp(why, m[i].k)) return YRD_S(m[i].s);
+    return why ? why : "";
+}
+
+void yr_desk_file_text(char *out, size_t cap, const yr_xfer_ev *e) {
     const char *n = e->name ? e->name : "";
+    int pct = e->total ? (int)(e->done * 100 / e->total) : 0;
     switch (e->kind) {
-    case YR_XFER_SENDING:
-    case YR_XFER_RECEIVING:
-        YRD_F(out, cap, YRD_file_sending, KIT_TS("name", n), KIT_TN("percent", e->total ? (int)(e->done * 100 / e->total) : 0));
-        break;
+    case YR_XFER_SENDING: YRD_F(out, cap, YRD_file_sending, KIT_TS("name", n), KIT_TN("percent", pct)); break;
+    case YR_XFER_RECEIVING: YRD_F(out, cap, YRD_file_receiving, KIT_TS("name", n), KIT_TN("percent", pct)); break;
     case YR_XFER_SENT: YRD_F(out, cap, YRD_file_sent, KIT_TS("name", n)); break;
     case YR_XFER_RECEIVED: YRD_F(out, cap, YRD_file_received, KIT_TS("name", n)); break;
-    default: YRD_F(out, cap, YRD_file_failed, KIT_TS("name", n), KIT_TS("why", e->why)); break;
+    default: YRD_F(out, cap, YRD_file_failed, KIT_TS("name", n), KIT_TS("why", file_why(e->why))); break;
     }
 }
 
@@ -199,8 +209,15 @@ static void conn_file(void *u, const yr_xfer_ev *e) {
     yr_desk_conn *c = &h->d->conns[h->slot];
     if (yr_desk_clip_file(h->d, e) && (e->flags & YR_FILE_CLIP_IMAGE)) return;
     uv_mutex_lock(&h->d->lock);
-    file_text(c->file_line, sizeof c->file_line, e);
-    c->file_pct = file_pct(e);
+    if (e->kind == YR_XFER_ASKED) {
+        c->ask_id = e->id;
+        c->ask_size = e->total;
+        yb_snprintf(c->ask_name, sizeof c->ask_name, "%s", e->name);
+    } else {
+        if (!e->out && c->ask_id == e->id) c->ask_id = 0;
+        yr_desk_file_text(c->file_line, sizeof c->file_line, e);
+        c->file_pct = file_pct(e);
+    }
     uv_mutex_unlock(&h->d->lock);
     yb_wake_ui();
 }
@@ -287,6 +304,7 @@ static void take_cfg(yr_desk *d, int slot, const yr_viewer_cfg *vc) {
     if (vc->name && vc->name != c->own_name) yb_snprintf(c->own_name, sizeof c->own_name, "%s", vc->name);
     c->vc.name = vc->name ? c->own_name : NULL;
     c->vc.hooks.file = conn_file;
+    c->vc.ask_files = true;
     c->vc.hooks.picture = conn_picture;
     c->vc.hooks.state = conn_state;
     c->vc.hooks.welcome = conn_welcome;

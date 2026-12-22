@@ -14,7 +14,8 @@
 #define YR_FILE_CHUNK 60000         /* data in one message */
 
 enum { YR_FILE_CANCEL_USER = 1, YR_FILE_CANCEL_DISK = 2, YR_FILE_CANCEL_REFUSED = 3, YR_FILE_CANCEL_BAD = 4, YR_FILE_CANCEL_GONE = 5,
-       YR_FILE_CANCEL_LOCKED = 6 };   /* the receiver's screen is locked (or nobody is logged in there): not now */
+       YR_FILE_CANCEL_LOCKED = 6,     /* the receiver's screen is locked (or nobody is logged in there): not now */
+       YR_FILE_CANCEL_FULL = 7 };     /* its disk would have less than YR_XFER_KEEP_FREE left (session/xfer.h) */
 
 /* an offer's flags (the message header's): what it is for (input.md "剪贴板": images and files copied on one side) */
 enum {

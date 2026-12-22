@@ -142,7 +142,7 @@ const char *yr_desk_why_text(const char *why) {
     static const struct { const char *k; int s; } m[] = { { "screen", YRD_why_screen }, { "password", YRD_why_password },
         { "locked", YRD_why_locked }, { "update", YRD_why_update }, { "impostor", YRD_why_impostor },
         { "codec", YRD_why_codec }, { "encoder", YRD_why_encoder }, { "hello", YRD_why_hello } };
-    if (!strcmp(why, "refused")) return "";   /* (the state says so already) */
+    if (!strcmp(why, "refused")) return YRD_S(YRD_why_refused);
     if (!strncmp(why, "capture: ", 9)) {   /* (allowed, but the capture failed: the system's words) */
         static char t[300];
         YRD_F(t, sizeof t, YRD_why_capture, KIT_TS("why", why + 9));
@@ -704,6 +704,14 @@ static void immersive_overlays(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_sta
         }
 }
 
+static void size_text(char *out, size_t cap, uint64_t n) {   /* (decimal, as Finder and the browsers do) */
+    static const char *const u[] = { "B", "KB", "MB", "GB", "TB", "PB" };
+    double v = (double)n;
+    int i = 0;
+    while (v >= 1000 && i < 5) { v /= 1000; i++; }
+    yb_snprintf(out, cap, i && v < 100 ? "%.1f %s" : "%.0f %s", v, u[i]);
+}
+
 void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
     D = d;
     if (d->front < 0 || !d->conns[d->front].used) return;
@@ -792,7 +800,35 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
                     cui_text(ui, t, .color = CUI_RGBA(0xe6e8ecff), .size = KIT_FONT_SMALL);
             }
         }
-        if (file_k > 0) {
+        char an[128];   /* (a file that computer sends by itself: taken only with a yes here) */
+        uv_mutex_lock(&D->lock);
+        uint32_t ask = c->ask_id;
+        uint64_t as = c->ask_size;
+        yb_snprintf(an, sizeof an, "%s", c->ask_name);
+        uv_mutex_unlock(&D->lock);
+        if (ask && c->v) {
+            const kit_palette *pl = kit_pal();
+            char t[260], sz[32], n1[128];
+            size_text(sz, sizeof sz, as);
+            yb_snprintf(n1, sizeof n1, "%s", c->name);
+            YRD_F(t, sizeof t, YRD_file_ask, KIT_TS("who", n1), KIT_TS("name", an), KIT_TS("size", sz));
+            cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_END, .justify = CUI_JUSTIFY_END, .pad = 14)
+                cui_column(ui, .width = CUI_PX(320), .pad = 12, .gap = 8, .radius = 10, .bg = kit_c(pl->popup_bg), .border = 1,
+                           .border_color = kit_c(pl->border), .elevation = CUI_ELEVATION_FLOATING) {
+                    kit_text(ui, t, .medium = true);
+                    kit_text(ui, YRD_S(YRD_file_ask_note), .tone = KIT_TONE_MUTED, .small = true);
+                    cui_row(ui, .width = CUI_FILL, .gap = 8, .justify = CUI_JUSTIFY_END) {
+                        int a = kit_button(ui, "file-no", YRD_S(YRD_file_no), KIT_BUTTON_NEUTRAL, true) ? 1
+                              : kit_button(ui, "file-yes", YRD_S(YRD_file_yes), KIT_BUTTON_PRIMARY, true) ? 2 : 0;
+                        if (a) {
+                            yr_viewer_file_answer(c->v, ask, a == 2);
+                            uv_mutex_lock(&D->lock);
+                            if (c->ask_id == ask) c->ask_id = 0;
+                            uv_mutex_unlock(&D->lock);
+                        }
+                    }
+                }
+        } else if (file_k > 0) {
             cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_END, .justify = CUI_JUSTIFY_END, .pad = 14)
                 over_card(ui, fl, NULL, pct, file_k);
         }

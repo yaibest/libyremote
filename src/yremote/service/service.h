@@ -6,6 +6,8 @@
 #ifndef YR_SERVICE_H
 #define YR_SERVICE_H
 
+#include "yremote/host/host.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -26,6 +28,8 @@ void yr_service_stop_signal(void);              /* from a signal handler (async-
 
 /* the session process: the host engine over the service's pipe until the service goes away (or yr_service_stop).
  * src: NULL the screen (the lab: its synthetic source). 0, 1 cannot start */
+/* (the lab's: this answers for the person instead of the message box; a shipped program never calls it) */
+void yr_agent_decide_by(unsigned (*fn)(void *u, const yr_hello *h, const yr_caller *c));
 struct yr_source;
 int yr_agent_run(const char *dir, const char *pipe, struct yr_source *src);
 /* the session process run as the person (host.md, security-review.md): it ends with YR_AGENT_WANTS_SYSTEM when the

@@ -45,12 +45,12 @@ bool yr_conf_load(const char *dir, yr_conf *c) {
         c->key[n] = 0;
         fclose(f);
     }
-    if (strlen(c->key) < 12) {
+    if (strlen(c->key) < 12) {   /* (one of 12 is from before: kept) */
         static const char abc[] = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
-        uint8_t r[12];
+        uint8_t r[YR_KEY_LEN];
         yr_random(r, sizeof r);
-        for (int i = 0; i < 12; i++) c->key[i] = abc[r[i] % (sizeof abc - 1)];
-        c->key[12] = 0;
+        for (int i = 0; i < YR_KEY_LEN; i++) c->key[i] = abc[r[i] % (sizeof abc - 1)];
+        c->key[YR_KEY_LEN] = 0;
         char tmp[1100];
         yb_snprintf(tmp, sizeof tmp, "%s.tmp", p);
         f = yr_fopen(tmp, "wb");

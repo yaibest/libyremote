@@ -55,8 +55,9 @@ typedef struct {
     bool owner;                     /* logged in to this computer's owner account */
 } yr_caller;
 
+#define YR_DECIDE_NOBODY 0x80000000u   /* decide: nobody was there to be asked: refused this time, asked again the next */
 typedef struct {
-    /* the permissions a viewer gets: 0 refuses. May block (a prompt) up to 30 s: it runs on its own thread, not libnpf's */
+    /* the permissions a viewer gets: 0 refuses (and this device is not asked about again for 10 minutes). May block (a prompt) up to 30 s: it runs on its own thread, not libnpf's */
     unsigned (*decide)(void *u, const yr_hello *h, const yr_caller *who);
     /* a device this computer trusts (the person ticked "don't ask again" once; by who->id): its grant, 0 not trusted.
      * Never asked about a direct one. Any thread (libnpf's); NULL none */

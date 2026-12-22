@@ -49,6 +49,9 @@ typedef struct {
     bool was_live;                    /* live once: a later "connecting" is a reconnect (the last picture kept) */
     char file_line[200];              /* the file going now, or the last one (d->lock: the files thread) */
     int file_pct;                     /* (d->lock) 0..100; -1 none going */
+    uint32_t ask_id;                  /* (d->lock) a file the other computer wants to send waits for a yes; 0 none */
+    char ask_name[128];
+    uint64_t ask_size;
     double file_t;
     char file_seen[200];
     uint64_t rate_frames, rate_bytes; /* the picture's rate, from the stats once a second */
@@ -155,6 +158,8 @@ void yr_desk_stats(const yr_desk_conn *c, yr_viewer_stats *st);  /* a session's 
 const char *yr_desk_state_text(const yr_desk_conn *c);
 const char *yr_desk_why_text(const char *why);
 const char *yr_desk_path_text(int path);
+/* a file's line for people (sent, received, why not): the page's card, and the program's for its host's files */
+void yr_desk_file_text(char *out, size_t cap, const yr_xfer_ev *e);
 
 /* the band over a host's window while someone views it: count of them (nv of them listed: who, what each may, for how
  * long); drop(u, slot) ends one, NULL when this window cannot (the "disconnect all" greyed). Its height, 0 nobody */

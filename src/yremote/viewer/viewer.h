@@ -64,6 +64,8 @@ typedef struct {
     const char *grant;               /* a one-time grant's token in hex (proto/grant.h), given in the hello; NULL none */
     unsigned want;                   /* YR_PERM_* */
     const char *files_dir;           /* files the host sends land here: NULL the person's downloads */
+    bool ask_files;                  /* a file the host sends by itself waits for yr_viewer_file_answer (hooks.file: YR_XFER_ASKED);
+                                      * false: taken (a program with nobody to ask) */
     bool play_audio;                 /* with YR_PERM_AUDIO wanted: the sound to this computer's output */
     uint16_t screen_w, screen_h;
     float scale;
@@ -128,6 +130,8 @@ void yr_viewer_stats_get(yr_viewer *v, yr_viewer_stats *s);
 
 /* a file to the host (files granted: the channel open): its id, or 0 (not a file, no files channel, the queue full) */
 uint32_t yr_viewer_send_file(yr_viewer *v, const char *path);
+/* the person's answer to a file the host sends (cfg.ask_files) */
+void yr_viewer_file_answer(yr_viewer *v, uint32_t id, bool yes);
 /* a clipboard image or copied file (flags YR_FILE_CLIP_*): its id, or 0 */
 uint32_t yr_viewer_send_clip(yr_viewer *v, const char *path, uint16_t flags);
 

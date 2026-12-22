@@ -43,6 +43,8 @@ struct yr_xfer {
     int nq;
     uint32_t next_id;
     uint32_t cancel_id;              /* asked to stop (yr_xfer_cancel) */
+    uint32_t answer_id;              /* the person's answer (yr_xfer_answer); under lock */
+    bool answer_yes;
     bool reset;                      /* the channel went (yr_xfer_reset) */
     uint32_t rate;                   /* the sender's limit (0: none); under lock */
     bool peer_z;                     /* the other side takes compressed blocks (YR_FEAT_FILES_Z); under lock */
@@ -69,6 +71,8 @@ struct yr_xfer {
         uint8_t raw[YR_FILE_CHUNK];  /* a block read, before it is compressed */
         bool z_tried, z_off;         /* this file's first block tried: compressing it gave little, the rest goes as it is */
     } tx;
+    struct { bool on; yr_file_offer o; uint64_t at; } ask;   /* the offer the person is asked about */
+    uint64_t ask_ok_until;           /* a yes given lately: until then no asking (YR_XFER_ASK_KEEP_US) */
     struct {
         bool on;
         uint32_t id;
@@ -277,7 +281,24 @@ static void rx_cancel(yr_xfer *x, uint8_t reason, bool keep_part, const char *wh
     x->rx.on = false;
 }
 
-static void rx_offer(yr_xfer *x, const yr_file_offer *o) {
+static void ask_event(yr_xfer *x, int kind, const char *why) {
+    char name[YR_FILE_NAME_MAX + 1];
+    yr_file_name_clean(x->ask.o.name, strlen(x->ask.o.name), name, sizeof name);
+    if (!x->cfg.event) return;
+    yr_xfer_ev e = { kind, false, x->ask.o.id, name, NULL, 0, x->ask.o.size, why, x->ask.o.flags };
+    x->cfg.event(x->cfg.u, &e);
+}
+
+/* the asking over: told to the sender (reason, 0 not) and here */
+static void ask_drop(yr_xfer *x, uint8_t reason, const char *why) {
+    if (!x->ask.on) return;
+    uint8_t b[32];
+    x->ask.on = false;
+    if (reason) put_ctl(x, b, yr_file_cancel_put(b, sizeof b, x->ask.o.id, reason));
+    ask_event(x, YR_XFER_FAILED, why);
+}
+
+static void rx_offer(yr_xfer *x, const yr_file_offer *o, bool answered) {
     uint8_t b[64];
     uv_mutex_lock(&x->lock);
     unsigned acc = x->accept;
@@ -286,8 +307,15 @@ static void rx_offer(yr_xfer *x, const yr_file_offer *o) {
     if (locked) { put_ctl(x, b, yr_file_cancel_put(b, sizeof b, o->id, YR_FILE_CANCEL_LOCKED)); return; }
     bool clip = (o->flags & (YR_FILE_CLIP_IMAGE | YR_FILE_CLIP_FILES)) != 0;
     bool ok = x->dir[0] && (clip ? (acc & YR_XFER_ACCEPT_CLIP) : (acc & YR_XFER_ACCEPT_FILES)) &&
-              (!(o->flags & YR_FILE_CLIP_IMAGE) || o->size <= (64u << 20));   /* (an image: 64 MB at most, input.md) */
-    if (!ok || x->rx.on) { put_ctl(x, b, yr_file_cancel_put(b, sizeof b, o->id, YR_FILE_CANCEL_REFUSED)); return; }
+              (!clip || o->size <= YR_XFER_CLIP_MAX);   /* (input.md) */
+    if (ok && x->cfg.ask && !clip && !answered && !x->rx.on && !x->ask.on && yr_now_us() >= x->ask_ok_until) {
+        x->ask.on = true;
+        x->ask.o = *o;
+        x->ask.at = yr_now_us();
+        ask_event(x, YR_XFER_ASKED, NULL);
+        return;
+    }
+    if (!ok || x->rx.on || x->ask.on) { put_ctl(x, b, yr_file_cancel_put(b, sizeof b, o->id, YR_FILE_CANCEL_REFUSED)); return; }
     memset(&x->rx, 0, sizeof x->rx);
     x->rx.flags = o->flags;
     x->rx.dir = (o->flags & YR_FILE_CLIP_IMAGE) && x->clip_dir[0] ? x->clip_dir : x->dir;
@@ -304,6 +332,12 @@ static void rx_offer(yr_xfer *x, const yr_file_offer *o) {
     yb_snprintf(x->rx.part, sizeof x->rx.part, "%s/.yremote-%s.part", x->rx.dir, hex);
     long long have = yr_file_size(x->rx.part);
     if (have < 0 || (uint64_t)have > o->size) { yr_remove(x->rx.part); have = 0; }
+    long long room = yr_disk_free(x->rx.dir);
+    if (room >= 0 && ((uint64_t)room < YR_XFER_KEEP_FREE || (uint64_t)room - YR_XFER_KEEP_FREE < o->size - (uint64_t)have)) {
+        put_ctl(x, b, yr_file_cancel_put(b, sizeof b, o->id, YR_FILE_CANCEL_FULL));
+        event(x, YR_XFER_FAILED, false, o->id, x->rx.name, NULL, 0, o->size, "full");
+        return;
+    }
     yb_sha256_init(&x->rx.sha);
     if (have > 0) {   /* (what is there already goes into the hash) */
         FILE *f = yr_fopen(x->rx.part, "rb");
@@ -364,6 +398,7 @@ static void rx_done(yr_xfer *x, uint32_t id, const uint8_t sha[32]) {
     yb_snprintf(path, sizeof path, "%s/%s", x->rx.dir, x->rx.name);
     for (int i = 2; yr_exists(path) && i < 1000; i++)
         yb_snprintf(path, sizeof path, "%s/%.*s (%d)%s", x->rx.dir, (int)stem, x->rx.name, i, dot && dot != x->rx.name ? dot : "");
+    if (!(x->rx.flags & YR_FILE_CLIP_IMAGE)) yr_mark_foreign(x->rx.part);   /* (before it has its name: never there unmarked) */
     if (yr_rename(x->rx.part, path) != 0) { rx_cancel(x, 0, true, "cannot rename"); return; }
     const char *base = strrchr(path, '/');
     event(x, YR_XFER_RECEIVED, false, x->rx.id, base ? base + 1 : path, path, x->rx.got, x->rx.size, NULL);
@@ -371,6 +406,7 @@ static void rx_done(yr_xfer *x, uint32_t id, const uint8_t sha[32]) {
     x->st.files_received++;
     uv_mutex_unlock(&x->lock);
     x->rx.on = false;
+    if (x->ask_ok_until) x->ask_ok_until = yr_now_us() + YR_XFER_ASK_KEEP_US;
 }
 
 static void handle(yr_xfer *x, const yr_msg *m) {
@@ -379,13 +415,15 @@ static void handle(yr_xfer *x, const yr_msg *m) {
     uint32_t id;
     uint64_t off;
     uint8_t sha[32], reason;
-    if (yr_file_offer_get(m, &o)) rx_offer(x, &o);
+    if (yr_file_offer_get(m, &o)) rx_offer(x, &o, false);
     else if (yr_file_data_get(m, &d)) rx_data(x, &d);
     else if (yr_file_done_get(m, &id, sha)) rx_done(x, id, sha);
     else if (yr_file_accept_get(m, &id, &off)) tx_accepted(x, id, off);
     else if (yr_file_cancel_get(m, &id, &reason)) {
+        if (x->ask.on && id == x->ask.o.id) ask_drop(x, 0, "the sender stopped");
         if (x->rx.on && id == x->rx.id) rx_cancel(x, 0, reason != YR_FILE_CANCEL_BAD, "the sender stopped");
-        if (x->tx.state != TX_IDLE && id == x->tx.id) tx_end(x, false, reason == YR_FILE_CANCEL_REFUSED ? "refused" : reason == YR_FILE_CANCEL_LOCKED ? "locked" : "stopped");
+        if (x->tx.state != TX_IDLE && id == x->tx.id) tx_end(x, false, reason == YR_FILE_CANCEL_REFUSED ? "refused" : reason == YR_FILE_CANCEL_LOCKED ? "locked"
+                                                                    : reason == YR_FILE_CANCEL_FULL ? "full" : "stopped");
     }
 }
 
@@ -394,9 +432,10 @@ static void run(void *arg) {
     for (;;) {
         uv_mutex_lock(&x->lock);
         bool waiting = (x->tx.pending_len || x->ctl_len) && !x->writable;
-        while (!x->stop && !x->head && !x->in_overflow && x->cancel_id == 0 && !x->reset &&
+        while (!x->stop && !x->head && !x->in_overflow && x->cancel_id == 0 && !x->answer_id && !x->reset &&
                (waiting || (x->tx.state == TX_IDLE && !x->nq) || x->tx.state == TX_OFFERED)) {
             uv_cond_timedwait(&x->cv, &x->lock, 50000000ull);
+            if (x->ask.on && yr_now_us() - x->ask.at > YR_XFER_ASK_US) break;
             if (waiting) break;   /* (busy: tried again every 50 ms even without writable) */
         }
         if (x->stop) { uv_mutex_unlock(&x->lock); break; }
@@ -408,6 +447,9 @@ static void run(void *arg) {
         x->in_overflow = false;
         uint32_t cancel = x->cancel_id;
         x->cancel_id = 0;
+        uint32_t answer = x->answer_id;
+        bool yes = x->answer_yes;
+        x->answer_id = 0;
         bool reset = x->reset;
         x->reset = false;
         bool unhold = x->hold;   /* (the whole queue is taken: room again) */
@@ -417,6 +459,7 @@ static void run(void *arg) {
         if (reset) {   /* (what came before the channel went is dropped with it: a new offer starts afresh) */
             while (list) { inmsg *n = list->next; free(list); list = n; }
             x->ctl_len = 0;
+            ask_drop(x, 0, "the connection went");
             if (x->tx.state != TX_IDLE) tx_end(x, false, "the connection went");
             if (x->rx.on) rx_cancel(x, 0, true, "the connection went");
             continue;
@@ -428,6 +471,14 @@ static void run(void *arg) {
             list = n;
         }
         if (overflow) rx_cancel(x, YR_FILE_CANCEL_DISK, true, "too slow");
+        if (x->ask.on && answer == x->ask.o.id) {
+            if (yes) {
+                yr_file_offer o = x->ask.o;
+                x->ask.on = false;
+                x->ask_ok_until = yr_now_us() + YR_XFER_ASK_KEEP_US;
+                rx_offer(x, &o, true);
+            } else ask_drop(x, YR_FILE_CANCEL_REFUSED, "refused");
+        } else if (x->ask.on && yr_now_us() - x->ask.at > YR_XFER_ASK_US) ask_drop(x, YR_FILE_CANCEL_REFUSED, "refused");
         if (cancel) {
             uint8_t b[32];
             if (x->tx.state != TX_IDLE && cancel == x->tx.id) { put_ctl(x, b, yr_file_cancel_put(b, sizeof b, cancel, YR_FILE_CANCEL_USER)); tx_end(x, false, "stopped"); }
@@ -477,6 +528,14 @@ void yr_xfer_peer_feat(yr_xfer *x, unsigned feat) {
 void yr_xfer_lock(yr_xfer *x, bool locked) {
     uv_mutex_lock(&x->lock);
     x->locked = locked;
+    uv_mutex_unlock(&x->lock);
+}
+
+void yr_xfer_answer(yr_xfer *x, uint32_t id, bool yes) {
+    uv_mutex_lock(&x->lock);
+    x->answer_id = id;
+    x->answer_yes = yes;
+    uv_cond_signal(&x->cv);
     uv_mutex_unlock(&x->lock);
 }
 
