@@ -25,6 +25,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) {
     static yr_device dv[50];
     int nd;
     bool complete;
+    char why[64];
+    int rf = yr_status_refusal((const char *)d, n, why, sizeof why);
+    if (rf < YR_REFUSED_NONE || rf > YR_REFUSED_ENROLL || !memchr(why, 0, sizeof why)) abort();
     char next[YR_CURSOR_MAX];
     if (yr_devices_parse_page((const char *)d, n, dv, 50, &nd, &complete, next)) {
         size_t cl = strnlen(next, YR_CURSOR_MAX);

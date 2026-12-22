@@ -169,6 +169,29 @@ bool yr_devices_parse_page(const char *json, size_t len, yr_device *out, int cap
     return true;
 }
 
+int yr_status_refusal(const char *json, size_t len, char *why, size_t cap) {
+    if (cap) why[0] = 0;
+    if (!json || len > YR_LIST_FILE_MAX || cap < 2) return YR_REFUSED_NONE;
+    yyjson_doc *d = yyjson_read(json, len, 0);
+    if (!d) return YR_REFUSED_NONE;
+    yyjson_val *o = yyjson_doc_get_root(d);
+    int r = YR_REFUSED_NONE;
+    yyjson_val *en = yyjson_obj_get(o, "enroll");
+    char st[16], err[64];
+    field(en, "state", st, sizeof st);
+    if (yyjson_is_obj(en) && !strcmp(st, "refused")) {
+        field(en, "reason", why, cap);
+        if (!why[0]) field(en, "error", why, cap);
+        r = YR_REFUSED_ENROLL;
+    } else if (yyjson_is_true(yyjson_obj_get(o, "server_refused"))) {
+        field(o, "server_error", err, sizeof err);
+        yb_snprintf(why, cap, "%s", err);
+        r = strstr(err, "(unauthenticated)") ? YR_REFUSED_KEY : YR_REFUSED_LOGIN;
+    }
+    yyjson_doc_free(d);
+    return r;
+}
+
 bool yr_reply_error(const char *json, size_t len, char *out, size_t cap) {
     out[0] = 0;
     if (!json || len > YR_LIST_FILE_MAX) return false;

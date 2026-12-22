@@ -28,6 +28,12 @@ typedef struct { uint64_t number; char name[128]; char model[32]; bool online, o
 bool yr_devices_parse(const char *json, size_t len, yr_device *out, int cap, int *n, bool *complete);
 /* the same, and the next page's cursor into next (NUL ended, "" none: the last page) */
 bool yr_devices_parse_page(const char *json, size_t len, yr_device *out, int cap, int *n, bool *complete, char next[YR_CURSOR_MAX]);
+/* libnpf's status (npf_status_json) of a host: why the platform will not have it now. YR_REFUSED_KEY: the login refused
+ * as "unauthenticated" (this number went to another key: enrolling again gets it back); YR_REFUSED_LOGIN: refused
+ * otherwise; YR_REFUSED_ENROLL: the enrolment refused (why: its reason, "wait" while the other key was online lately);
+ * YR_REFUSED_NONE: neither. why: libnpf's words, cut to cap */
+enum { YR_REFUSED_NONE = 0, YR_REFUSED_KEY, YR_REFUSED_LOGIN, YR_REFUSED_ENROLL };
+int yr_status_refusal(const char *json, size_t len, char *why, size_t cap);
 /* a platform reply's error ({"error": key, "message"}) as "key (message)" into out; false when it has none */
 bool yr_reply_error(const char *json, size_t len, char *out, size_t cap);
 /* the browser login's answers (the platform's /api/link/start and /api/link/poll): what is there of

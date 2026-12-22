@@ -61,6 +61,17 @@ void test_proto_lists(void) {
     CHECK(yr_devices_parse_page(pg2, strlen(pg2), d, 4, &n, &complete, next) && !next[0]);   /* (not a number: no cursor) */
     const char *pg3 = "{\"devices\":[],\"next_cursor\":730283994}";
     CHECK(yr_devices_parse_page(pg3, strlen(pg3), d, 4, &n, &complete, next) && !strcmp(next, "730283994"));
+    /* libnpf's status: the number gone to another key, another refusal, the enrolment refused, nothing */
+    char why[64];
+    const char *r1 = "{\"online\":false,\"server_refused\":true,\"server_error\":\"server 1 refused the login (unauthenticated)\"}";
+    CHECK(yr_status_refusal(r1, strlen(r1), why, sizeof why) == YR_REFUSED_KEY && strstr(why, "unauthenticated"));
+    const char *r2 = "{\"server_refused\":true,\"server_error\":\"server 1 refused the login (forbidden)\"}";
+    CHECK(yr_status_refusal(r2, strlen(r2), why, sizeof why) == YR_REFUSED_LOGIN);
+    const char *r3 = "{\"enroll\":{\"state\":\"refused\",\"error\":\"rate_limited\",\"reason\":\"wait\"},\"server_refused\":true}";
+    CHECK(yr_status_refusal(r3, strlen(r3), why, sizeof why) == YR_REFUSED_ENROLL && !strcmp(why, "wait"));
+    const char *r4 = "{\"online\":true,\"enroll\":{\"state\":\"enrolled\"}}";
+    CHECK(yr_status_refusal(r4, strlen(r4), why, sizeof why) == YR_REFUSED_NONE && !why[0]);
+    CHECK(yr_status_refusal("[", 1, why, sizeof why) == YR_REFUSED_NONE);
     /* trusted.json and saved.json round trips; a duplicate peer kept once */
     yr_trust t[3] = { { "abc", "Mac", 3, 5 }, { "def", "", 1, 6 } }, t2[3];
     static char out[4096];
