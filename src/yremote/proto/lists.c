@@ -122,8 +122,14 @@ size_t yr_saved_json(const yr_saved *l, int n, char *out, size_t cap) {
 }
 
 bool yr_devices_parse(const char *json, size_t len, yr_device *out, int cap, int *n, bool *complete) {
+    char next[YR_CURSOR_MAX];
+    return yr_devices_parse_page(json, len, out, cap, n, complete, next);
+}
+
+bool yr_devices_parse_page(const char *json, size_t len, yr_device *out, int cap, int *n, bool *complete, char next[YR_CURSOR_MAX]) {
     *n = 0;
     *complete = true;
+    next[0] = 0;
     if (!json || len > YR_LIST_FILE_MAX) return false;
     yyjson_doc *d = yyjson_read(json, len, 0);
     if (!d) return false;
@@ -134,6 +140,10 @@ bool yr_devices_parse(const char *json, size_t len, yr_device *out, int cap, int
     if (!yyjson_is_arr(a)) { yyjson_doc_free(d); return false; }
     yyjson_val *c = yyjson_obj_get(o, "complete");
     *complete = !yyjson_is_bool(c) || yyjson_get_bool(c);
+    yyjson_val *nc = yyjson_obj_get(o, "next_cursor");   /* (a string, or the platform's number as a number) */
+    if (yyjson_is_str(nc) && yyjson_get_len(nc) < YR_CURSOR_MAX) field(o, "next_cursor", next, YR_CURSOR_MAX);
+    else if (yyjson_is_uint(nc)) yb_snprintf(next, YR_CURSOR_MAX, "%llu", (unsigned long long)yyjson_get_uint(nc));
+    for (const char *q = next; *q; q++) if (*q < '0' || *q > '9') { next[0] = 0; break; }   /* (a cursor is a number) */
     size_t i, m;
     yyjson_val *e;
     yyjson_arr_foreach(a, i, m, e) {
@@ -151,6 +161,7 @@ bool yr_devices_parse(const char *json, size_t len, yr_device *out, int cap, int
         field(e, "model", x->model, sizeof x->model);
         yyjson_val *on = yyjson_obj_get(e, "online");
         x->online = yyjson_is_bool(on) && yyjson_get_bool(on);
+        x->online_known = yyjson_is_bool(on);
         x->last_seen = num(e, "last_seen");
         (*n)++;
     }

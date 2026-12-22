@@ -20,10 +20,14 @@ size_t yr_trust_json(const yr_trust *l, int n, char *out, size_t cap);
 bool yr_saved_parse(const char *json, size_t len, yr_saved *out, int cap, int *n);
 size_t yr_saved_json(const yr_saved *l, int n, char *out, size_t cap);
 
-/* the platform's device_list reply ({"data": {"devices": [{device_id, name, model, online, last_seen}], complete}}, or
- * that data object itself): the account's computers, at most cap; *complete false when there are more pages */
-typedef struct { uint64_t number; char name[128]; char model[32]; bool online; int64_t last_seen; } yr_device;
+/* the platform's device_list reply ({"data": {"devices": [{device_id, name, model, online, last_seen}], complete,
+ * next_cursor}}, or that data object itself): the account's computers, at most cap; *complete false when there are more
+ * pages. online_known: the reply said online true or false (missing, or not a boolean: not known, online false) */
+#define YR_CURSOR_MAX 32   /* next_cursor kept up to this (a number); a longer one: none (the paging stops) */
+typedef struct { uint64_t number; char name[128]; char model[32]; bool online, online_known; int64_t last_seen; } yr_device;
 bool yr_devices_parse(const char *json, size_t len, yr_device *out, int cap, int *n, bool *complete);
+/* the same, and the next page's cursor into next (NUL ended, "" none: the last page) */
+bool yr_devices_parse_page(const char *json, size_t len, yr_device *out, int cap, int *n, bool *complete, char next[YR_CURSOR_MAX]);
 /* a platform reply's error ({"error": key, "message"}) as "key (message)" into out; false when it has none */
 bool yr_reply_error(const char *json, size_t len, char *out, size_t cap);
 /* the browser login's answers (the platform's /api/link/start and /api/link/poll): what is there of

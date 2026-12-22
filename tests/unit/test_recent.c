@@ -53,6 +53,14 @@ void test_proto_lists(void) {
     CHECK(yr_devices_parse(j, strlen(j), d, 4, &n, &complete));
     CHECK(n == 2 && !complete && d[0].number == 161762477u && d[0].online && !strcmp(d[0].model, "yremote") && d[1].number == 730283994u && !d[1].online);
     CHECK(!yr_devices_parse("{}", 2, d, 4, &n, &complete) && n == 0);
+    CHECK(d[0].online_known && !d[1].online_known);   /* (no "online": not known, not offline) */
+    char next[YR_CURSOR_MAX];
+    const char *pg = "{\"devices\":[{\"device_id\":\"5\",\"online\":false}],\"complete\":false,\"next_cursor\":\"5\"}";
+    CHECK(yr_devices_parse_page(pg, strlen(pg), d, 4, &n, &complete, next) && n == 1 && !strcmp(next, "5") && d[0].online_known && !d[0].online);
+    const char *pg2 = "{\"devices\":[],\"complete\":false,\"next_cursor\":\"5;drop\"}";
+    CHECK(yr_devices_parse_page(pg2, strlen(pg2), d, 4, &n, &complete, next) && !next[0]);   /* (not a number: no cursor) */
+    const char *pg3 = "{\"devices\":[],\"next_cursor\":730283994}";
+    CHECK(yr_devices_parse_page(pg3, strlen(pg3), d, 4, &n, &complete, next) && !strcmp(next, "730283994"));
     /* trusted.json and saved.json round trips; a duplicate peer kept once */
     yr_trust t[3] = { { "abc", "Mac", 3, 5 }, { "def", "", 1, 6 } }, t2[3];
     static char out[4096];

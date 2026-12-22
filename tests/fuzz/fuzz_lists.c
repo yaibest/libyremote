@@ -25,6 +25,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) {
     static yr_device dv[50];
     int nd;
     bool complete;
+    char next[YR_CURSOR_MAX];
+    if (yr_devices_parse_page((const char *)d, n, dv, 50, &nd, &complete, next)) {
+        size_t cl = strnlen(next, YR_CURSOR_MAX);
+        if (cl >= YR_CURSOR_MAX) abort();
+        for (size_t q = 0; q < cl; q++) if (next[q] < '0' || next[q] > '9') abort();
+    }
     if (yr_devices_parse((const char *)d, n, dv, 50, &nd, &complete))
         for (int i = 0; i < nd; i++) if (!dv[i].number || memchr(dv[i].name, 0, sizeof dv[i].name) == NULL) abort();
     return 0;
