@@ -283,6 +283,8 @@ static void take_cfg(yr_desk *d, int slot, const yr_viewer_cfg *vc) {
     c->vc.grant = vc->grant ? c->own_grant : NULL;
     if (vc->password && vc->password != c->own_password) yb_snprintf(c->own_password, sizeof c->own_password, "%s", vc->password);
     c->vc.password = vc->password ? c->own_password : NULL;
+    if (vc->name && vc->name != c->own_name) yb_snprintf(c->own_name, sizeof c->own_name, "%s", vc->name);
+    c->vc.name = vc->name ? c->own_name : NULL;
     c->vc.hooks.file = conn_file;
     c->vc.hooks.picture = conn_picture;
     c->vc.hooks.state = conn_state;

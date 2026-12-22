@@ -25,6 +25,7 @@
 
 struct yr_viewer {
     yr_viewer_cfg cfg;
+    char name[128];                  /* cfg.name's copy (said again at each hello, long after open) */
     char grant[2 * 32 + 1];          /* the one-time grant's token (hex; cfg.grant copied, the caller's may go) */
     yr_node *node;
     uint32_t peer;
@@ -186,7 +187,9 @@ static void hook_session(void *u, uint32_t session, bool up) {
         v->pw_tries = 0;
         size_t n = hello_json(v, body, sizeof body, NULL);
         uint32_t svc = 0;
-        if (n && yr_node_ask(v->node, session, body, &svc) == NPF_OK) { v->service = svc; set_state(v, YR_VS_ASKING, NULL); }
+        int rc = n ? yr_node_ask(v->node, session, body, &svc) : -1;
+        if (rc == NPF_OK) { v->service = svc; set_state(v, YR_VS_ASKING, NULL); }
+        else { fprintf(stderr, "viewer: the host not asked (%d): again soon\n", rc); reask_later(v, "asking again"); }
     } else if (!up && session == v->session) {
         v->session = 0;
         service_reset(v);
@@ -662,6 +665,8 @@ yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap) {
     v->cfg = *c;
     if (c->grant) yb_snprintf(v->grant, sizeof v->grant, "%.64s", c->grant);
     v->cfg.grant = NULL;
+    yb_snprintf(v->name, sizeof v->name, "%s", c->name ? c->name : "");
+    v->cfg.name = v->name;
     uv_mutex_init(&v->lock);
     uv_cond_init(&v->cv);
     yr_ring_init(&v->queue, YR_DECODE_QUEUE, 32u << 20);
