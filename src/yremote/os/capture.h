@@ -40,6 +40,12 @@ void yr_capture_stop(yr_capture *c);
 /* a window of this process left out of every capture of it, or in again (macOS: ScreenCaptureKit's window number; the
  * mark's, the privacy screen's); any thread, takes effect soon. Nothing elsewhere */
 void yr_capture_hide(uint32_t window, bool on);
+/* the running captures leave it out by now (or there are none): until then it may be in a picture */
+bool yr_capture_hidden(uint32_t window);
+/* every running capture looks at its next picture, the whole desktop: how much of it is not black, 0..1; -1 not looked
+ * yet, or not here (Windows: whether the privacy screen's flag works, privacy_win.c) */
+void yr_capture_look(void);
+float yr_capture_looked(void);
 /* the parts of the display that moved into the picture being handed to fn (Desktop Duplication's move rects: a scroll,
  * a window dragged), in base/move.h's units; called inside fn, on the capture's thread. 0 where the system does not
  * say (macOS) */

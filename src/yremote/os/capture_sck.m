@@ -74,6 +74,7 @@
 /* the windows left out (yr_capture_hide) and the captures running, to tell them; under @synchronized(hide_lock()) */
 #define HIDE_MAX 8
 static uint32_t hidden[HIDE_MAX];
+static int left_out[HIDE_MAX];     /* captures whose filter has it by now */
 static NSHashTable<YRCapture *> *running;
 static id hide_lock(void) {
     static id l;
@@ -98,7 +99,7 @@ void yr_capture_hide(uint32_t window, bool on) {
             if (hidden[i] == window) { hidden[i] = 0; at = i; }
             else if (!hidden[i] && at < 0) at = i;
         }
-        if (on && at >= 0) hidden[at] = window;
+        if (on && at >= 0) { hidden[at] = window; left_out[at] = 0; }
         if (!running.count) return;   /* (a capture started later looks by itself) */
     }
     if (!on) return;   /* (a window gone needs no new filter) */
@@ -115,12 +116,24 @@ void yr_capture_hide(uint32_t window, bool on) {
                     if (d.displayID != o.display) continue;
                     [o.stream updateContentFilter:[[SCContentFilter alloc] initWithDisplay:d excludingWindows:out]
                                 completionHandler:^(NSError *y) {
-                        if (y) fprintf(stderr, "yremote capture: a window cannot be left out: %s\n", y.localizedDescription.UTF8String);
+                        if (y) { fprintf(stderr, "yremote capture: a window cannot be left out: %s\n", y.localizedDescription.UTF8String); return; }
+                        @synchronized(hide_lock()) {
+                            for (SCWindow *w in out) for (int i = 0; i < HIDE_MAX; i++) if (hidden[i] == w.windowID) left_out[i]++;
+                        }
                     }];
                 }
         }];
     });
 }
+
+bool yr_capture_hidden(uint32_t window) {
+    @synchronized(hide_lock()) {
+        for (int i = 0; i < HIDE_MAX; i++) if (hidden[i] == window) return left_out[i] >= (int)running.count;
+    }
+    return false;
+}
+void yr_capture_look(void) {}   /* (nothing to find out: the filter says what is left out) */
+float yr_capture_looked(void) { return -1; }
 
 struct yr_capture {
     YRCapture *obj;   /* (ARC: kept by this struct through a retained bridge) */

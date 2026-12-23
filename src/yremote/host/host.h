@@ -7,6 +7,7 @@
 #ifndef YR_HOST_H
 #define YR_HOST_H
 
+#include "yremote/os/privacy.h"
 #include "yremote/proto/caps.h"
 #include "yremote/proto/grant.h"
 #include "yremote/proto/scroll.h"
@@ -81,6 +82,13 @@ typedef struct {
     void *u;
 } yr_host_hooks;
 
+typedef struct {                    /* (os/privacy.h's calls) */
+    bool (*can)(void);
+    void (*set)(const yr_privacy_words *w);
+    int (*state)(void);
+    void (*alive)(void);
+} yr_privacy_ops;
+
 typedef struct {
     yr_node_cfg node;               /* (hooks and u are the engine's: left out) */
     const char *name;               /* this computer's name, in the welcome */
@@ -104,6 +112,7 @@ typedef struct {
     /* only one-time grants let a viewer in (yr_host_grant: a program that hands them over its own channel, ycode's desk
      * agent): no owner's account, trusted peer, password or decide hook */
     bool grant_only;
+    const yr_privacy_ops *privacy;  /* tests: in the place of this system's privacy screen (os/privacy.h); NULL that */
 } yr_host_cfg;
 
 yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap);

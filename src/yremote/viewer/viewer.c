@@ -114,6 +114,9 @@ struct yr_viewer {
     uint32_t term, term_was;         /* their channel, and the one that went (lock) */
     uint8_t term_no;
     uint64_t term_ask_at;
+    bool pv_want;                    /* the privacy screen wanted; said again at pv_at (lock) */
+    uint64_t pv_at;
+    uint8_t pv_state, pv_why;        /* as the host said last (lock) */
     yr_fwd *fw;                      /* its forwarded ports (session/fwd.h), made with the first rule (lock) */
     uint32_t fwd;                    /* their channel (lock) */
     uint8_t fwd_no;
@@ -439,6 +442,13 @@ static int on_main(void *u, const yr_msg *m) {
         v->perms_tell = true;
         files_accept(v, v->grant_now);
     }
+    uint8_t pst, pwhy;
+    if (yr_privacy_state_get(m, &pst, &pwhy)) {
+        v->pv_state = pst;
+        v->pv_why = pwhy;
+        if (pst == YR_PV_OFF && pwhy) v->pv_want = false;   /* (it said why not: a new click asks again) */
+        v->perms_tell = true;   /* (the interface looks again) */
+    }
     uint8_t tag, no;
     if (yr_tool_answer_get(m, &tag, &no) && no && (tag == YR_TAG_FS || tag == YR_TAG_TERM || tag == YR_TAG_FWD)) { *(tag == YR_TAG_FS ? &v->fs_no : tag == YR_TAG_TERM ? &v->term_no : &v->fwd_no) = no; tool_ev(v, 0); }
     yr_scroll_hint sh;
@@ -610,7 +620,11 @@ static void tools_run(yr_viewer *v) {
     v->fwd_no = 0;
     bool fwd = v->fwd != 0, fwd_may = (v->grant_now & YR_PERM_FWD) != 0, fwd_can = (v->host_feat & YR_FEAT_FWD) != 0;
     uint64_t fwd_ask_at = v->fwd_ask_at;
+    bool pv = live && v->pv_want && now >= v->pv_at;
+    if (pv) v->pv_at = now + YR_PV_BEAT_MS * 1000u;
+    if (!live) v->pv_state = YR_PV_OFF;
     uv_mutex_unlock(&v->lock);
+    if (pv) yr_node_send(v->node, chan, buf, yr_u8_put(buf, sizeof buf, YR_MSG_PRIVACY, 1));
     if (fw && fwd_no) yr_fwd_refused(fw, fwd_no);
     if (fw && live && !fwd && now >= fwd_ask_at && yr_fwd_wants(fw)) {
         uv_mutex_lock(&v->lock);
@@ -851,7 +865,7 @@ static void dec_run(void *arg) {
             if (session && yr_node_session(v->node, session, &si)) { yr_xfer_rtt(v->xfer, si.rtt_ms); if (fw) yr_fwd_rtt(fw, si.rtt_ms); }
         }
         uv_mutex_lock(&v->lock);
-        while (!v->stop && !v->queue.n && !v->tool_kick && !((v->files || v->fwd) && yr_now_us() - rtt_at >= 250000u) && yr_now_us() - t < 1000000u) {   /* (a still
+        while (!v->stop && !v->queue.n && !v->tool_kick && !((v->files || v->fwd) && yr_now_us() - rtt_at >= 250000u) && yr_now_us() - t < (v->pv_want ? 250000u : 1000000u)) {   /* (a still
             * picture, or none: the round trip is told all the same, or files stay at the rate they began with; and a channel
             * asked for and not there is asked for again: tools_run once a second) */
             uint64_t now = yr_now_us();
@@ -1115,6 +1129,25 @@ void yr_viewer_sas(yr_viewer *v) {
     uv_mutex_unlock(&v->lock);
     size_t n = yr_msg_put(buf, sizeof buf, YR_MSG_SAS, 0, NULL, 0);
     if (n && ch) yr_node_send(v->node, ch, buf, n);
+}
+
+void yr_viewer_privacy(yr_viewer *v, bool on) {
+    uint8_t buf[16];
+    uv_mutex_lock(&v->lock);
+    uint32_t ch = v->state == YR_VS_LIVE ? v->chan : 0;
+    v->pv_want = on;
+    v->pv_at = yr_now_us() + YR_PV_BEAT_MS * 1000u;
+    if (on) v->pv_why = 0;
+    uv_mutex_unlock(&v->lock);
+    if (ch) yr_node_send(v->node, ch, buf, yr_u8_put(buf, sizeof buf, YR_MSG_PRIVACY, on));
+}
+bool yr_viewer_privacy_get(yr_viewer *v, uint8_t *state, uint8_t *why) {
+    uv_mutex_lock(&v->lock);
+    *state = v->pv_state;
+    *why = v->pv_why;
+    bool on = v->pv_want;
+    uv_mutex_unlock(&v->lock);
+    return on;
 }
 
 void yr_viewer_volume(yr_viewer *v, float gain) { v->volume = gain < 0 ? 0 : gain > 1 ? 1 : gain; }

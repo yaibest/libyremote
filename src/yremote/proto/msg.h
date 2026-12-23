@@ -58,8 +58,18 @@ enum {
     /* main channel again: the tools' channels, made when they are wanted (tools.md "按需开通道") */
     YR_MSG_TOOL_OPEN = 80,   /* viewer -> host: u8 tag */
     YR_MSG_TOOL_ANSWER = 81, /* host -> viewer: u8 tag, u8 why not (YR_TOOL_*; 0: the channel comes) */
+    /* the privacy screen (tools.md "防窥") */
+    YR_MSG_PRIVACY = 82,     /* viewer -> host: u8 on; said again each YR_PV_BEAT_MS while it is wanted: a host that does
+                              * not hear it for YR_PV_GONE_MS takes the screen off (a network gone, a viewer stuck) */
+    YR_MSG_PRIVACY_STATE = 83, /* host -> viewer: u8 YR_PV_*, u8 why not (YR_PVW_*); when it changes */
     YR_MSG_TYPES_END = 96
 };
+
+#define YR_PV_BEAT_MS 500
+#define YR_PV_GONE_MS 2300
+enum { YR_PV_OFF = 0, YR_PV_STARTING, YR_PV_ON, YR_PV_HOLE /* on, and that system shows something it does not cover */, YR_PV_END };
+enum { YR_PVW_NONE = 0, YR_PVW_ENDED /* the person there ended it: not again in this connection */, YR_PVW_NOT_HERE /* that computer cannot */,
+       YR_PVW_NOT_ALLOWED /* its system's permission is missing (macOS: Accessibility) */, YR_PVW_DENIED, YR_PVW_END };
 
 enum { YR_TOOL_OK = 0, YR_TOOL_DENIED = 1, YR_TOOL_LOCKED = 2, YR_TOOL_BUSY = 3, YR_TOOL_UNAVAILABLE = 4 };
 enum { YR_LOSS_PACKETS = 1, YR_LOSS_DECODE = 2, YR_LOSS_QUEUE = 3 };
@@ -110,6 +120,8 @@ size_t yr_u8_put(uint8_t *out, size_t cap, uint16_t type, uint8_t v);      /* KE
 bool yr_u8_get(const yr_msg *m, uint8_t *v);
 size_t yr_tool_answer_put(uint8_t *out, size_t cap, uint8_t tag, uint8_t why);
 bool yr_tool_answer_get(const yr_msg *m, uint8_t *tag, uint8_t *why);
+size_t yr_privacy_state_put(uint8_t *out, size_t cap, uint8_t state, uint8_t why);
+bool yr_privacy_state_get(const yr_msg *m, uint8_t *state, uint8_t *why);
 size_t yr_u32_put(uint8_t *out, size_t cap, uint16_t type, uint32_t v);    /* CLIP_GET */
 bool yr_u32_get(const yr_msg *m, uint32_t *v);
 

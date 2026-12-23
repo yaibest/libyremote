@@ -163,6 +163,18 @@ size_t yr_tool_answer_put(uint8_t *out, size_t cap, uint8_t tag, uint8_t why) {
     return yr_msg_put(out, cap, YR_MSG_TOOL_ANSWER, 0, b, 2);
 }
 
+size_t yr_privacy_state_put(uint8_t *out, size_t cap, uint8_t state, uint8_t why) {
+    uint8_t b[2] = { state, why };
+    return yr_msg_put(out, cap, YR_MSG_PRIVACY_STATE, 0, b, 2);
+}
+
+bool yr_privacy_state_get(const yr_msg *m, uint8_t *state, uint8_t *why) {
+    if (m->type != YR_MSG_PRIVACY_STATE || m->len != 2 || m->body[0] >= YR_PV_END || m->body[1] >= YR_PVW_END) return false;
+    *state = m->body[0];
+    *why = m->body[1];
+    return true;
+}
+
 bool yr_tool_answer_get(const yr_msg *m, uint8_t *tag, uint8_t *why) {
     if (m->type != YR_MSG_TOOL_ANSWER || m->len != 2) return false;
     *tag = m->body[0];

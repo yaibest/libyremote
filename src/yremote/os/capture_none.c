@@ -18,3 +18,6 @@ int yr_capture_moves(yr_capture *c, yr_move *out, int max) { (void)c; (void)out;
 bool yr_capture_allowed(bool ask) { (void)ask; return true; }
 
 void yr_capture_hide(uint32_t window, bool on) { (void)window; (void)on; }
+bool yr_capture_hidden(uint32_t window) { (void)window; return true; }
+void yr_capture_look(void) {}
+float yr_capture_looked(void) { return -1; }

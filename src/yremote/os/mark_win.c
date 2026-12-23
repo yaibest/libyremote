@@ -2,6 +2,7 @@
  * what Desktop Duplication gives (WDA_EXCLUDEFROMCAPTURE, Windows 10 2004; before that it is in the picture). */
 #include "yremote/os/win_util.h"
 #include "yremote/os/mark.h"
+#include "yremote/os/privacy.h"
 #include "yremote/os/time.h"
 #include "yremote/base/yrutil.h"
 
@@ -78,7 +79,8 @@ static void place(void) {
         int q = px(9) * 2;
         SetWindowRgn(W.w, CreateRoundRectRgn(0, -q, w + 1, h + 1, q, q), FALSE);   /* (the top corners off the edge) */
     }
-    SetWindowPos(W.w, HWND_TOPMOST, x, mi.rcWork.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    /* (never over the privacy screen, which lifts itself) */
+    SetWindowPos(W.w, HWND_TOPMOST, x, mi.rcWork.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW | (yr_privacy_state() ? SWP_NOZORDER : 0));
 }
 
 static void look(void) {
@@ -144,7 +146,7 @@ static void paint(HDC out) {
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_LOOK: case WM_DISPLAYCHANGE: look(); return 0;
-    case WM_TIMER: if (S.shown) SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE); return 0;   /* (over what came after) */
+    case WM_TIMER: if (S.shown && !yr_privacy_state()) SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE); return 0;   /* (over what came after) */
     case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(w, &ps); if (S.shown) paint(dc); EndPaint(w, &ps); return 0; }
     case WM_ERASEBKGND: return 1;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;

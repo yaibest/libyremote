@@ -27,6 +27,7 @@ typedef struct {
 bool yr_inject_allowed(bool ask);
 /* 0, or -1 (not allowed, an unknown key, no such display) */
 int yr_inject(const yr_inj *e);
+#define YR_INJ_TAG 0x7972656d6f7465   /* macOS: what our events say of themselves (kCGEventSourceUserData): the privacy screen lets them through */
 /* every key and button injected and still down: up (a viewer gone, input.md "卡键") */
 void yr_inject_release_all(void);
 /* Ctrl+Alt+Del (the secure attention sequence: the logon screen's menu). Windows: SendSAS from sas.dll, which only a

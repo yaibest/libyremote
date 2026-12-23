@@ -102,6 +102,10 @@ bool yr_viewer_scroll_hint(yr_viewer *v, yr_scroll_hint *out);
 void yr_viewer_volume(yr_viewer *v, float gain);
 /* Ctrl+Alt+Del on the host (its welcome's YR_FEAT_SAS) */
 void yr_viewer_sas(yr_viewer *v);
+/* the privacy screen over there (YR_PERM_PRIVACY; proto/msg.h YR_PV_*): wanted, over a broken connection too, until it
+ * is said not to be or the host says why not. get: wanted; its state as the host said; why it is off */
+void yr_viewer_privacy(yr_viewer *v, bool on);
+bool yr_viewer_privacy_get(yr_viewer *v, uint8_t *state, uint8_t *why);
 /* not in front: the host stops the picture, keeping this display (app.md "同时连多台") */
 void yr_viewer_pause(yr_viewer *v, bool pause);
 /* a viewer opened without a picture (cfg.no_pic) wants one from now on: the host is asked again over the same session, and

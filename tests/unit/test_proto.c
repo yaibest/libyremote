@@ -65,6 +65,10 @@ void test_proto_msg_bodies(void) {
     CHECK(one(buf, yr_loss_put(buf, sizeof buf, &l), &m) && yr_loss_get(&m, &l2));
     CHECK(l2.last == 77 && l2.reason == YR_LOSS_DECODE);
     CHECK(!yr_ltr_ack_get(&m, &a2));   /* (wrong type) */
+    uint8_t ps, pw;
+    CHECK(one(buf, yr_privacy_state_put(buf, sizeof buf, YR_PV_HOLE, YR_PVW_NONE), &m) && yr_privacy_state_get(&m, &ps, &pw) && ps == YR_PV_HOLE && !pw);
+    CHECK(one(buf, yr_privacy_state_put(buf, sizeof buf, YR_PV_END, YR_PVW_NONE), &m) && !yr_privacy_state_get(&m, &ps, &pw));
+    CHECK(one(buf, yr_privacy_state_put(buf, sizeof buf, YR_PV_OFF, YR_PVW_END), &m) && !yr_privacy_state_get(&m, &ps, &pw));
     static yr_frame_acks fa, fb;
     fa.stream = 1; fa.n = 3;
     for (int i = 0; i < 3; i++) { fa.a[i].frame = (uint32_t)(10 + i); fa.a[i].ms = (uint32_t)(1000 + i); }

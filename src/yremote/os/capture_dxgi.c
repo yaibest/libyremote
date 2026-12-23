@@ -113,7 +113,50 @@ struct yr_capture {
     /* the picture being handed out: its move rects (yr_capture_moves), the capture thread's */
     yr_move moves[YR_MOVES_MAX];
     int nmoves;
+    LONG looked;                 /* the look it did last (yr_capture_look) */
+    bool looking;
 };
+
+/* yr_capture_look: asked (counts up), the one answered, its thousandths lit */
+static volatile LONG look_ask, look_done, look_lit;
+#define LOOK_ROWS 24
+
+/* the thousandths of src (w x h BGRA) that are not black, from some of its rows; -1 */
+static LONG lit_of(ID3D11Texture2D *src, int w, int h) {
+    D3D11_TEXTURE2D_DESC d;
+    memset(&d, 0, sizeof d);
+    d.Width = (UINT)w;
+    d.Height = LOOK_ROWS;
+    d.MipLevels = d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_STAGING;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D *t = NULL;
+    if (w < 8 || h < LOOK_ROWS || FAILED(ID3D11Device_CreateTexture2D(yr_win_device(), &d, NULL, &t))) return -1;
+    LONG n = 0, lit = 0;
+    yr_win_lock();
+    for (UINT i = 0; i < LOOK_ROWS; i++) {
+        UINT y = (UINT)((2 * i + 1) * h / (2 * LOOK_ROWS));
+        D3D11_BOX b = { 0, y, 0, (UINT)w, y + 1, 1 };
+        ID3D11DeviceContext_CopySubresourceRegion(yr_win_context(), (ID3D11Resource *)t, 0, 0, i, 0, (ID3D11Resource *)src, 0, &b);
+    }
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(ID3D11DeviceContext_Map(yr_win_context(), (ID3D11Resource *)t, 0, D3D11_MAP_READ, 0, &m))) {
+        for (int y = 0; y < LOOK_ROWS; y++)
+            for (int x = 0; x < w; x += 4) {
+                const uint8_t *p = (const uint8_t *)m.pData + (size_t)y * m.RowPitch + (size_t)x * 4;
+                n++;
+                lit += p[0] + p[1] + p[2] > 24;
+            }
+        ID3D11DeviceContext_Unmap(yr_win_context(), (ID3D11Resource *)t, 0);
+    }
+    yr_win_unlock();
+    ID3D11Texture2D_Release(t);
+    return n ? (LONG)((int64_t)lit * 1000 / n) : -1;
+}
+void yr_capture_look(void) { InterlockedIncrement(&look_ask); }
+float yr_capture_looked(void) { return look_done == look_ask && look_lit >= 0 ? (float)look_lit / 1000 : -1; }
 
 /* the frame's move rects, in 0..65535 of the desktop (proto/scroll.h): before ReleaseFrame */
 static void moves_get(yr_capture *c, const DXGI_OUTDUPL_FRAME_INFO *fi) {
@@ -316,6 +359,8 @@ static DWORD WINAPI cap_thread(LPVOID p) {
             c->box_applied = b;
             dup_close(c);
         }
+        LONG ask = look_ask;
+        if (ask != c->looked) { c->looked = ask; c->looking = true; dup_close(c); }   /* (opened again: the whole desktop comes first) */
         if (!c->dup) {
             /* (the desktop that takes input: after the logon screen or UAC took over, the duplication was lost) */
             yr_win_follow_input_desktop();
@@ -348,6 +393,11 @@ static DWORD WINAPI cap_thread(LPVOID p) {
         if (changed) {
             ID3D11Texture2D *src = NULL;
             if (SUCCEEDED(IDXGIResource_QueryInterface(res, &IID_ID3D11Texture2D, (void **)&src))) {
+                if (c->looking && fi.LastPresentTime.QuadPart) {   /* (one with only the pointer may still be all black: 102windev) */
+                    c->looking = false;
+                    InterlockedExchange(&look_lit, lit_of(src, c->w, c->h));
+                    InterlockedExchange(&look_done, c->looked);
+                }
                 yr_win_image *im = &c->img[c->next];
                 c->last = c->next;
                 c->last_t = t;
@@ -383,6 +433,7 @@ yr_capture *yr_capture_start(int index, uint16_t max_w, uint16_t max_h, uint16_t
     yr_win_follow_input_desktop();
     yr_capture *c = yb_calloc(1, sizeof *c);
     c->index = index;
+    c->looked = look_ask;
     c->last = -1;
     c->fps = fps;
     c->fn = fn;
@@ -439,3 +490,4 @@ bool yr_capture_display_rect(int index, int32_t *x, int32_t *y, uint16_t *w, uin
 }
 
 void yr_capture_hide(uint32_t window, bool on) { (void)window; (void)on; }   /* (a window says it itself: WDA_EXCLUDEFROMCAPTURE) */
+bool yr_capture_hidden(uint32_t window) { (void)window; return true; }

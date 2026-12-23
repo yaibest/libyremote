@@ -8,6 +8,7 @@
 #include <wtsapi32.h>
 #include <userenv.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -37,6 +38,10 @@ static HANDLE console_token(void) {
     CloseHandle(self);
     DWORD sid = WTSGetActiveConsoleSessionId();
     if (sid == 0xFFFFFFFF || !SetTokenInformation(dup, TokenSessionId, &sid, sizeof sid)) { CloseHandle(dup); return NULL; }
+    /* (its topmost windows above the Start menu, the notifications and the lock screen's first page: the privacy screen's,
+     * 2026-12-23; a service may give it) */
+    DWORD ui = 1;
+    if (!SetTokenInformation(dup, TokenUIAccess, &ui, sizeof ui)) fprintf(stderr, "yremote: no UIAccess for the session process (%lu)\n", GetLastError());
     return dup;
 }
 

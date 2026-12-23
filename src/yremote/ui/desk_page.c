@@ -385,7 +385,9 @@ static int tier_of(const yr_view_ask *a, int mode) {
 }
 
 /* the security card's state (T5): green when what the host can do is on, else "needs attention" */
-static bool secure_now(const yr_view_ask *a, unsigned feat) {
+static bool secure_now(const yr_view_ask *a, unsigned feat, yr_viewer *v) {
+    uint8_t ps, pw;
+    if (v && yr_viewer_privacy_get(v, &ps, &pw) && ps != YR_PV_ON) return false;   /* (wanted, and not covering now) */
     bool any = (feat & (YR_FEAT_MUTE | YR_FEAT_LOCK)) != 0;
     return any && (!(feat & YR_FEAT_MUTE) || a->mute) && (!(feat & YR_FEAT_LOCK) || a->lock);
 }
@@ -403,7 +405,13 @@ static void security_items(cui_ctx *ui, yr_desk_conn *c) {
                          &(kit_setting_opts){ .description = feat & YR_FEAT_LOCK ? YRD_S(YRD_sec_lock_d) : YRD_S(YRD_sec_cannot) });
     if (feat & YR_FEAT_LOCK) { if (kit_switch(ui, "sec-lock-sw", a.lock)) a.lock = !a.lock; }
     kit_setting_end(ui);
-    kit_setting_begin_ex(ui, "sec-privacy", YRD_S(YRD_sec_privacy), &(kit_setting_opts){ .description = YRD_S(YRD_sec_privacy_d) });
+    uint8_t ps, pw;
+    bool pv = yr_viewer_privacy_get(c->v, &ps, &pw), may = (c->grant & YR_PERM_PRIVACY) != 0, can = (feat & YR_FEAT_PRIVACY) != 0;
+    int say = !can ? YRD_sec_cannot : !may ? YRD_sec_pv_denied : ps == YR_PV_HOLE ? YRD_sec_pv_hole : pv && ps != YR_PV_ON ? YRD_sec_pv_wait : ps == YR_PV_ON ? YRD_sec_pv_on
+            : pw == YR_PVW_ENDED ? YRD_sec_pv_ended : pw == YR_PVW_NOT_HERE ? YRD_sec_pv_not_here : pw == YR_PVW_NOT_ALLOWED ? YRD_sec_pv_not_allowed
+            : pw == YR_PVW_DENIED ? YRD_sec_pv_denied : YRD_sec_privacy_d;
+    kit_setting_begin_ex(ui, "sec-privacy", YRD_S(YRD_sec_privacy), &(kit_setting_opts){ .description = YRD_S(say) });
+    if (can && may && (pv || pw != YR_PVW_ENDED)) { if (kit_switch(ui, "sec-privacy-sw", pv)) yr_viewer_privacy(c->v, !pv); }
     kit_setting_end(ui);
     if (memcmp(&a, &was, sizeof a)) yr_viewer_ask(c->v, &a);
 }
@@ -759,7 +767,7 @@ static void tabbar(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_stats *st, floa
             yr_view_ask a;
             unsigned feat = 0;
             yr_viewer_ask_get(c->v, &a, &feat);
-            bool ok = secure_now(&a, feat);
+            bool ok = secure_now(&a, feat, c->v);
             cui_canvas_result sh = chip(ui, "sec-chip", ok ? YRD_S(YRD_sec_ok) : YRD_S(YRD_sec_attn), ok ? 1 : 2, 140);
             if (sh.clicked) cui_popover_toggle(ui, "sec-card");
             static int test_sec;   /* (tests: YREMOTE_TEST_SECURITY: the card open, for its screenshot) */

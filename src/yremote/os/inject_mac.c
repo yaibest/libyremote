@@ -30,6 +30,7 @@ static bool display_point(int index, uint16_t x, uint16_t y, CGPoint *out) {
 
 static int post(CGEventRef ev) {
     if (!ev) return -1;
+    CGEventSetIntegerValueField(ev, kCGEventSourceUserData, YR_INJ_TAG);
     CGEventPost(kCGHIDEventTap, ev);
     CFRelease(ev);
     return 0;
