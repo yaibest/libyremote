@@ -256,6 +256,17 @@ void test_policy_lid(void) {
     CHECK_EQ(l.kbps, 150u);                                       /* never under */
     for (int i = 0; i < 100; i++) k = yr_lid_tick(&l, 4000, false, 0, t += 250 * ms);
     CHECK(l.kbps == 0 && k == 0);                                 /* up to the path's own: none again */
+    yr_lid_start(&l, 3000, t);                                    /* another path: what is on its way comes through first */
+    CHECK(yr_lid_draining(&l, t) && l.kbps == 3000);
+    yr_lid_sign(&l, 14000, 0, 0, t += 200 * ms);                  /* the old path's frames too old by now: not this one's */
+    CHECK_EQ(l.kbps, 3000u);
+    CHECK_EQ(yr_lid_tick(&l, 0, false, 300, t), 1500u);
+    yr_lid_drained(&l, t);
+    CHECK_EQ(yr_lid_tick(&l, 0, false, 0, t += 1000 * ms), 3750u);     /* not measured yet: a quarter more a second */
+    yr_lid_sign(&l, l.kbps, 1600, 0, t);                          /* too much for it after all: what was got of it */
+    CHECK_EQ(l.kbps, 1400u);
+    yr_lid_start(&l, 20, t);
+    CHECK_EQ(l.kbps, 150u);
 }
 
 void test_policy_ltr(void) {

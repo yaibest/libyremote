@@ -135,6 +135,9 @@ typedef struct {
 /* frames dropped as too old, or libnpf says short: its target, and what the viewer got in the last second (kbit/s); not
  * under least_kbps (0: nothing known) */
 void yr_lid_sign(yr_lid *l, uint32_t target_kbps, uint32_t got_kbps, uint32_t least_kbps, uint64_t now_us);
+/* another path altogether (the direct one lost, a relay carries it on), nothing known of it: what is on its way to come
+ * through first, then this much, as on a new connection */
+void yr_lid_start(yr_lid *l, uint32_t kbps, uint64_t now_us);
 void yr_lid_drained(yr_lid *l, uint64_t now_us);     /* what was queued at the sign has gone through */
 static inline bool yr_lid_draining(const yr_lid *l, uint64_t now_us) { return l->kbps && now_us < l->drain_until; }
 /* each tick, the path's queue (the round trip over the shortest) told: what may be used now, half while draining; grown

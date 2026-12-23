@@ -149,6 +149,8 @@ typedef struct conn {
     bool was_short;                 /* capacity_short at the last tick */
     uint32_t bw_peak;               /* libnpf's highest bottleneck (bytes/s) of the last BW_PEAK_US, and when */
     uint64_t bw_peak_us;
+    bool path_new;                  /* on a relay in place of the path it had, not measured yet (path_left) */
+    uint64_t path_at;               /* ... what was under way came through then */
     uint16_t fps;
     uint64_t last_enc_us, next_enc_us, last_rx_us, last_ping_us;
     int path, rtt_ms;
@@ -1729,6 +1731,7 @@ static void conn_free(yr_host *h, conn *c) {
 }
 
 #define CONG_HOLD_US 4000000u   /* after a sign of congestion: the old path's capacity not used this long */
+#define PATH_NEW_US 1000000u     /* another path: its first estimates (a few packets', 0.2 Mbit/s) not used this long */
 #define BW_PEAK_US 15000000u    /* (longer than from a path's narrowing to the first frames dropped for it) */
 
 /* the encoder's rate (kbit/s) the path's measured capacity allows: BBR's bottleneck (wire bytes/s) less a quarter for
@@ -1742,16 +1745,46 @@ static uint32_t capacity_kbps(const yr_media_stats *ms) {
     return k > 0xffffffffu ? 0xffffffffu : (uint32_t)k;
 }
 
+/* The path it had is lost and a relay carries it on: what was measured was the other path's. A direct one's 27 Mbit/s,
+ * kept for the relay of 4 that took over, filled it again and again: 0 to 4 fps for the rest of the session, two times
+ * of three (docs/lab.md, 2026-12-23). libnpf's model starts over too. So as a new connection's: what is on its way comes
+ * through first (the frames too old by then say nothing of this path), then a new encoder and its key frame at the rate a
+ * connection starts at, until PATH_NEW_US of it were measured or it proves too much (frames dropped again) */
+static void path_left(conn *c, uint64_t now) {
+    yr_tier_params t = yr_tier_pick(c->path, c->rtt_ms, 0);
+    c->cap_seen = c->cap_kbps = c->bw_peak = c->cong_bw = 0;
+    c->cap_seen_us = c->bw_peak_us = c->cong_until = 0;
+    c->cong_measured = c->was_short = false;
+    memset(c->got, 0, sizeof c->got);
+    yr_lid_start(&c->lid, yr_rate_kbps(0, &t), now);
+    c->drain_ping = c->path_new = true;
+    c->path_at = 0;
+    if (!c->no_pic) c->enc_again = true;
+    c->so_again = false;   /* (its stream for the relay without waiting STREAM_EVERY_US) */
+}
+
 /* with the engine's lock held, libnpf's answers got before it was taken (node.h: no libnpf call under a lock a hook
  * takes): true when the encoder's rate is to change (set by the caller once the lock is let go: the encoder's callback
  * takes the engine's lock, and may run inside an encode that holds the encoder's lock) */
 static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *si, bool have_si, const yr_media_stats *msp,
                       bool have_ms) {
+    bool left = have_si && c->path != si->path && c->path != YR_PATH_NONE && (si->path == YR_PATH_UDP_RELAY || si->path == YR_PATH_WS_RELAY);
     if (have_si) { c->path = si->path; c->rtt_ms = si->rtt_ms; }
+    if (left) path_left(c, now);
     if (have_si && c->told && si->rtt_ms >= 0) yr_uhost_put_u32(h->uh, YR_UP_RTT, c->uid, (uint32_t)si->rtt_ms, NULL);   /* (files give way to the picture) */
     if (c->no_pic && c->last_rx_us && c->last_rx_us < now && now - c->last_rx_us > IDLE_US) { c->dead = true; c->why = "nothing from the viewer for 5 s"; }
     if (!have_ms) return false;
     yr_media_stats ms = *msp;
+    if (c->path_new) {
+        if (!c->path_at && !yr_lid_draining(&c->lid, now)) c->path_at = now;
+        if (!c->path_at || now - c->path_at < PATH_NEW_US || !ms.bw_bytes_s || ms.bw_age_ms == 0xffffffffu) {
+            ms.target_bytes_s = ms.bw_bytes_s = 0;   /* (the target of the time nothing got through, for one) */
+            ms.capacity_short = false;
+        } else {
+            c->path_new = false;
+            c->lid.kbps = 0;
+        }
+    }
     /* the tier by the path's round trip, not one a still screen inflates: few packets, each ACK waits (a 40 ms path
      * read 60-80 ms while still, the relay's 12 Mbit/s tier, and every new page began there: 2026-12-22) */
     if (ms.min_rtt_ms && c->rtt_ms > 0 && (int)ms.min_rtt_ms < c->rtt_ms) c->rtt_ms = (int)ms.min_rtt_ms;
@@ -1765,7 +1798,7 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
      * with use), so a low target at the start must not shrink the frame rate (2026-12-19: a tier chosen by the target
      * fell to 5 fps and the target never grew past 3 Mbit/s on a 30 Mbit/s path) */
     yr_tier_params t = yr_tier_pick(c->path, c->rtt_ms, 0);
-    uint32_t k = yr_rate_kbps(ms.target_bytes_s, &t);
+    uint32_t k = c->path_new ? 150 : yr_rate_kbps(ms.target_bytes_s, &t);   /* (the lid's then) */
     /* P0 (research/yremote-画质优化分析.html): a still screen sends almost nothing, and libnpf's target follows what was
      * sent (at most 1.25 x, growing 25 %/s): after 10 s still it was 0.4 Mbit/s and a scroll started at that, blocks for
      * 10-18 s. The congestion control still knows what the path carries (BBR's bottleneck, kept while app-limited): the
@@ -1777,6 +1810,10 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
      * tell; 13.6 Mbit/s was asked of the encoder for a path of 2 for 9 s) */
     bool full = c->full && queue_ms > YR_LID_LONG_MS && (!ms.bw_bytes_s || ms.bw_age_ms >= 1000);
     c->full = false;
+    if (c->path_new) {   /* (the old path's, and none of the new one's known to be full) */
+        full = false;
+        if (!c->path_at) sign = dropped_now = false;
+    }
     if (full) sign = true;
     c->libnpf_dropped_seen = ms.frames_dropped;
     c->was_short = ms.capacity_short;
@@ -1790,7 +1827,7 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
     if (ms.capacity_short || dropped_now || full) {
         if (now >= c->cong_until) {
             c->cong_bw = c->bw_peak;
-            c->cong_measured = false;
+            c->cong_measured = c->path_new;   /* (what comes from now on is this path's) */
             fprintf(stderr, "yremote host: congestion (%s): libnpf's target %u kbit/s, its bottleneck %u, the viewer got %u\n",
                     ms.capacity_short ? "the path slower than the media" : dropped_now ? "frames dropped as too old" : "the path full",
                     ms.target_bytes_s / 125, ms.bw_bytes_s / 125, got);
@@ -1826,7 +1863,8 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
         /* (and it put the key frame and what it spent before on its account: 1 to 3 fps of 50 to 100 KB for seconds at a
          * rate a new one gives 15 fps of 12 KB at) */
         if (dropped_now && yr_venc_drops()) c->enc_again = true;
-        yr_lid_sign(&c->lid, c->cong_measured && c->cap_seen ? c->cap_seen : ms.target_bytes_s / 125, got, least, now);
+        yr_lid_sign(&c->lid, c->cong_measured && c->cap_seen ? c->cap_seen : c->path_new ? c->lid.kbps : ms.target_bytes_s / 125, got, least, now);
+        c->path_new = false;
     }
     uint32_t lid = yr_lid_tick(&c->lid, capk, measured, queue_ms, now);
     /* (the refresh waits for the queue: at a low rate until it is out, or the encoder has saved up for the time without
@@ -1845,7 +1883,7 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
         uint32_t f = (uint32_t)atoi(getenv("YREMOTE_LAB_RATE_FLOOR"));
         if (k < f) k = f > t.max_kbps ? t.max_kbps : f;
     }
-    if (c->mode == YR_Q_ORIGINAL && now >= c->cong_until && k < t.max_kbps) k = t.max_kbps;   /* (原画: the tier's whole rate) */
+    if (c->mode == YR_Q_ORIGINAL && now >= c->cong_until && !c->path_new && k < t.max_kbps) k = t.max_kbps;   /* (原画: the tier's whole rate) */
     /* the frame rate given up only when the path is short (libnpf says so, or frames were dropped lately), and only for an
      * encoder that never drops one itself (yr_fps_for): a page that scrolls for 2 Mbit/s at 60 fps was held at 30 because
      * its 5 Mbit/s budget "was thin for 1080p60" (bits a pixel from the budget, not from what the encoder needs),
@@ -2261,7 +2299,8 @@ static void stream_follow(yr_host *h, conn *c, uint64_t now) {
      * the FEC it has: that is what it is for */
     uint64_t sent = c->frames - c->so_frames;
     bool old = c->so_at < now && now - c->so_at >= STREAM_EVERY_US;
-    bool clean = old && sent >= CLEAN_FRAMES && (uint64_t)c->fec_recovered * CLEAN_ONE_IN <= sent;
+    bool heard = c->last_rx_us + 1000000u > now;   /* (a path gone silent is not a clean one) */
+    bool clean = old && heard && sent >= CLEAN_FRAMES && (uint64_t)c->fec_recovered * CLEAN_ONE_IN <= sent;
     uint8_t fec;
     uint16_t age;
     bool stale = c->set && c->media && yr_stream_stale(c->so_path, c->so_fec, c->so_age, c->path, c->rtt_ms, clean, &fec, &age);

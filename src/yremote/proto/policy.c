@@ -156,6 +156,11 @@ void yr_lid_sign(yr_lid *l, uint32_t target_kbps, uint32_t got_kbps, uint32_t le
     l->drain_until = l->tick_us = now_us + YR_LID_DRAIN_US;
 }
 
+void yr_lid_start(yr_lid *l, uint32_t kbps, uint64_t now_us) {
+    l->kbps = kbps < 150 ? 150 : kbps;
+    l->drain_until = l->tick_us = now_us + YR_LID_DRAIN_US;
+}
+
 void yr_lid_drained(yr_lid *l, uint64_t now_us) {
     if (yr_lid_draining(l, now_us)) l->drain_until = l->tick_us = now_us;
 }
