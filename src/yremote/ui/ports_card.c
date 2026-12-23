@@ -10,6 +10,7 @@
 #undef small   /* (Windows: rpcndr.h) */
 #include <ykit/kit.h>
 #include <ykit/look.h>
+#include <ykit/metrics.h>
 
 struct yr_ports {
     yr_ports_kept k;
@@ -165,7 +166,7 @@ static bool edit(cui_ctx *ui, yr_ports *p) {
     bool done = false;
     int at = p->editing;
     bool fresh = at >= p->k.n;
-    cui_column(ui, .width = CUI_FILL, .gap = 10, .pad = 12, .bg = kit_c(kit_pal()->hover), .radius = 8) {
+    cui_column(ui, .width = CUI_FILL, .gap = 12, .pad = KIT_SETTING_INSET, .bg = kit_c(fresh ? kit_pal()->group_bg : kit_pal()->hover), .radius = fresh ? KIT_RADIUS_CARD : KIT_RADIUS_ROW) {
         cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
             label(ui, YRD_S(YRD_pf_common));
             for (int i = 0; i < (int)YR_COUNT(COMMON); i++) {
@@ -192,7 +193,7 @@ static bool edit(cui_ctx *ui, yr_ports *p) {
                        : p->host[0] && !host_ok ? YRD_S(YRD_pf_bad_host) : NULL;
         cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
             kit_text(ui, no ? no : "", .small = true, .tone = KIT_TONE_WARNING, .fill = true);
-            if (kit_button(ui, "pf-cancel", YRD_S(YRD_cancel), KIT_BUTTON_GHOST, true)) p->editing = -1;
+            if (p->k.n && kit_button(ui, "pf-cancel", YRD_S(YRD_cancel), KIT_BUTTON_GHOST, true)) p->editing = -1;
             if (kit_button(ui, "pf-save", YRD_S(fresh ? YRD_pf_add_it : YRD_pf_save), KIT_BUTTON_PRIMARY, local && port && host_ok && !twice)) {
                 yr_port_kept *r = &p->k.r[fresh ? p->k.n : at];
                 bool on = fresh || r->on;
@@ -212,33 +213,43 @@ static bool edit(cui_ctx *ui, yr_ports *p) {
     return done;
 }
 
-const yr_ports_kept *yr_ports_dialog(cui_ctx *ui, yr_ports *p, const char *host, bool live, bool can, bool granted, bool *open) {
+#define PAGE_W 720.0f
+
+const yr_ports_kept *yr_ports_page(cui_ctx *ui, yr_ports *p, const char *host, bool live, bool can, bool granted) {
     bool changed = false;
     char d[320];
     YRD_F(d, sizeof d, YRD_pf_about, KIT_TS("name", host));
-    static bool was;
-    if (!was) p->editing = p->k.n ? -1 : 0;
-    if (!was && !p->k.n) form(p, 0);
-    was = true;
-    kit_dialog(ui, YRD_S(YRD_pf_title), open, .width = 620, .description = d) {
+    if (p->editing < 0 && !p->k.n) form(p, 0);   /* (none yet: the form is there to fill in) */
+    cui_scroll(ui, .id = "ports-scroll", .width = CUI_FILL, .height = CUI_FILL)
+    cui_column(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .pad_x = 24, .pad_top = 28, .pad_bottom = 28)
+    cui_column(ui, .width = CUI_FILL, .max_width = PAGE_W, .gap = 16) {
         yr_fwd_looks l;
         memset(&l, 0, sizeof l);
         bool look = p->v && p->set && yr_viewer_fwd_look(p->v, &l);
+        cui_column(ui, .width = CUI_FILL, .gap = 4) {
+            cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 8) {
+                kit_title(ui, YRD_S(YRD_pf_title));
+                cui_box(ui, .width = CUI_FILL) {}
+                if (p->k.n && p->k.n < YR_FWD_RULES && p->editing < 0 && kit_button(ui, "pf-add", YRD_S(YRD_pf_add), KIT_BUTTON_PRIMARY, true)) form(p, p->k.n);
+            }
+            kit_text(ui, d, .tone = KIT_TONE_MUTED, .fill = true);
+        }
         const char *no = !live ? YRD_S(YRD_pf_not_live) : !can ? YRD_S(YRD_pf_old) : !granted ? YRD_S(YRD_pf_denied)
                        : look && l.refused == YR_TOOL_LOCKED ? YRD_S(YRD_pf_locked) : look && l.refused == YR_TOOL_BUSY ? YRD_S(YRD_pf_busy)
                        : look && l.refused ? YRD_S(YRD_pf_unavailable) : look && l.up && l.there.locked ? YRD_S(YRD_pf_locked) : NULL;
         if (no) kit_alert(ui, no, NULL, KIT_TONE_WARNING);
-        for (int i = 0; i < p->k.n; i++) {
-            if (i) kit_separator(ui);
-            changed = row(ui, p, i, look ? &l : NULL) || changed;
-        }
-        if (p->editing >= 0) changed = edit(ui, p) || changed;
-        else if (p->k.n < YR_FWD_RULES) {
-            cui_row(ui, .width = CUI_FILL) if (kit_button(ui, "pf-add", YRD_S(YRD_pf_add), KIT_BUTTON_NEUTRAL, true)) form(p, p->k.n);
-        } else kit_text(ui, YRD_S(YRD_pf_full), .small = true, .tone = KIT_TONE_DIM, .fill = true);
+        if (p->editing >= p->k.n) changed = edit(ui, p) || changed;   /* (a new one: over the list) */
+        if (p->k.n)
+            cui_column(ui, .width = CUI_FILL, .pad_x = KIT_SETTING_INSET, .pad_y = 4, .radius = KIT_RADIUS_CARD, .bg = kit_c(kit_pal()->group_bg))
+                for (int i = 0; i < p->k.n; i++) {
+                    if (i) kit_separator(ui);
+                    if (p->editing == i) {   /* (its own row turned into the form) */
+                        cui_box(ui, .width = CUI_FILL, .pad_y = 8) changed = edit(ui, p) || changed;
+                    } else changed = row(ui, p, i, look ? &l : NULL) || changed;
+                }
+        if (p->k.n >= YR_FWD_RULES) kit_text(ui, YRD_S(YRD_pf_full), .small = true, .tone = KIT_TONE_DIM, .fill = true);
         kit_text(ui, YRD_S(YRD_pf_note), .small = true, .tone = KIT_TONE_DIM, .fill = true);
         if (look) cui_request_wakeup(ui, 1.0f);   /* (the numbers) */
     }
-    if (!*open) { was = false; p->editing = -1; }
     return changed ? &p->k : NULL;
 }

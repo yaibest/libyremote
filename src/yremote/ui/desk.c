@@ -439,22 +439,34 @@ void yr_desk_tab(yr_desk *d, int i, unsigned tab) {
         if (c->v) yr_viewer_picture(c->v);
     }
     if (tab != YR_DTAB_PIC) keys_back(c);
+    if (c->page != tab) c->page_was = c->page;
     c->tabs |= tab;
     c->page = tab;
     pauses(d);
 }
 
+/* a terminal closed: the tab before it again. The others are always in the bar (the pictures, the files, the ports):
+ * from the files or the ports back to the picture, from the picture (or a session that never had one) the session ends */
 void yr_desk_tab_close(yr_desk *d, int i, unsigned tab) {
-    if (i < 0 || i >= YR_DESK_CONNS || !d->conns[i].used || !(d->conns[i].tabs & tab)) return;
+    if (i < 0 || i >= YR_DESK_CONNS || !d->conns[i].used) return;
     yr_desk_conn *c = &d->conns[i];
-    if (c->tabs == tab) { yr_desk_close_later(d, i); return; }
+    if (tab & (YR_DTAB_FILES | YR_DTAB_PORTS)) {
+        if (c->vc.no_pic) yr_desk_close_later(d, i);
+        else yr_desk_tab(d, i, YR_DTAB_PIC);
+        return;
+    }
+    if (!(tab & YR_DTAB_TERMS)) { yr_desk_close_later(d, i); return; }
+    if (!(c->tabs & tab)) return;
 #ifdef YR_HAVE_TERM
-    if (tab & YR_DTAB_TERMS) yr_term_tabs_close(d->terms[i], term_of(tab));
+    yr_term_tabs_close(d->terms[i], term_of(tab));
 #endif
     c->tabs &= ~tab;
     if (c->page != tab) return;
-    unsigned next = 1;
-    while (!(c->tabs & next)) next <<= 1;
+    unsigned next = c->tabs & c->page_was ? c->page_was : YR_DTAB_PIC;
+    if (next == YR_DTAB_PIC && c->vc.no_pic) {   /* (no picture was asked for: not now either) */
+        if (!(d->host.features & YR_DESK_F_FILES)) { yr_desk_close_later(d, i); return; }
+        next = YR_DTAB_FILES;
+    }
     yr_desk_tab(d, i, next);
 }
 
@@ -549,6 +561,11 @@ int yr_desk_open_tab(yr_desk *d, const yr_viewer_cfg *vc, const char *name, cons
 void yr_desk_reopen_with(yr_desk *d, int slot, const yr_viewer_cfg *vc, int display, bool relay) {
     yr_desk_conn *c = &d->conns[slot];
     if (slot < 0 || slot >= YR_DESK_CONNS || !c->used) return;
+    if (display < 0 && c->v) {   /* (the display shown now, again) */
+        yr_display ds[YR_DISPLAYS_MAX];
+        int cur = 0, nd = yr_viewer_displays(c->v, ds, YR_DISPLAYS_MAX, &cur);
+        if (nd > 1) display = cur;
+    }
     tools_viewer(d, slot, NULL);
     if (c->v) yr_viewer_close(c->v);
     c->v = NULL;
@@ -568,37 +585,6 @@ void yr_desk_reopen(yr_desk *d, int slot, bool relay) {
     if (slot < 0 || slot >= YR_DESK_CONNS || !d->conns[slot].used) return;
     if (d->host.renew) { d->host.renew(d->host.u, slot, -1, relay); return; }
     yr_desk_reopen_with(d, slot, NULL, -1, relay);
-}
-
-int yr_desk_add_display(yr_desk *d, int i, int display) {
-    yr_desk_conn *o = &d->conns[i];
-    int slot = free_slot(d);
-    if (i < 0 || i >= YR_DESK_CONNS || !o->used || slot < 0) return -1;
-    yr_desk_conn *c = &d->conns[slot];
-    slot_new(d, slot, o->name, o->target);
-    c->volume = 0;   /* (the first tab plays the sound: one is enough) */
-    c->want_display = display;
-    if (d->host.renew) {   /* (a new way in for it: the program's) */
-        c->vc = o->vc;
-        take_cfg(d, slot, &o->vc);
-        c->vc.no_pic = false;
-        c->state = YR_VS_CONNECTING;
-        yr_desk_front_set(d, slot);
-        d->host.renew(d->host.u, slot, display, false);
-        return slot;
-    }
-    take_cfg(d, slot, &o->vc);
-    c->vc.no_pic = false;
-    /* (its own libnpf folder, a copy of the first's: the same keys pinned; direct keys need nothing more) */
-    char dir[1100];
-    yb_snprintf(dir, sizeof dir, "%s~%d", o->own_dir[0] ? o->own_dir : ".", slot);
-    if (o->own_dir[0] && !yr_exists(dir)) yr_copy_tree(o->own_dir, dir, 0);
-    yb_snprintf(c->own_dir, sizeof c->own_dir, "%s", dir);
-    c->vc.node.data_dir = c->own_dir;
-    c->vc.password = NULL;
-    open_slot(d, slot);
-    yr_desk_front_set(d, slot);
-    return slot;
 }
 
 void yr_desk_close(yr_desk *d, int i) {

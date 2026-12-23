@@ -176,7 +176,7 @@ void yr_remote_view_build(cui_ctx *ui, yr_remote_view *v, float width, float hei
     area_tell(ui, v, width, height);
     cui_texture t = v->tex[v->ti] ? v->tex[v->ti] : v->soft;
     if (!t || !v->w || !v->h) {
-        cui_skeleton(ui, CUI_PX(width), height);   /* (no picture yet: a placeholder, never a blank frame) */
+        if (!v->dim) cui_skeleton(ui, CUI_PX(width), height);   /* (no picture yet: a placeholder, never a blank frame; not live: the page's card says it) */
         return;
     }
     /* the picture's points: pixels over the window's scale, fitted (aspect kept) or 1:1 */

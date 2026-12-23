@@ -41,13 +41,15 @@ enum {
     YR_DESK_F_FILES = 8,              /* the files' tab: both computers' folders side by side (files_page.h) */
     YR_DESK_F_TERM = 16,              /* terminals on that computer, a tab each (term_page.h); yr_desk_install once. Nothing
                                        * where YKit has no terminal (no libghostty-vt for that system) */
-    YR_DESK_F_PORTS = 32,             /* ports here that lead to that computer's (ports_card.h); ports_load, ports_save */
+    YR_DESK_F_PORTS = 32,             /* the ports' tab: ports here that lead to that computer's (ports_card.h); ports_load, ports_save */
     YR_DESK_F_RECORD = 64,            /* screenshots of the picture, recordings of it (keep_card.c) */
     YR_DESK_F_POWER = 128             /* restart that computer, shut it down, log out (keep_card.c) */
 };
 
-/* a session's tabs (yr_desk_conn.tabs, .page): all over the one connection */
-enum { YR_DTAB_PIC = 1, YR_DTAB_FILES = 2, YR_DTAB_TERM = 4 /* the first terminal; the others 8, 16, 32 */, YR_DTAB_TERMS = 0x3c };
+/* a session's tabs (yr_desk_conn.tabs, .page): all over the one connection. The bar always has the pictures (one tab a
+ * display of that computer: all of them YR_DTAB_PIC, the viewer says which display), the files and the ports; the
+ * terminals are there while open */
+enum { YR_DTAB_PIC = 1, YR_DTAB_FILES = 2, YR_DTAB_TERM = 4 /* the first terminal; the others 8, 16, 32 */, YR_DTAB_TERMS = 0x3c, YR_DTAB_PORTS = 64 };
 
 typedef struct {
     bool used;
@@ -73,12 +75,14 @@ typedef struct {
     unsigned grant;                   /* YR_PERM_*: what the host grants now (d->lock) */
     yr_viewer_cfg vc;                 /* how it was opened (its strings this slot's own, below) */
     bool relayed;                     /* opened again through the relay only, this time */
-    int want_display;                 /* that display once live (a tab of its own); -1 none */
+    int want_display;                 /* that display once live (opened again); -1 none */
     double live_since;
     int movie_seen;                   /* the recording's state said last (YR_MV_*); the file line tells how it ended */
     int power_seen, power_doing;      /* the restart's state seen last (YR_PWS_*); one under way (YR_PW_*), till it is back */
     double power_t;
-    unsigned tabs, page;              /* YR_DTAB_*: the ones open, the one shown; the last one closed ends the session */
+    unsigned tabs, page, page_was;    /* YR_DTAB_*: the ones opened so far (a terminal: open now), the one shown, the one before it */
+    int state_seen;                   /* the state the page saw last, and since when (its card counts the seconds) */
+    double state_at;
     float volume;                     /* its sound here, 0..1 (0: off) */
     /* a made-up session (a program's demo: no viewer; its picture the host's paint hook, its numbers these) */
     bool demo;
@@ -150,7 +154,6 @@ typedef struct yr_desk {
     yr_files *files[YR_DESK_CONNS];   /* (the pointers: d->lock) by slot, kept for the slot's next session */
     yr_term_tabs *terms[YR_DESK_CONNS];   /* (the same) */
     yr_ports *ports[YR_DESK_CONNS];   /* the first session's of each computer */
-    bool ports_open;                  /* their dialog, of the session in front */
     int power_ask;                    /* the dialog before a restart (YR_PW_*), of the session in front */
     bool power_open;
     uv_thread_t shot;                 /* a screenshot being written (one at a time) */
@@ -175,11 +178,11 @@ int yr_desk_open_tab(yr_desk *d, const yr_viewer_cfg *vc, const char *name, cons
 /* the slot opened again with a new way in (yr_desk_host.renew's answer): display -1 as it was */
 void yr_desk_reopen_with(yr_desk *d, int slot, const yr_viewer_cfg *vc, int display, bool relay);
 void yr_desk_reopen(yr_desk *d, int slot, bool relay);          /* through renew, or its own way */
-int yr_desk_add_display(yr_desk *d, int slot, int display);     /* another tab for that display: its slot, -1 */
 void yr_desk_close(yr_desk *d, int slot);
 void yr_desk_close_later(yr_desk *d, int slot);                 /* after this frame */
 void yr_desk_front_set(yr_desk *d, int slot);                   /* the others paused */
-/* a tab of the session shown, opened when it is not / closed (the last one: the session ends after this frame) */
+/* a tab of the session shown, opened when it is not / closed: a terminal ends, the files and the ports give way to the
+ * picture, the picture's ends the session (after this frame) */
 void yr_desk_tab(yr_desk *d, int slot, unsigned tab);
 void yr_desk_tab_close(yr_desk *d, int slot, unsigned tab);
 bool yr_desk_term_new(yr_desk *d, int slot, int shell);         /* another terminal, shown; false: YR_TERMS_MAX are open */
