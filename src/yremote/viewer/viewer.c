@@ -1053,6 +1053,23 @@ void yr_viewer_pause(yr_viewer *v, bool pause) {
     view_send(v);
 }
 
+void yr_viewer_picture(yr_viewer *v) {
+    uv_mutex_lock(&v->lock);
+    uint32_t old = v->cfg.no_pic ? v->chan : 0;
+    if (v->cfg.no_pic) {
+        v->cfg.no_pic = false;
+        if (v->session && (v->state == YR_VS_LIVE || v->state == YR_VS_ASKING || v->state == YR_VS_CONNECTING)) {
+            service_reset(v);
+            v->reask = true;
+            v->reask_at = yr_now_us();
+            set_state(v, YR_VS_CONNECTING, "asking for the picture");
+        }
+    }
+    uv_cond_signal(&v->cv);
+    uv_mutex_unlock(&v->lock);
+    if (old) yr_node_close_channel(v->node, old);   /* (the host lets the one without a picture go) */
+}
+
 void yr_viewer_clip(yr_viewer *v, const char *text, size_t len) {
     if (!len || len > YR_CLIP_INLINE || !yb_utf8_valid(text, len)) return;
     uint8_t *buf = yb_malloc(len + YR_MSG_HEAD);

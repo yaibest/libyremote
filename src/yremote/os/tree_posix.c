@@ -78,6 +78,7 @@ int yr_tdir_next(yr_tdir *d, char *name, size_t cap, bool *bad, yr_tstat *s) {
             memset(s, 0, sizeof *s);
             s->kind = YR_T_OTHER;
         } else fill(s, &st, e->d_name);
+        s->to_dir = s->kind == YR_T_LINK && fstatat(dirfd(d->d), e->d_name, &st, 0) == 0 && S_ISDIR(st.st_mode);
         size_t n = strlen(e->d_name);
         *bad = !yb_utf8_valid(e->d_name, n) || n >= cap;
         if (*bad) {

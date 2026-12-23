@@ -7,5 +7,8 @@ enum { YR_PERSON_NONE = 0,          /* nobody logged in here, or another user's 
        YR_PERSON_HERE = 1,
        YR_PERSON_LOCKED = 2 };      /* logged in, the screen locked */
 int yr_person_state(void);
+/* the lab's only (a test machine whose screen is locked): yr_person_state says HERE in this process from now on. No
+ * program for people calls it */
+void yr_person_test_here(void);
 
 #endif

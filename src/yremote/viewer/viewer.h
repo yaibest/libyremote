@@ -100,6 +100,9 @@ void yr_viewer_volume(yr_viewer *v, float gain);
 void yr_viewer_sas(yr_viewer *v);
 /* not in front: the host stops the picture, keeping this display (app.md "同时连多台") */
 void yr_viewer_pause(yr_viewer *v, bool pause);
+/* a viewer opened without a picture (cfg.no_pic) wants one from now on: the host is asked again over the same session, and
+ * the tasks go on by themselves */
+void yr_viewer_picture(yr_viewer *v);
 /* the picture area here in pixels (the window's points times its screen's scale): the host fits its capture into it,
  * never larger than its display's own; 0 x 0 not said; YR_DIM_MAX x YR_DIM_MAX the display's own size (1:1). Sent when
  * it changed */

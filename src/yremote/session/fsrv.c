@@ -68,7 +68,7 @@ static bool whole(const char *p) {
 }
 
 static size_t entry_put(uint8_t *b, size_t cap, const char *name, bool bad, const yr_tstat *t) {
-    yr_fs_entry e = { t->kind ? t->kind : YR_FE_OTHER, (uint8_t)((t->hidden ? YR_FE_HIDDEN : 0) | (bad ? YR_FE_BAD : 0)), t->size, t->mtime, name, strlen(name) };
+    yr_fs_entry e = { t->kind ? t->kind : YR_FE_OTHER, (uint8_t)((t->hidden ? YR_FE_HIDDEN : 0) | (bad ? YR_FE_BAD : 0) | (t->to_dir ? YR_FE_TODIR : 0)), t->size, t->mtime, name, strlen(name) };
     return yr_fs_entry_put(b, cap, &e);
 }
 

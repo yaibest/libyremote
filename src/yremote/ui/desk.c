@@ -250,6 +250,16 @@ static void conn_file(void *u, const yr_xfer_ev *e) {
 static void conn_clip(void *u, const char *text, size_t len) { hook_u *h = u; yr_desk_clip_text(h->d, text, len); }
 static void conn_displays(void *u) { (void)u; yb_wake_ui(); }   /* (the bar's display menu follows) */
 
+static yr_files *files_of(hook_u *h) {
+    uv_mutex_lock(&h->d->lock);
+    yr_files *f = h->d->files[h->slot];
+    uv_mutex_unlock(&h->d->lock);
+    return f;
+}
+static void conn_fs(void *u, const yr_fs_reply *r) { yr_files *f = files_of(u); if (f) yr_files_reply(f, true, r); }
+static void conn_tasks(void *u) { (void)u; yb_wake_ui(); }
+static void local_fs(void *u, int who, const yr_fs_reply *r) { (void)u; yr_files *f = files_of(&HOOK_U[who]); if (f) yr_files_reply(f, false, r); }
+
 static void conn_cursor(void *u, int kind) {
     hook_u *h = u;
     h->d->conns[h->slot].view.cursor_kind = kind;
@@ -280,6 +290,9 @@ void yr_desk_init(yr_desk *d, const yr_desk_host *h) {
 
 void yr_desk_free(yr_desk *d) {
     for (int i = 0; i < YR_DESK_CONNS; i++) yr_desk_close(d, i);
+    yr_local_fs_close(d->local);
+    d->local = NULL;
+    for (int i = 0; i < YR_DESK_CONNS; i++) { yr_files_free(d->files[i]); d->files[i] = NULL; }
     uv_mutex_lock(&d->lock);
     free(d->clip_in);
     free(d->clip_image);
@@ -297,17 +310,58 @@ int yr_desk_count(const yr_desk *d) {
     return n;
 }
 
+/* the pictures that nobody sees are paused, their display kept (app.md "同时连多台"): of the sessions not in front, and of
+ * the one in front while another tab of it is */
+static void pauses(yr_desk *d) {
+    for (int k = 0; k < YR_DESK_CONNS; k++)
+        if (d->conns[k].used && d->conns[k].v) yr_viewer_pause(d->conns[k].v, k != d->front || d->conns[k].page != YR_DTAB_PIC);
+}
+
+static void keys_back(yr_desk_conn *c) {   /* (its picture is not seen any more) */
+    if (!c->used || !c->view.focused) return;
+    c->view.focused = false;
+    yr_remote_view_release(&c->view);
+}
+
 void yr_desk_front_set(yr_desk *d, int i) {
-    if (d->front >= 0 && d->front != i && d->conns[d->front].used && d->conns[d->front].view.focused) {
-        d->conns[d->front].view.focused = false;
-        yr_remote_view_release(&d->conns[d->front].view);
-    }
-    for (int k = 0; k < YR_DESK_CONNS; k++) {
-        if (!d->conns[k].used || !d->conns[k].v) continue;
-        yr_viewer_pause(d->conns[k].v, k != i);   /* (not in front: paused, its display kept; app.md "同时连多台") */
-    }
+    if (d->front >= 0 && d->front != i) keys_back(&d->conns[d->front]);
     d->front = i;
+    pauses(d);
     if (i >= 0 && d->host.front_changed) d->host.front_changed(d->host.u, i);
+}
+
+void yr_desk_tab(yr_desk *d, int i, unsigned tab) {
+    if (i < 0 || i >= YR_DESK_CONNS || !d->conns[i].used) return;
+    yr_desk_conn *c = &d->conns[i];
+    if (tab == YR_DTAB_FILES && !(c->tabs & tab)) {
+        if (!d->local) d->local = yr_local_fs_open(local_fs, d);
+        if (!d->files[i]) {
+            yr_files *f = yr_files_new(d->local, i);
+            uv_mutex_lock(&d->lock);
+            d->files[i] = f;
+            uv_mutex_unlock(&d->lock);
+        }
+        yr_files_viewer(d->files[i], c->v);
+    }
+    if (tab == YR_DTAB_PIC && c->vc.no_pic) {   /* (opened for its files only: the picture is asked for now) */
+        c->vc.no_pic = false;
+        if (c->v) yr_viewer_picture(c->v);
+    }
+    if (tab != YR_DTAB_PIC) keys_back(c);
+    c->tabs |= tab;
+    c->page = tab;
+    pauses(d);
+}
+
+void yr_desk_tab_close(yr_desk *d, int i, unsigned tab) {
+    if (i < 0 || i >= YR_DESK_CONNS || !d->conns[i].used || !(d->conns[i].tabs & tab)) return;
+    yr_desk_conn *c = &d->conns[i];
+    if (c->tabs == tab) { yr_desk_close_later(d, i); return; }
+    c->tabs &= ~tab;
+    if (c->page != tab) return;
+    unsigned next = 1;
+    while (!(c->tabs & next)) next <<= 1;
+    yr_desk_tab(d, i, next);
 }
 
 /* vc into the slot: its strings the slot's copies, its hooks the desk's */
@@ -337,6 +391,8 @@ static void take_cfg(yr_desk *d, int slot, const yr_viewer_cfg *vc) {
     c->vc.hooks.clip = conn_clip;
     c->vc.hooks.cursor = conn_cursor;
     c->vc.hooks.displays = conn_displays;
+    c->vc.hooks.fs = conn_fs;
+    c->vc.hooks.tasks = conn_tasks;
     c->vc.hooks.u = &HOOK_U[slot];
 }
 
@@ -346,6 +402,8 @@ static void open_slot(yr_desk *d, int slot) {
     yr_viewer_cfg vc = c->vc;
     c->v = d->host.open_viewer ? d->host.open_viewer(d->host.u, &vc, err, sizeof err) : yr_viewer_open(&vc, err, sizeof err);
     c->view.v = c->v;
+    if (c->v && c->page != YR_DTAB_PIC) yr_viewer_pause(c->v, true);
+    if (c->tabs & YR_DTAB_FILES) yr_files_viewer(d->files[slot], c->v);
     if (!c->v) { c->state = YR_VS_CLOSED; yb_snprintf(c->why, sizeof c->why, "%s", err); }
     /* (a code and a grant are used once: the keys are pinned now, or a new grant comes) */
     memset(c->own_password, 0, sizeof c->own_password);
@@ -369,14 +427,22 @@ static void slot_new(yr_desk *d, int slot, const char *name, const char *target)
     yb_snprintf(c->target, sizeof c->target, "%s", target ? target : "");
     c->file_pct = -1;
     c->want_display = -1;
+    c->tabs = c->page = YR_DTAB_PIC;
     c->volume = 1;
 }
 
 int yr_desk_open(yr_desk *d, const yr_viewer_cfg *vc, const char *name, const char *target) {
+    return yr_desk_open_tab(d, vc, name, target, YR_DTAB_PIC);
+}
+
+int yr_desk_open_tab(yr_desk *d, const yr_viewer_cfg *vc, const char *name, const char *target, unsigned tab) {
     int slot = free_slot(d);
     if (slot < 0 || !vc) return -1;
     slot_new(d, slot, name, target);
     take_cfg(d, slot, vc);
+    d->conns[slot].vc.no_pic = tab != YR_DTAB_PIC;
+    d->conns[slot].tabs = 0;
+    yr_desk_tab(d, slot, tab);
     open_slot(d, slot);
     yr_desk_front_set(d, slot);
     return slot;
@@ -385,10 +451,13 @@ int yr_desk_open(yr_desk *d, const yr_viewer_cfg *vc, const char *name, const ch
 void yr_desk_reopen_with(yr_desk *d, int slot, const yr_viewer_cfg *vc, int display, bool relay) {
     yr_desk_conn *c = &d->conns[slot];
     if (slot < 0 || slot >= YR_DESK_CONNS || !c->used) return;
+    if (c->tabs & YR_DTAB_FILES) yr_files_viewer(d->files[slot], NULL);
     if (c->v) yr_viewer_close(c->v);
     c->v = NULL;
     c->view.v = NULL;
+    bool no_pic = c->vc.no_pic;
     if (vc) take_cfg(d, slot, vc);
+    c->vc.no_pic = no_pic;
     c->vc.node.relays_only = relay || getenv("YREMOTE_RELAYS_ONLY");
     c->relayed = relay;
     if (display >= 0) c->want_display = display;
@@ -414,12 +483,14 @@ int yr_desk_add_display(yr_desk *d, int i, int display) {
     if (d->host.renew) {   /* (a new way in for it: the program's) */
         c->vc = o->vc;
         take_cfg(d, slot, &o->vc);
+        c->vc.no_pic = false;
         c->state = YR_VS_CONNECTING;
         yr_desk_front_set(d, slot);
         d->host.renew(d->host.u, slot, display, false);
         return slot;
     }
     take_cfg(d, slot, &o->vc);
+    c->vc.no_pic = false;
     /* (its own libnpf folder, a copy of the first's: the same keys pinned; direct keys need nothing more) */
     char dir[1100];
     yb_snprintf(dir, sizeof dir, "%s~%d", o->own_dir[0] ? o->own_dir : ".", slot);
@@ -436,7 +507,9 @@ void yr_desk_close(yr_desk *d, int i) {
     if (i < 0 || i >= YR_DESK_CONNS) return;
     yr_desk_conn *c = &d->conns[i];
     if (!c->used) return;
+    if (d->files[i]) yr_files_viewer(d->files[i], NULL);
     if (c->v) yr_viewer_close(c->v);
+    if (d->files[i]) yr_files_reset(d->files[i]);
     yr_remote_view_free(&c->view, cui_app_ui(NULL));
     c->used = false;
     memset(c->own_psk, 0, sizeof c->own_psk);

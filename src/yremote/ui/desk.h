@@ -17,6 +17,7 @@
 #ifndef YR_DESK_H
 #define YR_DESK_H
 
+#include "yremote/ui/files_page.h"
 #include "yremote/ui/remote_view.h"
 #include "yremote/viewer/viewer.h"
 #include "yremote/proto/keymap.h"
@@ -34,8 +35,12 @@ enum {
     YR_DESK_F_FULLSCREEN = 1,         /* the window's fullscreen (the control center's Window, the immersive bar) */
     YR_DESK_F_SEND_FILE = 2,          /* send a file (the control center's Tools, files dropped on the page) */
     YR_DESK_F_RELAY = 4,              /* "this time through the relay" (the quality's last item) */
-    YR_DESK_F_ALL = 7
+    YR_DESK_F_ALL = 7,                /* (these; the tools below are said one by one: a program is not given one it did not ask for) */
+    YR_DESK_F_FILES = 8               /* the files' tab: both computers' folders side by side (files_page.h) */
 };
+
+/* a session's tabs (yr_desk_conn.tabs, .page): all over the one connection */
+enum { YR_DTAB_PIC = 1, YR_DTAB_FILES = 2 };
 
 typedef struct {
     bool used;
@@ -63,6 +68,7 @@ typedef struct {
     bool relayed;                     /* opened again through the relay only, this time */
     int want_display;                 /* that display once live (a tab of its own); -1 none */
     double live_since;
+    unsigned tabs, page;              /* YR_DTAB_*: the ones open, the one shown; the last one closed ends the session */
     float volume;                     /* its sound here, 0..1 (0: off) */
     /* a made-up session (a program's demo: no viewer; its picture the host's paint hook, its numbers these) */
     bool demo;
@@ -126,6 +132,8 @@ typedef struct yr_desk {
     int64_t clip_ours, clip_seen;
     uint64_t clip_poll;
     int clip_out_n;
+    yr_local_fs *local;               /* this computer's folders (made with the first files' tab) */
+    yr_files *files[YR_DESK_CONNS];   /* (the pointers: d->lock) by slot, kept for the slot's next session */
     bool grab, grab_tried_once;
     double grab_tried;
 } yr_desk;
@@ -136,6 +144,8 @@ void yr_desk_free(yr_desk *d);               /* every session closed */
 /* a session in a free slot, in front: vc's strings copied (the caller's may go), its hooks the desk's. name: shown
  * until the welcome names it; target: the program's key. -1: none free (or vc NULL) */
 int yr_desk_open(yr_desk *d, const yr_viewer_cfg *vc, const char *name, const char *target);
+/* with that tab (YR_DTAB_*) instead of the picture, which is asked for only when its tab is opened */
+int yr_desk_open_tab(yr_desk *d, const yr_viewer_cfg *vc, const char *name, const char *target, unsigned tab);
 /* the slot opened again with a new way in (yr_desk_host.renew's answer): display -1 as it was */
 void yr_desk_reopen_with(yr_desk *d, int slot, const yr_viewer_cfg *vc, int display, bool relay);
 void yr_desk_reopen(yr_desk *d, int slot, bool relay);          /* through renew, or its own way */
@@ -143,6 +153,9 @@ int yr_desk_add_display(yr_desk *d, int slot, int display);     /* another tab f
 void yr_desk_close(yr_desk *d, int slot);
 void yr_desk_close_later(yr_desk *d, int slot);                 /* after this frame */
 void yr_desk_front_set(yr_desk *d, int slot);                   /* the others paused */
+/* a tab of the session shown, opened when it is not / closed (the last one: the session ends after this frame) */
+void yr_desk_tab(yr_desk *d, int slot, unsigned tab);
+void yr_desk_tab_close(yr_desk *d, int slot, unsigned tab);
 int yr_desk_count(const yr_desk *d);
 bool yr_desk_key(yr_desk *d, int code, bool down, int mods);    /* the program's key hook: true taken */
 void yr_desk_frame(cui_ctx *ui, yr_desk *d);                    /* after the program's frame */

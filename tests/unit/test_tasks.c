@@ -11,6 +11,7 @@
 #include "yremote/proto/fs.h"
 #include "yremote/session/fsrv.h"
 #include "yremote/session/xfer.h"
+#include "yremote/viewer/local_fs.h"
 #include "os/fs.h"
 
 #include <stdlib.h>
@@ -480,5 +481,52 @@ void test_session_fsrv(void) {
     CHECK_EQ(f_ask(s, YR_FS_LIST, at("d"), ""), YR_FS_LOCKED);
     yr_fsrv_close(s);
     yr_msg_reader_free(&R.rd);
+    yb_fs_rmtree(T, 100, NULL);
+}
+
+/* ---- this computer's own folders, for the viewer's other pane (viewer/local_fs.h) ---- */
+
+static struct { uint32_t req; int who, entries, todir, done; uint8_t status; } LF;
+static void l_reply(void *u, int who, const yr_fs_reply *r) {
+    (void)u;
+    size_t a = 0;
+    yr_fs_entry e;
+    uv_mutex_lock(&R.lock);
+    if (r->op == YR_FS_LIST) while (yr_fs_entry_next(r, &a, &e)) { LF.entries++; LF.todir += e.kind == YR_FE_LINK && (e.flags & YR_FE_TODIR); }
+    if (!r->more) { LF.req = r->req; LF.who = who; LF.status = r->status; LF.done++; }
+    uv_mutex_unlock(&R.lock);
+}
+static bool l_ask(yr_local_fs *l, uint8_t op, const char *path, const char *arg, uint8_t status) {
+    uv_mutex_lock(&R.lock);
+    int want = LF.done + 1;
+    LF.entries = LF.todir = 0;
+    uv_mutex_unlock(&R.lock);
+    uint32_t req = yr_local_fs_ask(l, 5, op, path, arg);
+    for (int k = 0; req && k < 2000; k++) {
+        uv_mutex_lock(&R.lock);
+        bool ok = LF.done >= want;
+        uv_mutex_unlock(&R.lock);
+        if (ok) return LF.req == req && LF.who == 5 && LF.status == status;
+        yr_sleep_us(5000);
+    }
+    return false;
+}
+
+void test_viewer_local_fs(void) {
+    tmp("local");
+    memset(&LF, 0, sizeof LF);
+    uv_mutex_init(&R.lock);
+    yr_local_fs *l = yr_local_fs_open(l_reply, NULL);
+    CHECK(l_ask(l, YR_FS_MKDIR, at("d"), NULL, 0) && yr_exists(at("d")));
+    put_file("d/a", "a", 1);
+    yb_fs_link_dir(T, at("d/link"), NULL);
+    CHECK(l_ask(l, YR_FS_LIST, at("d"), NULL, 0) && LF.entries == 2 && LF.todir == 1);   /* (a link to a folder: it opens) */
+    CHECK(l_ask(l, YR_FS_RENAME, at("d/a"), "b", 0) && has("d/b", "a", 1));
+    CHECK(l_ask(l, YR_FS_LIST, at("none"), NULL, YR_FS_NOENT));
+    CHECK(l_ask(l, YR_FS_PLACES, NULL, NULL, 0));
+    yr_local_fs_ask(l, 5, YR_FS_LIST, at("d"), NULL);   /* (gone or closed with one on its way) */
+    yr_local_fs_gone(l, 5);
+    yr_local_fs_ask(l, 5, YR_FS_LIST, at("d"), NULL);
+    yr_local_fs_close(l);
     yb_fs_rmtree(T, 100, NULL);
 }

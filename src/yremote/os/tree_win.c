@@ -148,6 +148,7 @@ int yr_tdir_next(yr_tdir *d, char *name, size_t cap, bool *bad, yr_tstat *s) {
         else if (!FindNextFileW(d->h, &d->fd)) return 0;
         if (!wcscmp(d->fd.cFileName, L".") || !wcscmp(d->fd.cFileName, L"..")) continue;
         fill(s, d->fd.dwFileAttributes, d->fd.dwReserved0, ((uint64_t)d->fd.nFileSizeHigh << 32) | d->fd.nFileSizeLow, d->fd.ftLastWriteTime);
+        s->to_dir = s->kind == YR_T_LINK && (d->fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
         *bad = !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, d->fd.cFileName, -1, name, (int)cap, NULL, NULL);
         if (*bad) {
             size_t at = 0;

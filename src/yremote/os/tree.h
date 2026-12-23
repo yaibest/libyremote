@@ -22,6 +22,7 @@ enum { YR_T_NONE = 0, YR_T_FILE, YR_T_DIR, YR_T_LINK, YR_T_OTHER };   /* LINK: a
 typedef struct {
     uint8_t kind;                    /* YR_T_* */
     bool hidden, exec;
+    bool to_dir;                     /* yr_tdir_next: a link whose other end is a folder */
     uint64_t size;
     int64_t mtime;                   /* s since 1970 */
 } yr_tstat;

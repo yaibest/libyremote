@@ -44,7 +44,8 @@ typedef struct {
     size_t items_len;
 } yr_fs_reply;
 enum { YR_FE_FILE = 1, YR_FE_DIR, YR_FE_LINK, YR_FE_OTHER };
-enum { YR_FE_HIDDEN = 1, YR_FE_BAD = 2 /* its name is not text: shown, not worked on */ };
+enum { YR_FE_HIDDEN = 1, YR_FE_BAD = 2 /* its name is not text: shown, not worked on */,
+       YR_FE_TODIR = 4 /* a link to a folder: it can be gone into */ };
 typedef struct { uint8_t kind, flags; uint64_t size; int64_t mtime; const char *name; size_t name_len; } yr_fs_entry;
 typedef struct { uint8_t kind; uint64_t size, room; const char *path, *name; size_t path_len, name_len; } yr_fs_place;   /* kind: os/tree.h YR_PLACE_* */
 

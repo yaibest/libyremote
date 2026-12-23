@@ -13,6 +13,7 @@
 
 #include <ykit/look.h>
 #include <ykit/metrics.h>
+#include <ykit/tabs.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -464,7 +465,20 @@ static void cc_quality(cui_ctx *ui, int i) {
     if (c->v && memcmp(&a, &was, sizeof a)) yr_viewer_ask(c->v, &a);
 }
 
+/* the tabs that are not open, as items (the "+", the control center's Tools) */
+static void tools_items(cui_ctx *ui, yr_desk_conn *c) {
+    if (c->demo) return;
+    bool any = false;
+    if (!(c->tabs & YR_DTAB_PIC)) { any = true; if (kit_menu_item(ui, YRD_S(YRD_tab_picture), .icon = CUI_ICON_MONITOR)) yr_desk_tab(D, D->front, YR_DTAB_PIC); }
+    if ((D->host.features & YR_DESK_F_FILES) && !(c->tabs & YR_DTAB_FILES)) {
+        any = true;
+        if (kit_menu_item(ui, YRD_S(YRD_tab_files), .icon = CUI_ICON_FOLDER)) yr_desk_tab(D, D->front, YR_DTAB_FILES);
+    }
+    if (any) kit_menu_separator(ui);
+}
+
 static void cc_tools(cui_ctx *ui, yr_desk_conn *c) {
+    tools_items(ui, c);
     unsigned feat = 0;
     yr_view_ask a;
     yr_viewer_ask_get(c->v, &a, &feat);
@@ -540,6 +554,45 @@ static void control_center(cui_ctx *ui, int i, cui_rect anchor) {
     }
 }
 
+/* the session's tabs: the picture, its files; one connection's (nothing while there is only the picture) */
+static const struct { unsigned tab; int name; const char *icon; } TABS[] = {
+    { YR_DTAB_PIC, YRD_tab_picture, CUI_ICON_MONITOR }, { YR_DTAB_FILES, YRD_tab_files, CUI_ICON_FOLDER } };
+typedef struct { kit_tab t; char name[48]; const char *icon; } tab_paint;
+static void tab_icon(cui_ctx *ui, float x, float cy, bool active, const void *u) {
+    cui_draw_icon(ui, ((const tab_paint *)u)->icon, (cui_rect){ x, cy - 7, 14, 14 }, 14, kit_c(active ? kit_pal()->text : kit_pal()->text_muted));
+}
+static void paint_tab(cui_ctx *ui, cui_rect r, void *u) {
+    tab_paint *t = u;
+    t->t.name = t->name;
+    t->t.u = t;
+    kit_tab_paint(ui, r, &t->t);
+}
+static void session_tabs(cui_ctx *ui, yr_desk_conn *c) {
+    if (c->tabs == YR_DTAB_PIC) return;
+    for (size_t i = 0; i < YR_COUNT(TABS); i++) {
+        if (!(c->tabs & TABS[i].tab)) continue;
+        char id[24];
+        tab_paint t;
+        memset(&t, 0, sizeof t);
+        yb_snprintf(id, sizeof id, "stab-%u", TABS[i].tab);
+        yb_snprintf(t.name, sizeof t.name, "%s", YRD_S(TABS[i].name));
+        t.icon = TABS[i].icon;
+        t.t.icon = tab_icon;
+        t.t.active = c->page == TABS[i].tab;
+        t.t.hovered = kit_hovering(ui, id);
+        t.t.trail = KIT_TAB_GAP;
+        t.t.busy = TABS[i].tab == YR_DTAB_FILES && !t.t.active && yr_files_running(c->v) > 0;
+        if (t.t.busy) cui_request_wakeup(ui, 0.1f);
+        cui_vec2 m = cui_mouse_pos(ui);
+        cui_canvas_result r = kit_painted(ui, id, CUI_PX(kit_tab_width(ui, t.name)), CUI_PX(KIT_TAB_HEIGHT), paint_tab, &t, sizeof t);
+        bool x = in_rect(m, kit_tab_close_rect(r.rect, KIT_TAB_GAP));
+        if (r.clicked) {
+            if (x) yr_desk_tab_close(D, D->front, TABS[i].tab);
+            else yr_desk_tab(D, D->front, TABS[i].tab);
+        }
+    }
+}
+
 /* the strip over the picture: the tabs (one a computer's display), +, the state, the security card, the control center */
 static void tabbar(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_stats *st, float w, bool immersive) {
     const kit_palette *p = kit_pal();
@@ -549,7 +602,12 @@ static void tabbar(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_stats *st, floa
         for (int i = 0; i < YR_DESK_CONNS; i++) if (D->conns[i].used) order[n++] = i;
         for (int k = 0; k < n && k < 9; k++)
             if (cui_shortcut(ui, CUI_MOD_PRIMARY, (cui_key)(CUI_KEY_1 + k))) yr_desk_front_set(D, order[k]);
-        if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_W)) yr_desk_close_later(D, D->front);
+        if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_W)) yr_desk_tab_close(D, D->front, c->page);
+        if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_TAB)) {   /* (the session's next tab) */
+            unsigned t = c->page;
+            do t = t << 1 > YR_DTAB_FILES ? 1 : t << 1; while (!(c->tabs & t));
+            yr_desk_tab(D, D->front, t);
+        }
         yr_display ds[YR_DISPLAYS_MAX];
         int cur = 0, nd = c->v && c->state == YR_VS_LIVE ? yr_viewer_displays(c->v, ds, YR_DISPLAYS_MAX, &cur) : 0;
         if (nd > 1 && cui_shortcut(ui, CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_N)) yr_viewer_display(c->v, (cur + 1) % nd);
@@ -571,8 +629,10 @@ static void tabbar(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_stats *st, floa
             cui_box(ui, .max_width = w * 0.4f, .clip = true) kit_text(ui, nm, .medium = true, .nowrap = true);
             cui_gap(ui, 4);
         }
+        session_tabs(ui, c);
         /* +: the other displays of the one in front, each in a tab of its own, or another computer */
         kit_dropdown(ui, "tab-add", .icon = CUI_ICON_PLUS, .tip = YRD_S(YRD_tab_add), .width = 280) {
+            tools_items(ui, c);
             yr_display ds[YR_DISPLAYS_MAX];
             int cur = 0, nd = c->v && c->state == YR_VS_LIVE ? yr_viewer_displays(c->v, ds, YR_DISPLAYS_MAX, &cur) : 0;
             for (int d = 0; d < nd; d++) {
@@ -721,6 +781,8 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
     yr_desk_stats(c, &st);
     rates(c, &st);
     float sh = h;
+    static int test_tab;   /* (tests: YREMOTE_TEST_TAB=N: that tab (YR_DTAB_*) opened once live) */
+    if (getenv("YREMOTE_TEST_TAB") && c->state == YR_VS_LIVE && test_tab++ == 30) yr_desk_tab(D, D->front, (unsigned)atoi(getenv("YREMOTE_TEST_TAB")));
     if (!immersive) {
         tabbar(ui, c, &st, w, false);
         kit_separator(ui);
@@ -751,13 +813,20 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
     if (file_k > 0 && pct < 0) cui_request_wakeup(ui, 0.1f);
 
     cui_box(ui, .dir = CUI_STACK, .width = CUI_FILL, .height = CUI_PX(sh), .bg = CUI_RGBA(STAGE_BG), .clip = true) {
-        if (c->demo) {
+        if (c->page == YR_DTAB_FILES) {
+            char nm[128];
+            uv_mutex_lock(&D->lock);
+            yb_snprintf(nm, sizeof nm, "%s", c->name);
+            bool can = (c->grant & YR_PERM_FS) != 0;
+            uv_mutex_unlock(&D->lock);
+            yr_files_page(ui, D->files[D->front], nm, c->state, can, w, sh);
+        } else if (c->demo) {
             if (D->host.paint) {
                 demo_paint dp = { D, D->front };
                 cui_canvas(ui, "demo-pic", CUI_FILL, CUI_FILL, paint_demo, &dp, sizeof dp);
             }
         } else yr_remote_view_build(ui, &c->view, w, sh);
-        if (D->stats_corner && c->state == YR_VS_LIVE && c->view.last_rect.w > 0) {
+        if (D->stats_corner && c->page == YR_DTAB_PIC && c->state == YR_VS_LIVE && c->view.last_rect.w > 0) {
             corner_paint cp;
             memset(&cp, 0, sizeof cp);
             cp.pic = c->view.last_rect;
@@ -835,7 +904,7 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
         if (immersive) immersive_overlays(ui, c, &st, w);
     }
     /* files dropped on the page: sent to this computer (transport.md: the files channel, behind the picture) */
-    for (int i = 0; (D->host.features & YR_DESK_F_SEND_FILE) && c->v && i < cui_dropped_file_count(ui); i++) yr_viewer_send_file(c->v, cui_dropped_file(ui, i));
+    for (int i = 0; (D->host.features & YR_DESK_F_SEND_FILE) && c->v && c->page == YR_DTAB_PIC && i < cui_dropped_file_count(ui); i++) yr_viewer_send_file(c->v, cui_dropped_file(ui, i));
 }
 
 /* the band over a host's window while someone views it (plans/11 T6): their count, Disconnect all; open, each one:

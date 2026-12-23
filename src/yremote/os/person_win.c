@@ -1,4 +1,5 @@
 #include "yremote/os/person.h"
+#include <stdbool.h>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -6,7 +7,11 @@
 #include <windows.h>
 #include <wtsapi32.h>
 
+static bool test_here;
+void yr_person_test_here(void) { test_here = true; }
+
 int yr_person_state(void) {
+    if (test_here) return YR_PERSON_HERE;
     LPWSTR b = NULL;
     DWORD n = 0;
     int r = YR_PERSON_HERE;
