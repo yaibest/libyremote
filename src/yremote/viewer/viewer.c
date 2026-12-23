@@ -366,6 +366,12 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
             v->moves_want = (v->cfg.want & YR_PERM_CONTROL) != 0 && !v->cfg.no_pic && !getenv("YREMOTE_NO_MOVES_STREAM");   /* (the lab's A/B) */
             v->last_rx_us = yr_now_us();
             v->stalled = false;
+            /* (with LIVE, which wakes the tools: these came after it, and one time of twelve a tool ran in between, read
+             * a host without it and did not ask again for 10 s) */
+            v->host_feat = w.feat;
+            v->grant_now = w.grant;
+            memcpy(v->lan, w.lan, sizeof v->lan);
+            v->nlan = w.nlan;
             set_state(v, YR_VS_LIVE, NULL);
         } else {
             char why[200] = "refused";
@@ -390,10 +396,6 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
     }
     if (ok) {
         uv_mutex_lock(&v->lock);
-        v->host_feat = w.feat;
-        v->grant_now = w.grant;
-        memcpy(v->lan, w.lan, sizeof v->lan);
-        v->nlan = w.nlan;
         bool asked = v->ask.cap_kbps || v->ask.fps || v->ask.chroma || v->ask.mute || v->ask.lock;
         uv_mutex_unlock(&v->lock);
         if (asked) view_send(v);   /* (asked before the channel was there, or a new service after a reconnect) */
