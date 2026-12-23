@@ -46,7 +46,7 @@
 #define SCROLL_THUMB_US 2000000u    /* thumbnails taken while a wheel came this recently */
 
 /* what the user's process does for a viewer, each on a channel of its own (tool_tag) */
-enum { T_FILES, T_FS, TOOLS };
+enum { T_FILES, T_FS, T_TERM, TOOLS };
 
 typedef struct conn {
     bool used;                      /* the slot is taken (asked, being decided, live or dying) */
@@ -57,6 +57,7 @@ typedef struct conn {
     uint16_t uid;                   /* its number for the user's process: not used again soon, as the slot is */
     bool told;                      /* the user's process knows it */
     uint32_t tool[TOOLS];           /* its channels to the user's process, 0 none */
+    int terms;                      /* its terminals */
     uint64_t tool_ask[TOOLS];       /* it asked for that one (YR_MSG_TOOL_OPEN) then; 0 not: the tick answers */
     bool set;                       /* its channels are there: the user's process may be told of it */
     bool no_pic;                    /* the tools only (yr_hello.no_pic): no picture, encoder, input, sound */
@@ -122,6 +123,7 @@ typedef struct conn {
 struct yr_host {
     yr_host_cfg cfg;
     yr_node *node;
+    int terms_left;                 /* terminals running whose viewer went (lock) */
     yr_uhost *uh;                   /* the user's process; NULL: this program has none (yr_ident.user_host) */
     uint16_t next_uid;
     uv_mutex_t lock;                /* conns, the source's state */
@@ -852,9 +854,9 @@ static void audio_apply(yr_host *h) {
 
 /* ---- the user's process (host/uhost.h): files, and what else touches the person's things ---- */
 
-static const uint8_t tool_tag[TOOLS] = { YR_TAG_FILES, YR_TAG_FS };
-static const unsigned tool_perm[TOOLS] = { YR_PERM_FILE | YR_PERM_CLIP | YR_PERM_FS, YR_PERM_FS };   /* any of them */
-static const int tool_prio[TOOLS] = { 3, 1 };   /* (files give way to the picture, transport.md) */
+static const uint8_t tool_tag[TOOLS] = { YR_TAG_FILES, YR_TAG_FS, YR_TAG_TERM };
+static const unsigned tool_perm[TOOLS] = { YR_PERM_FILE | YR_PERM_CLIP | YR_PERM_FS, YR_PERM_FS, YR_PERM_TERM };   /* any of them */
+static const int tool_prio[TOOLS] = { 3, 1, 0 };   /* (files give way to the picture, transport.md) */
 #define TOOL_WAIT_US 8000000u       /* the user's process not up this long after a viewer asked: "unavailable" */
 
 static int tool_of(uint8_t tag) {
@@ -965,8 +967,10 @@ static void u_down(void *u) {
     uint32_t gone[YR_HOST_CONNS * TOOLS];
     int n = 0;
     uv_mutex_lock(&h->lock);
+    h->terms_left = 0;
     for (int i = 0; i < YR_HOST_CONNS; i++) {
         h->conns[i].told = false;
+        h->conns[i].terms = 0;
         for (int t = 0; t < TOOLS; t++) if (h->conns[i].tool[t]) { gone[n++] = h->conns[i].tool[t]; h->conns[i].tool[t] = 0; }
     }
     uv_mutex_unlock(&h->lock);
@@ -1027,6 +1031,15 @@ static void u_event(void *u, uint16_t uid, const yr_up_event *e) {
     }
     yr_xfer_ev ev = { e->kind, e->out, e->id, e->name, e->path[0] ? e->path : NULL, e->done, e->total, e->why[0] ? e->why : NULL, e->flags };
     if (h->cfg.hooks.file) h->cfg.hooks.file(h->cfg.hooks.u, &ev);
+}
+
+static void u_terms(void *u, uint16_t uid, int n) {
+    yr_host *h = u;
+    uv_mutex_lock(&h->lock);
+    conn *c = uid ? by_uid(h, uid) : NULL;
+    if (c) c->terms = n;
+    else if (!uid) h->terms_left = n;
+    uv_mutex_unlock(&h->lock);
 }
 
 /* what it says it did for a viewer: only what is its to say (not who came and went) */
@@ -1185,7 +1198,7 @@ static void decide_run(void *arg) {
     if (yr_lock_screen_can()) wl.feat |= YR_FEAT_LOCK;
     if (c->can_444) wl.feat |= YR_FEAT_444;
     if (yr_inject_sas_can()) wl.feat |= YR_FEAT_SAS;
-    if (h->uh) wl.feat |= YR_FEAT_FS;
+    if (h->uh) wl.feat |= YR_FEAT_FS | YR_FEAT_TERM;
     yb_snprintf(wl.proof, sizeof wl.proof, "%s", confirm);
     wl.chroma = c->chroma;
     wl.ndisplays = h->src->displays(h->src, wl.displays, YR_DISPLAYS_MAX);
@@ -1690,7 +1703,9 @@ static void mute_apply(yr_host *h, bool off) {
 }
 
 /* who is here, told when it changes and on the screen; every second (off: hidden, the host closes) */
+#define MARK_LEFT (-7)              /* the mark's row of the terminals left (no viewer's handle is below 0) */
 static void mark_act(void *u, int id, unsigned perms) {
+    if (id == MARK_LEFT) { yr_uhost_put(((yr_host *)u)->uh, YR_UP_END_LEFT, YR_TAG_TERM, 0, NULL, 0); return; }
     if (perms) yr_host_revoke(u, id, perms);
     else yr_host_drop(u, id);
 }
@@ -1709,8 +1724,11 @@ static void who_apply(yr_host *h, uint64_t now, bool off) {
     h->who_at = now;
     if (h->cfg.mark) {
         yr_mark_view v;
-        if (n) yr_host_mark_view(w, n, h->zh, &v);
-        yr_mark_set(n ? &v : NULL, mark_act, h);
+        uv_mutex_lock(&h->lock);
+        int left = h->terms_left;
+        uv_mutex_unlock(&h->lock);
+        if (n || left) yr_host_mark_view(w, n, left, MARK_LEFT, h->zh, &v);
+        yr_mark_set(n || left ? &v : NULL, mark_act, h);
     }
 }
 
@@ -1813,7 +1831,7 @@ yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap) {
     limits_load(h);
     if (yr_ident_get()->user_host) {
         yr_uhost_cfg uc = { .files_dir = c->files_dir, .up = u_up, .down = u_down, .send = u_send, .broken = u_broken, .hold = u_hold,
-                            .event = u_event, .log = u_log, .u = h };
+                            .event = u_event, .log = u_log, .terms = u_terms, .u = h };
         h->uh = yr_uhost_open(&uc);
     }
     char loc[32] = "";
@@ -1988,6 +2006,7 @@ int yr_host_viewers(yr_host *h, yr_host_viewer *out, int max) {
         yb_snprintf(v->name, sizeof v->name, "%s", c->hello.name);
         yb_snprintf(v->peer, sizeof v->peer, "%s", c->peer);
         v->grant = c->grant;
+        v->terms = c->terms;
         v->way = c->way;
         v->mute = c->want_mute;
         v->lock = c->want_lock;

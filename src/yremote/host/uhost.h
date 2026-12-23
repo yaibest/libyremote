@@ -26,6 +26,7 @@ typedef struct {
     void (*hold)(void *u, uint32_t channel, bool on);        /* its bytes are to stop coming / go on (node.h) */
     void (*event)(void *u, uint16_t conn, const yr_up_event *e);
     void (*log)(void *u, uint16_t conn, const char *line);
+    void (*terms)(void *u, uint16_t conn, int n);            /* the viewer has n terminals (0: n were left by theirs) */
     void *u;
 } yr_uhost_cfg;
 

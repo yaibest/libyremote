@@ -6,6 +6,7 @@
 #include "yremote/os/mark.h"
 #include "yremote/proto/record.h"
 
-void yr_host_mark_view(const yr_who *w, int n, bool zh, yr_mark_view *out);
+/* left: terminals still running whose viewer went: a row of its own, left_id */
+void yr_host_mark_view(const yr_who *w, int n, int left, int left_id, bool zh, yr_mark_view *out);
 
 #endif

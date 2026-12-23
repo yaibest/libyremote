@@ -218,6 +218,9 @@ static void from_user(void *u, const yr_up_msg *m) {
         if (yr_up_event_get(m->data, m->len, &e)) h->cfg.event(h->cfg.u, m->conn, &e);
         break;
     }
+    case YR_UP_TERMS:
+        if (m->len == 4 && h->cfg.terms) h->cfg.terms(h->cfg.u, m->conn, m->data[1] || m->data[2] || m->data[3] || m->data[0] > 99 ? 99 : m->data[0]);
+        break;
     case YR_UP_LOG:
         if (m->len && m->len <= YR_UP_LOG_MAX && yb_utf8_valid((const char *)m->data, m->len)) {
             char line[YR_UP_LOG_MAX + 1];

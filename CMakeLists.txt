@@ -80,15 +80,15 @@ endfunction()
 set(S ${L}/src/yremote)
 set(YR_BASE ${S}/base/ident.c ${S}/base/yrutil.c ${S}/base/ring.c ${S}/base/keys.c)
 set(YR_PROTO)
-foreach(f msg frame input caps policy platform npipe files audio recent lists keymap scroll grant access upipe limits record fs)
+foreach(f msg frame input caps policy platform npipe files audio recent lists keymap scroll grant access upipe limits record fs term)
     list(APPEND YR_PROTO ${S}/proto/${f}.c)
 endforeach()
 set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}/session/node_pipe.c
     ${S}/session/node_relay.c ${S}/session/xfer.c ${S}/session/rate.c ${S}/session/tasks.c
-    ${S}/session/fsrv.c ${S}/session/records.c)
+    ${S}/session/fsrv.c ${S}/session/records.c ${S}/session/terms.c)
 set(YR_SERVICE ${S}/service/conf.c ${S}/service/service.c ${S}/service/agent.c ${S}/service/granted.c ${S}/service/user_host.c)
 set(YR_HOST ${S}/host/host.c ${S}/host/mark.c ${S}/host/uhost.c ${S}/host/source_screen.c ${S}/host/source_test.c)
-set(YR_VIEWER ${S}/viewer/viewer.c ${S}/viewer/fsc.c ${S}/viewer/local_fs.c)
+set(YR_VIEWER ${S}/viewer/viewer.c ${S}/viewer/fsc.c ${S}/viewer/termc.c ${S}/viewer/local_fs.c)
 
 if(APPLE)
     set(yr_os files time_posix files_posix tree_posix tree_mac.m video_vt.m capture_sck.m desk_mac.m ask_mac.m fetch_mac.m net_posix font_mac.m
@@ -153,6 +153,11 @@ if(YREMOTE_LIB_UI AND TARGET cui)
     # the picture (remote_view) and the control page (desk: its words are YKit's i18n, tools/gen-i18n.sh)
     add_library(yremote_ui STATIC ${S}/ui/remote_view.c ${S}/ui/desk.c ${S}/ui/desk_page.c ${S}/ui/desk_table.c
         ${S}/ui/files_page.c)
+    if(TARGET ykit_term)   # (the program gave YKit libghostty-vt: else no terminal is offered)
+        target_sources(yremote_ui PRIVATE ${S}/ui/term_page.c)
+        target_compile_definitions(yremote_ui PRIVATE YR_HAVE_TERM)
+        target_link_libraries(yremote_ui PUBLIC ykit_term)
+    endif()
     yr_layer(yremote_ui)
     target_link_libraries(yremote_ui PUBLIC yr_viewer cui ykit)
 endif()
@@ -160,7 +165,7 @@ endif()
 # ---- tests (YRemote's build runs them too) ----
 if(YREMOTE_LIB_TESTS)
     set(T ${L}/tests/unit)
-    set(YR_UNIT ${T}/main.c ${T}/test_base.c ${T}/test_proto.c ${T}/test_policy.c ${T}/test_auth.c ${T}/test_xfer.c ${T}/test_tasks.c
+    set(YR_UNIT ${T}/main.c ${T}/test_base.c ${T}/test_proto.c ${T}/test_policy.c ${T}/test_auth.c ${T}/test_xfer.c ${T}/test_tasks.c ${T}/test_term.c
         ${T}/test_relay.c ${T}/test_access.c ${T}/test_recent.c ${T}/test_grant.c ${T}/test_record.c ${L}/tests/app.c)
     if(APPLE OR WIN32)
         list(APPEND YR_UNIT ${T}/test_video.c)

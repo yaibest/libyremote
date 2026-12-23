@@ -474,6 +474,24 @@ static void tools_items(cui_ctx *ui, yr_desk_conn *c) {
         any = true;
         if (kit_menu_item(ui, YRD_S(YRD_tab_files), .icon = CUI_ICON_FOLDER)) yr_desk_tab(D, D->front, YR_DTAB_FILES);
     }
+    if ((D->host.features & YR_DESK_F_TERM) && yr_desk_has_term() && (c->tabs & YR_DTAB_TERMS) != YR_DTAB_TERMS) {
+        any = true;
+#ifdef YR_HAVE_TERM
+        /* (which shells that computer has is known once the first one is open: one item till then) */
+        const yr_term_shells *s = D->terms[D->front] ? yr_term_tabs_shells(D->terms[D->front]) : NULL;
+        int n = s && s->n > 1 ? s->n : 0;
+        if (!n && kit_menu_item(ui, YRD_S(YRD_tab_term), .icon = CUI_ICON_TERMINAL)) yr_desk_term_new(D, D->front, 0);
+        for (int i = 0; i < n; i++) {
+            char t[160];
+            const char *b = s->name[i];
+            for (const char *q = b; *q; q++) if ((*q == '/' || *q == '\\') && q[1]) b = q + 1;
+            YRD_F(t, sizeof t, YRD_tab_term_shell, KIT_TS("shell", b));
+            cui_push_id_int(ui, i);   /* (two of the same name in two folders) */
+            if (kit_menu_item(ui, t, .icon = CUI_ICON_TERMINAL)) yr_desk_term_new(D, D->front, i);
+            cui_pop_id(ui);
+        }
+#endif
+    }
     if (any) kit_menu_separator(ui);
 }
 
@@ -554,9 +572,31 @@ static void control_center(cui_ctx *ui, int i, cui_rect anchor) {
     }
 }
 
-/* the session's tabs: the picture, its files; one connection's (nothing while there is only the picture) */
+/* the session's tabs: the picture, its files, its terminals; one connection's (nothing while there is only the picture) */
 static const struct { unsigned tab; int name; const char *icon; } TABS[] = {
-    { YR_DTAB_PIC, YRD_tab_picture, CUI_ICON_MONITOR }, { YR_DTAB_FILES, YRD_tab_files, CUI_ICON_FOLDER } };
+    { YR_DTAB_PIC, YRD_tab_picture, CUI_ICON_MONITOR }, { YR_DTAB_FILES, YRD_tab_files, CUI_ICON_FOLDER },
+    { YR_DTAB_TERM, YRD_tab_term, CUI_ICON_TERMINAL }, { YR_DTAB_TERM << 1, YRD_tab_term, CUI_ICON_TERMINAL },
+    { YR_DTAB_TERM << 2, YRD_tab_term, CUI_ICON_TERMINAL }, { YR_DTAB_TERM << 3, YRD_tab_term, CUI_ICON_TERMINAL } };
+#define TAB_LAST (YR_DTAB_TERM << 3)
+/* a terminal's: what its program calls itself, else its number once there are more */
+static void term_name(const yr_desk_conn *c, unsigned tab, char *out, size_t cap, bool *bell) {
+    int k = 0, n = 0;
+    for (unsigned t = YR_DTAB_TERM; t & YR_DTAB_TERMS; t <<= 1) { n += (c->tabs & t) != 0; k += t < tab; }
+#ifdef YR_HAVE_TERM
+    const char *title = yr_term_tabs_title(D->terms[D->front], k);
+    *bell = yr_term_tabs_bell(D->terms[D->front], k);
+    if (title[0]) {   /* (a Windows shell's is its own path: its name) */
+        size_t l = strlen(title);
+        bool exe = l > 4 && !strcmp(title + l - 4, ".exe");
+        const char *b = title;
+        for (const char *q = title; exe && *q; q++) if (*q == '\\') b = q + 1;
+        yb_snprintf(out, cap, "%.*s", (int)(l - (size_t)(b - title) - (exe ? 4 : 0)), b);
+        return;
+    }
+#endif
+    if (n > 1) YRD_F(out, cap, YRD_tab_term_n, KIT_TN("n", k + 1));
+    else yb_snprintf(out, cap, "%s", YRD_S(YRD_tab_term));
+}
 typedef struct { kit_tab t; char name[48]; const char *icon; } tab_paint;
 static void tab_icon(cui_ctx *ui, float x, float cy, bool active, const void *u) {
     cui_draw_icon(ui, ((const tab_paint *)u)->icon, (cui_rect){ x, cy - 7, 14, 14 }, 14, kit_c(active ? kit_pal()->text : kit_pal()->text_muted));
@@ -567,15 +607,21 @@ static void paint_tab(cui_ctx *ui, cui_rect r, void *u) {
     t->t.u = t;
     kit_tab_paint(ui, r, &t->t);
 }
-static void session_tabs(cui_ctx *ui, yr_desk_conn *c) {
+static void session_tabs(cui_ctx *ui, yr_desk_conn *c, float w) {
     if (c->tabs == YR_DTAB_PIC) return;
+    int open = 0;
+    for (unsigned t = c->tabs; t; t >>= 1) open += t & 1;
+    float most = w / (float)open;   /* (they share the bar: a long title is cut) */
+    if (most > 200) most = 200;
+    if (most < 60) most = 60;
     for (size_t i = 0; i < YR_COUNT(TABS); i++) {
         if (!(c->tabs & TABS[i].tab)) continue;
         char id[24];
         tab_paint t;
         memset(&t, 0, sizeof t);
         yb_snprintf(id, sizeof id, "stab-%u", TABS[i].tab);
-        yb_snprintf(t.name, sizeof t.name, "%s", YRD_S(TABS[i].name));
+        if (TABS[i].tab & YR_DTAB_TERMS) term_name(c, TABS[i].tab, t.name, sizeof t.name, &t.t.modified);
+        else yb_snprintf(t.name, sizeof t.name, "%s", YRD_S(TABS[i].name));
         t.icon = TABS[i].icon;
         t.t.icon = tab_icon;
         t.t.active = c->page == TABS[i].tab;
@@ -584,7 +630,8 @@ static void session_tabs(cui_ctx *ui, yr_desk_conn *c) {
         t.t.busy = TABS[i].tab == YR_DTAB_FILES && !t.t.active && yr_files_running(c->v) > 0;
         if (t.t.busy) cui_request_wakeup(ui, 0.1f);
         cui_vec2 m = cui_mouse_pos(ui);
-        cui_canvas_result r = kit_painted(ui, id, CUI_PX(kit_tab_width(ui, t.name)), CUI_PX(KIT_TAB_HEIGHT), paint_tab, &t, sizeof t);
+        float tw = kit_tab_width(ui, t.name);
+        cui_canvas_result r = kit_painted(ui, id, CUI_PX(tw < most ? tw : most), CUI_PX(KIT_TAB_HEIGHT), paint_tab, &t, sizeof t);
         bool x = in_rect(m, kit_tab_close_rect(r.rect, KIT_TAB_GAP));
         if (r.clicked) {
             if (x) yr_desk_tab_close(D, D->front, TABS[i].tab);
@@ -602,12 +649,13 @@ static void tabbar(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_stats *st, floa
         for (int i = 0; i < YR_DESK_CONNS; i++) if (D->conns[i].used) order[n++] = i;
         for (int k = 0; k < n && k < 9; k++)
             if (cui_shortcut(ui, CUI_MOD_PRIMARY, (cui_key)(CUI_KEY_1 + k))) yr_desk_front_set(D, order[k]);
-        if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_W)) yr_desk_tab_close(D, D->front, c->page);
-        if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_TAB)) {   /* (the session's next tab) */
+        if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_W) || D->tab_key == 2) yr_desk_tab_close(D, D->front, c->page);
+        if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_TAB) || D->tab_key == 1) {   /* (the session's next tab) */
             unsigned t = c->page;
-            do t = t << 1 > YR_DTAB_FILES ? 1 : t << 1; while (!(c->tabs & t));
+            do t = t << 1 > TAB_LAST ? 1 : t << 1; while (!(c->tabs & t));
             yr_desk_tab(D, D->front, t);
         }
+        D->tab_key = 0;
         yr_display ds[YR_DISPLAYS_MAX];
         int cur = 0, nd = c->v && c->state == YR_VS_LIVE ? yr_viewer_displays(c->v, ds, YR_DISPLAYS_MAX, &cur) : 0;
         if (nd > 1 && cui_shortcut(ui, CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_N)) yr_viewer_display(c->v, (cur + 1) % nd);
@@ -629,7 +677,7 @@ static void tabbar(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_stats *st, floa
             cui_box(ui, .max_width = w * 0.4f, .clip = true) kit_text(ui, nm, .medium = true, .nowrap = true);
             cui_gap(ui, 4);
         }
-        session_tabs(ui, c);
+        session_tabs(ui, c, w * 0.5f);
         /* +: the other displays of the one in front, each in a tab of its own, or another computer */
         kit_dropdown(ui, "tab-add", .icon = CUI_ICON_PLUS, .tip = YRD_S(YRD_tab_add), .width = 280) {
             tools_items(ui, c);
@@ -820,7 +868,20 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
             bool can = (c->grant & YR_PERM_FS) != 0;
             uv_mutex_unlock(&D->lock);
             yr_files_page(ui, D->files[D->front], nm, c->state, can, w, sh);
-        } else if (c->demo) {
+        }
+#ifdef YR_HAVE_TERM
+        else if (c->page & YR_DTAB_TERMS) {
+            char nm[128];
+            uv_mutex_lock(&D->lock);
+            yb_snprintf(nm, sizeof nm, "%s", c->name);
+            bool can = (c->grant & YR_PERM_TERM) != 0;
+            uv_mutex_unlock(&D->lock);
+            int k = 0;
+            for (unsigned t = YR_DTAB_TERM; t < c->page; t <<= 1) k++;
+            if (yr_term_page(ui, D->terms[D->front], k, nm, c->state, can, w, sh)) yr_desk_tab_close(D, D->front, c->page);
+        }
+#endif
+        else if (c->demo) {
             if (D->host.paint) {
                 demo_paint dp = { D, D->front };
                 cui_canvas(ui, "demo-pic", CUI_FILL, CUI_FILL, paint_demo, &dp, sizeof dp);

@@ -19,6 +19,7 @@
 
 #include "yremote/ui/files_page.h"
 #include "yremote/ui/remote_view.h"
+#include "yremote/ui/term_page.h"
 #include "yremote/viewer/viewer.h"
 #include "yremote/proto/keymap.h"
 
@@ -36,11 +37,13 @@ enum {
     YR_DESK_F_SEND_FILE = 2,          /* send a file (the control center's Tools, files dropped on the page) */
     YR_DESK_F_RELAY = 4,              /* "this time through the relay" (the quality's last item) */
     YR_DESK_F_ALL = 7,                /* (these; the tools below are said one by one: a program is not given one it did not ask for) */
-    YR_DESK_F_FILES = 8               /* the files' tab: both computers' folders side by side (files_page.h) */
+    YR_DESK_F_FILES = 8,              /* the files' tab: both computers' folders side by side (files_page.h) */
+    YR_DESK_F_TERM = 16               /* terminals on that computer, a tab each (term_page.h); yr_desk_install once. Nothing
+                                       * where YKit has no terminal (no libghostty-vt for that system) */
 };
 
 /* a session's tabs (yr_desk_conn.tabs, .page): all over the one connection */
-enum { YR_DTAB_PIC = 1, YR_DTAB_FILES = 2 };
+enum { YR_DTAB_PIC = 1, YR_DTAB_FILES = 2, YR_DTAB_TERM = 4 /* the first terminal; the others 8, 16, 32 */, YR_DTAB_TERMS = 0x3c };
 
 typedef struct {
     bool used;
@@ -134,11 +137,17 @@ typedef struct yr_desk {
     int clip_out_n;
     yr_local_fs *local;               /* this computer's folders (made with the first files' tab) */
     yr_files *files[YR_DESK_CONNS];   /* (the pointers: d->lock) by slot, kept for the slot's next session */
+    yr_term_tabs *terms[YR_DESK_CONNS];   /* (the same) */
+    int tab_key;                      /* a key the terminal would have taken: 1 the next tab, 2 close it */
     bool grab, grab_tried_once;
     double grab_tried;
 } yr_desk;
 
 void yr_desk_init(yr_desk *d, const yr_desk_host *h);
+/* once for the window, before its first frame, with YR_DESK_F_TERM: the terminals' keys. A program with terminals of its
+ * own calls kit_term_install itself, its hook asking yr_desk_term_key first */
+void yr_desk_install(cui_ctx *ui);
+bool yr_desk_term_key(cui_ctx *ui, const cui_input_event *e);
 void yr_desk_free(yr_desk *d);               /* every session closed */
 
 /* a session in a free slot, in front: vc's strings copied (the caller's may go), its hooks the desk's. name: shown
@@ -156,6 +165,8 @@ void yr_desk_front_set(yr_desk *d, int slot);                   /* the others pa
 /* a tab of the session shown, opened when it is not / closed (the last one: the session ends after this frame) */
 void yr_desk_tab(yr_desk *d, int slot, unsigned tab);
 void yr_desk_tab_close(yr_desk *d, int slot, unsigned tab);
+bool yr_desk_term_new(yr_desk *d, int slot, int shell);         /* another terminal, shown; false: YR_TERMS_MAX are open */
+bool yr_desk_has_term(void);                                    /* this build has them */
 int yr_desk_count(const yr_desk *d);
 bool yr_desk_key(yr_desk *d, int code, bool down, int mods);    /* the program's key hook: true taken */
 void yr_desk_frame(cui_ctx *ui, yr_desk *d);                    /* after the program's frame */

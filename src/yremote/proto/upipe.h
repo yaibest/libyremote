@@ -28,10 +28,12 @@ enum {
     YR_UP_CLOSED,           /* it is not any more: what was going on it is over */
     YR_UP_RTT,              /* u32 ms: the files' rate follows it */
     YR_UP_SEND,             /* the person here sends the viewer a file: u16 flags, path */
+    YR_UP_END_LEFT,         /* the terminals whose viewer went: hung up */
     /* user's process -> session process */
     YR_UP_HELLO = 16,       /* first: u8 YR_UP_VERSION */
     YR_UP_EVENT,            /* a file's progress (yr_up_event) */
     YR_UP_LOG,              /* a line for the record */
+    YR_UP_TERMS,            /* u32 how many terminals the viewer has (connection 0: the ones whose viewer went) */
     /* both */
     YR_UP_BYTES = 32,       /* the channel's bytes */
     YR_UP_PAUSE,            /* the sender of this has no room: u8 1: no more bytes for this channel for now, 0: go on */

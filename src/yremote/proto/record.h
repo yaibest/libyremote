@@ -19,7 +19,7 @@ enum {
     YR_REC_TRASH,                   /* what to the trash */
     YR_REC_RENAME,                  /* what is called name2 now */
     YR_REC_MKDIR,
-    YR_REC_TERM,                    /* a terminal ended: secs; what: the program */
+    YR_REC_TERM,                    /* a terminal: out: it began; else it ended, after secs; what: the program */
     YR_REC_FWD,                     /* forwarded to what (host:port): count connections, bytes */
     YR_REC_PRIVACY,                 /* the privacy screen, secs */
     YR_REC_TAKEN,                   /* permissions taken back: perms; left ones in left */

@@ -11,6 +11,7 @@
 #include "yremote/proto/frame.h"
 #include "yremote/proto/upipe.h"
 #include "yremote/session/fsrv.h"
+#include "yremote/session/terms.h"
 #include "yremote/session/xfer.h"
 #include "yremote/proto/record.h"
 
@@ -35,6 +36,8 @@ typedef struct {
     yr_xfer *xfer;                  /* made when its files channel opens, for the connection's life */
     bool fs_open, fs_paused;        /* the file operations' channel */
     yr_msg_reader fs_rd;
+    bool term_open, term_paused;    /* the terminals' channel */
+    yr_msg_reader term_rd;
     struct { uint32_t task; char **v; int n; } get;   /* YR_FS_GET's paths, coming in parts */
 } uconn;
 
@@ -52,6 +55,7 @@ static struct {
     int nfiles;
     uv_mutex_t clip_lock;
     yr_fsrv *fs;
+    yr_terms *terms;                /* made with the first terminals' channel */
 } U;
 
 static bool say(uint8_t op, uint8_t cls, uint16_t conn, const void *a, size_t alen) {
@@ -161,6 +165,63 @@ static void fs_did(void *u, uint16_t id, uint8_t op, const char *path, const cha
     log_rec(id, &e);
 }
 
+/* ---- terminals (session/terms.h) ---- */
+
+static int term_send(void *u, uint16_t id, const void *buf, size_t len) {
+    (void)u;
+    uv_mutex_lock(&U.lock);
+    uconn *c = conn_of(id);
+    bool open = c && c->term_open, paused = c && c->term_paused;
+    uv_mutex_unlock(&U.lock);
+    return !open ? -1 : paused ? 1 : say(YR_UP_BYTES, YR_TAG_TERM, id, buf, len) ? 0 : -1;
+}
+
+static void term_did(void *u, uint16_t id, const char *shell, int secs) {   /* (what was typed or shown is never in the record) */
+    (void)u;
+    yr_rec e;
+    memset(&e, 0, sizeof e);
+    e.kind = YR_REC_TERM;
+    e.out = secs < 0;
+    e.count = secs < 0 ? 0 : secs;
+    yb_snprintf(e.what, sizeof e.what, "%s", shell);
+    log_rec(id, &e);
+}
+
+static void term_count(void *u, uint16_t id, int n) {
+    (void)u;
+    uint8_t b[4];
+    yr_wr w = yr_wr_make(b, sizeof b);
+    yr_wr_u32(&w, (uint32_t)n);
+    say(YR_UP_TERMS, YR_TAG_TERM, id, b, sizeof b);
+}
+
+static int on_term_msg(void *u, const yr_msg *m) {
+    yr_terms_msg(U.terms, ((uconn *)u)->id, m);
+    return 0;
+}
+
+static void term_channel(uconn *c, bool open) {
+    if (c->term_open == open) return;
+    if (open) {
+        static const yr_terms_cfg tc = { .send = term_send, .did = term_did, .count = term_count };
+        if (!U.terms) {
+            yr_terms *t = yr_terms_open(&tc);
+            yr_terms_lock(t, U.person != YR_PERSON_HERE);
+            uv_mutex_lock(&U.lock);
+            U.terms = t;
+            uv_mutex_unlock(&U.lock);
+        }
+        yr_msg_reader_free(&c->term_rd);
+        yr_msg_reader_init(&c->term_rd);
+    }
+    uv_mutex_lock(&U.lock);
+    c->term_open = open;
+    c->term_paused = false;
+    uv_mutex_unlock(&U.lock);
+    if (open) yr_terms_up(U.terms, c->id);
+    else yr_terms_gone(U.terms, c->id);
+}
+
 static void get_drop(uconn *c) {
     for (int i = 0; i < c->get.n; i++) free(c->get.v[i]);
     free(c->get.v);
@@ -218,6 +279,7 @@ static int on_file_msg(void *u, const yr_msg *m) {
 
 static void conn_end(uconn *c) {
     yr_xfer *x = c->xfer;
+    term_channel(c, false);
     uv_mutex_lock(&U.lock);
     c->open = c->fs_open = false;
     uv_mutex_unlock(&U.lock);
@@ -225,6 +287,7 @@ static void conn_end(uconn *c) {
     if (x) yr_xfer_close(x);   /* (a file half received stays as its part) */
     yr_msg_reader_free(&c->rd);
     yr_msg_reader_free(&c->fs_rd);
+    yr_msg_reader_free(&c->term_rd);
     get_drop(c);
     uv_mutex_lock(&U.lock);
     memset(c, 0, sizeof *c);
@@ -253,8 +316,10 @@ static void on_msg(void *u, const yr_up_msg *m) {
         uv_mutex_unlock(&U.lock);
         yr_msg_reader_init(&c->rd);
         yr_msg_reader_init(&c->fs_rd);
+        yr_msg_reader_init(&c->term_rd);
         break;
     }
+    case YR_UP_END_LEFT: if (U.terms) yr_terms_end_left(U.terms); break;
     case YR_UP_GONE: if (c) conn_end(c); break;
     case YR_UP_PERMS: {
         uint32_t grant = yr_rd_u32(&r);
@@ -262,11 +327,13 @@ static void on_msg(void *u, const yr_up_msg *m) {
         uv_mutex_lock(&U.lock);
         c->grant = grant;
         uv_mutex_unlock(&U.lock);
+        if (U.terms && !(grant & YR_PERM_TERM)) yr_terms_revoke(U.terms, c->id);   /* (taken back: hung up, not left) */
         if (c->xfer) yr_xfer_accept(c->xfer, takes(c));
         if (c->xfer && !(grant & YR_PERM_FS)) yr_tasks_stop(yr_xfer_tasks(c->xfer), 0, YR_TW_REFUSED);
         break;
     }
     case YR_UP_OPENED:
+        if (c && m->cls == YR_TAG_TERM) { term_channel(c, true); break; }
         if (c && m->cls == YR_TAG_FS && !c->fs_open) {
             yr_msg_reader_free(&c->fs_rd);
             yr_msg_reader_init(&c->fs_rd);
@@ -293,6 +360,7 @@ static void on_msg(void *u, const yr_up_msg *m) {
         uv_mutex_unlock(&U.lock);
         break;
     case YR_UP_CLOSED:
+        if (c && m->cls == YR_TAG_TERM) { term_channel(c, false); break; }
         if (c && m->cls == YR_TAG_FS) {
             uv_mutex_lock(&U.lock);
             c->fs_open = false;
@@ -308,6 +376,7 @@ static void on_msg(void *u, const yr_up_msg *m) {
         break;
     case YR_UP_RTT: {
         uint32_t ms = yr_rd_u32(&r);
+        if (c && r.ok && c->term_open) yr_terms_rtt(U.terms, c->id, (int)(ms > 60000 ? 60000 : ms));
         if (c && r.ok && c->xfer) yr_xfer_rtt(c->xfer, (int)(ms > 60000 ? 60000 : ms));
         break;
     }
@@ -320,6 +389,10 @@ static void on_msg(void *u, const yr_up_msg *m) {
         break;
     }
     case YR_UP_BYTES:
+        if (c && m->cls == YR_TAG_TERM) {
+            if (c->term_open && (c->grant & YR_PERM_TERM) && yr_msg_feed(&c->term_rd, m->data, m->len, on_term_msg, c) < 0) term_channel(c, false);
+            break;
+        }
         if (c && m->cls == YR_TAG_FS) {
             if (!c->fs_open || !(c->grant & YR_PERM_FS)) break;
             if (yr_msg_feed(&c->fs_rd, m->data, m->len, on_fs_msg, c) < 0) {
@@ -339,6 +412,13 @@ static void on_msg(void *u, const yr_up_msg *m) {
         }
         break;
     case YR_UP_PAUSE:
+        if (c && m->cls == YR_TAG_TERM && m->len) {
+            uv_mutex_lock(&U.lock);
+            c->term_paused = m->data[0] != 0;
+            uv_mutex_unlock(&U.lock);
+            if (!m->data[0] && U.terms) yr_terms_writable(U.terms, c->id);
+            break;
+        }
         if (c && m->cls == YR_TAG_FS && m->len) {
             uv_mutex_lock(&U.lock);
             c->fs_paused = m->data[0] != 0;
@@ -410,6 +490,7 @@ static void watch_run(void *arg) {
         uv_mutex_lock(&U.lock);
         if (U.ending) { uv_mutex_unlock(&U.lock); return; }
         bool idle = U.idle_since && now - U.idle_since > IDLE_US, wants = false;
+        yr_terms *terms = U.terms;
         bool turned = p != U.person;
         U.person = p;
         for (int i = 0; i < CONNS; i++) {
@@ -418,8 +499,9 @@ static void watch_run(void *arg) {
         }
         uv_mutex_unlock(&U.lock);
         if (turned) yr_fsrv_lock(U.fs, p != YR_PERSON_HERE);
+        if (turned && terms) yr_terms_lock(terms, p != YR_PERSON_HERE);
         yr_fsrv_tick(U.fs);
-        if (idle) exit(0);   /* (nothing is going on: no connection, no file open) */
+        if (idle && !(terms && yr_terms_any(terms))) exit(0);   /* (nothing is going on: no connection, no file open) */
         if (U.clip && now - clip_at >= CLIP_US) {
             clip_at = now;
             int64_t n = yr_clip_count();
@@ -462,6 +544,7 @@ int yr_user_host_main(int argc, char **argv) {
     uv_mutex_unlock(&U.lock);
     uv_thread_join(&wt);
     for (int i = 0; i < CONNS; i++) if (U.c[i].used) conn_end(&U.c[i]);
+    yr_terms_free(U.terms);
     yr_fsrv_close(U.fs);
     yr_up_reader_free(&rd);
     yr_pio_free(U.io);

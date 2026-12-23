@@ -257,6 +257,15 @@ static yr_files *files_of(hook_u *h) {
     return f;
 }
 static void conn_fs(void *u, const yr_fs_reply *r) { yr_files *f = files_of(u); if (f) yr_files_reply(f, true, r); }
+#ifdef YR_HAVE_TERM
+static void conn_term(void *u, const yr_term_ev *e) {
+    hook_u *h = u;
+    uv_mutex_lock(&h->d->lock);
+    yr_term_tabs *t = h->d->terms[h->slot];
+    uv_mutex_unlock(&h->d->lock);
+    if (t) yr_term_tabs_event(t, e);
+}
+#endif
 static void conn_tasks(void *u) { (void)u; yb_wake_ui(); }
 static void local_fs(void *u, int who, const yr_fs_reply *r) { (void)u; yr_files *f = files_of(&HOOK_U[who]); if (f) yr_files_reply(f, false, r); }
 
@@ -293,6 +302,9 @@ void yr_desk_free(yr_desk *d) {
     yr_local_fs_close(d->local);
     d->local = NULL;
     for (int i = 0; i < YR_DESK_CONNS; i++) { yr_files_free(d->files[i]); d->files[i] = NULL; }
+#ifdef YR_HAVE_TERM
+    for (int i = 0; i < YR_DESK_CONNS; i++) { yr_term_tabs_free(d->terms[i]); d->terms[i] = NULL; }
+#endif
     uv_mutex_lock(&d->lock);
     free(d->clip_in);
     free(d->clip_image);
@@ -330,6 +342,74 @@ void yr_desk_front_set(yr_desk *d, int i) {
     if (i >= 0 && d->host.front_changed) d->host.front_changed(d->host.u, i);
 }
 
+/* the slot's viewer changed, NULL: before the old one is closed */
+static void tools_viewer(yr_desk *d, int i, yr_viewer *v) {
+    if (d->files[i] && (!v || (d->conns[i].tabs & YR_DTAB_FILES))) yr_files_viewer(d->files[i], v);
+#ifdef YR_HAVE_TERM
+    if (d->terms[i]) yr_term_tabs_viewer(d->terms[i], v);
+#endif
+}
+
+bool yr_desk_has_term(void) {
+#ifdef YR_HAVE_TERM
+    return true;
+#else
+    return false;
+#endif
+}
+
+#ifdef YR_HAVE_TERM
+static int term_of(unsigned tab) { int k = 0; while (tab > YR_DTAB_TERM) { tab >>= 1; k++; } return k; }
+
+static void term_open(yr_desk *d, int i, unsigned tab, int shell) {
+    if (!d->terms[i]) {
+        yr_term_tabs *t = yr_term_tabs_new();
+        uv_mutex_lock(&d->lock);
+        d->terms[i] = t;
+        uv_mutex_unlock(&d->lock);
+        yr_term_tabs_viewer(t, d->conns[i].v);
+    }
+    yr_term_tabs_open(d->terms[i], term_of(tab), shell);
+}
+#endif
+
+bool yr_desk_term_new(yr_desk *d, int i, int shell) {
+#ifdef YR_HAVE_TERM
+    if (i < 0 || i >= YR_DESK_CONNS || !d->conns[i].used) return false;
+    for (unsigned tab = YR_DTAB_TERM; tab & YR_DTAB_TERMS; tab <<= 1) {
+        if (d->conns[i].tabs & tab) continue;
+        term_open(d, i, tab, shell);
+        yr_desk_tab(d, i, tab);
+        return true;
+    }
+#else
+    (void)d; (void)i; (void)shell;
+#endif
+    return false;
+}
+
+void yr_desk_install(cui_ctx *ui) {
+#ifdef YR_HAVE_TERM
+    yr_term_install(ui, yr_desk_term_key);
+#else
+    (void)ui;
+#endif
+}
+
+/* the session's keys that a terminal with the keyboard would send to its shell: Ctrl+Tab the next tab; off macOS
+ * Ctrl+Shift+W closes it (Ctrl+W is the shell's: only what has Shift too is ours there) */
+bool yr_desk_term_key(cui_ctx *ui, const cui_input_event *e) {
+    (void)ui;
+    yr_desk *d = THE_DESK;
+    if (!d || d->front < 0 || !d->conns[d->front].used || !(d->conns[d->front].page & YR_DTAB_TERMS)) return false;
+    if (e->kind != CUI_INPUT_KEY || !e->down || (e->mods & (CUI_MOD_ALT | CUI_MOD_SUPER)) || !(e->mods & CUI_MOD_CTRL)) return false;
+    if (e->key == CUI_KEY_TAB) { d->tab_key = 1; return true; }
+#ifndef __APPLE__
+    if (e->key == CUI_KEY_W && (e->mods & CUI_MOD_SHIFT)) { d->tab_key = 2; return true; }
+#endif
+    return false;
+}
+
 void yr_desk_tab(yr_desk *d, int i, unsigned tab) {
     if (i < 0 || i >= YR_DESK_CONNS || !d->conns[i].used) return;
     yr_desk_conn *c = &d->conns[i];
@@ -342,6 +422,13 @@ void yr_desk_tab(yr_desk *d, int i, unsigned tab) {
             uv_mutex_unlock(&d->lock);
         }
         yr_files_viewer(d->files[i], c->v);
+    }
+    if (tab & YR_DTAB_TERMS) {
+#ifdef YR_HAVE_TERM
+        if (!(c->tabs & tab)) term_open(d, i, tab, 0);
+#else
+        return;
+#endif
     }
     if (tab == YR_DTAB_PIC && c->vc.no_pic) {   /* (opened for its files only: the picture is asked for now) */
         c->vc.no_pic = false;
@@ -357,6 +444,9 @@ void yr_desk_tab_close(yr_desk *d, int i, unsigned tab) {
     if (i < 0 || i >= YR_DESK_CONNS || !d->conns[i].used || !(d->conns[i].tabs & tab)) return;
     yr_desk_conn *c = &d->conns[i];
     if (c->tabs == tab) { yr_desk_close_later(d, i); return; }
+#ifdef YR_HAVE_TERM
+    if (tab & YR_DTAB_TERMS) yr_term_tabs_close(d->terms[i], term_of(tab));
+#endif
     c->tabs &= ~tab;
     if (c->page != tab) return;
     unsigned next = 1;
@@ -393,6 +483,9 @@ static void take_cfg(yr_desk *d, int slot, const yr_viewer_cfg *vc) {
     c->vc.hooks.displays = conn_displays;
     c->vc.hooks.fs = conn_fs;
     c->vc.hooks.tasks = conn_tasks;
+#ifdef YR_HAVE_TERM
+    c->vc.hooks.term = conn_term;
+#endif
     c->vc.hooks.u = &HOOK_U[slot];
 }
 
@@ -403,7 +496,7 @@ static void open_slot(yr_desk *d, int slot) {
     c->v = d->host.open_viewer ? d->host.open_viewer(d->host.u, &vc, err, sizeof err) : yr_viewer_open(&vc, err, sizeof err);
     c->view.v = c->v;
     if (c->v && c->page != YR_DTAB_PIC) yr_viewer_pause(c->v, true);
-    if (c->tabs & YR_DTAB_FILES) yr_files_viewer(d->files[slot], c->v);
+    tools_viewer(d, slot, c->v);
     if (!c->v) { c->state = YR_VS_CLOSED; yb_snprintf(c->why, sizeof c->why, "%s", err); }
     /* (a code and a grant are used once: the keys are pinned now, or a new grant comes) */
     memset(c->own_password, 0, sizeof c->own_password);
@@ -451,7 +544,7 @@ int yr_desk_open_tab(yr_desk *d, const yr_viewer_cfg *vc, const char *name, cons
 void yr_desk_reopen_with(yr_desk *d, int slot, const yr_viewer_cfg *vc, int display, bool relay) {
     yr_desk_conn *c = &d->conns[slot];
     if (slot < 0 || slot >= YR_DESK_CONNS || !c->used) return;
-    if (c->tabs & YR_DTAB_FILES) yr_files_viewer(d->files[slot], NULL);
+    tools_viewer(d, slot, NULL);
     if (c->v) yr_viewer_close(c->v);
     c->v = NULL;
     c->view.v = NULL;
@@ -510,6 +603,9 @@ void yr_desk_close(yr_desk *d, int i) {
     if (d->files[i]) yr_files_viewer(d->files[i], NULL);
     if (c->v) yr_viewer_close(c->v);
     if (d->files[i]) yr_files_reset(d->files[i]);
+#ifdef YR_HAVE_TERM
+    if (d->terms[i]) yr_term_tabs_reset(d->terms[i]);   /* (hung up by the viewer that was closed) */
+#endif
     yr_remote_view_free(&c->view, cui_app_ui(NULL));
     c->used = false;
     memset(c->own_psk, 0, sizeof c->own_psk);
@@ -566,6 +662,9 @@ static void keygrab_follow(yr_desk *d) {
 void yr_desk_frame(cui_ctx *ui, yr_desk *d) {
     (void)ui;
     for (int i = 0; i < YR_DESK_CONNS; i++) if (d->conns[i].used && d->conns[i].closing) yr_desk_close(d, i);   /* (after the frame that drew it) */
+#ifdef YR_HAVE_TERM
+    for (int i = 0; i < YR_DESK_CONNS; i++) if (d->terms[i]) yr_term_tabs_frame(d->terms[i]);
+#endif
     clip_apply(d);
     keygrab_follow(d);
 }

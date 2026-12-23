@@ -15,6 +15,7 @@
 #include "yremote/proto/scroll.h"
 #include "yremote/session/node.h"
 #include "yremote/session/xfer.h"
+#include "yremote/viewer/termc.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -54,6 +55,7 @@ typedef struct {
     /* an answer to yr_viewer_fs (its items lent for the call): on libnpf's thread, or the engine's when none came */
     void (*fs)(void *u, const yr_fs_reply *r);
     void (*tasks)(void *u);          /* the tasks' list has something new (yr_viewer_tasks); the files engine's thread */
+    void (*term)(void *u, const yr_term_ev *e);   /* the terminals (termc.h; lent for the call): libnpf's thread, or the engine's */
     void *u;
 } yr_viewer_hooks;
 
@@ -158,5 +160,16 @@ uint32_t yr_viewer_put(yr_viewer *v, const char *const *paths, int n, const char
 uint32_t yr_viewer_get(yr_viewer *v, const char *const *paths, int n, const char *dir);
 /* the tasks, and what a person does with them (tasks.h: list, answer, pause, stop, forget, fails) */
 yr_tasks *yr_viewer_tasks(yr_viewer *v);
+
+/* ---- terminals on the host (YR_PERM_TERM granted; termc.h). No call waits ---- */
+
+/* its number, what happens to it comes to hooks.term; 0: YR_TERMS_MAX are open. shell: an index into the host's list */
+uint32_t yr_viewer_term_open(yr_viewer *v, int cols, int rows, int shell);
+bool yr_viewer_term_type(yr_viewer *v, uint32_t term, const char *data, size_t len);   /* false: it went nowhere */
+void yr_viewer_term_size(yr_viewer *v, uint32_t term, int cols, int rows);
+void yr_viewer_term_ack(yr_viewer *v, uint32_t term, size_t n);   /* n more of its bytes are taken in: or the host stops */
+void yr_viewer_term_close(yr_viewer *v, uint32_t term);
+bool yr_viewer_term_keep(yr_viewer *v, uint32_t term, yr_term_kept *k);     /* before it is closed: the ones not kept end with it */
+uint32_t yr_viewer_term_adopt(yr_viewer *v, const yr_term_kept *k);
 
 #endif
