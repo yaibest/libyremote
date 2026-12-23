@@ -42,6 +42,12 @@ int unit_failures, unit_checks;
     X(proto_grant_msgs)   \
     X(scene_ack)          \
     X(session_xfer)       \
+    X(proto_tasks)        \
+    X(proto_fs)           \
+    X(os_tree)            \
+    X(session_tasks)      \
+    X(session_tasks_many) \
+    X(session_fsrv)       \
     X(session_relay)      \
     X(relay_viewers)      \
     X(proto_record)       \

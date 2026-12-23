@@ -59,6 +59,8 @@ typedef struct {
     int auth;                 /* YR_AUTH_* */
     char proof[YR_PROOF_MAX]; /* base64url: the password challenge's answer (security.md) */
     unsigned feat;            /* YR_FEAT_* */
+    bool no_pic;              /* "pic": false: the tools only (files, terminals, ports): no picture, sound or input, and
+                               * nothing asked of the host for them (tools.md "不开画面也能用") */
 } yr_hello;
 
 typedef struct {
@@ -80,6 +82,7 @@ typedef struct {
     char proof[YR_PROOF_MAX]; /* the host's confirmation that it knows the access password (session/auth.h), hex; "" none asked */
     uint8_t os;               /* the host's system (YR_OS_*): the key mapping's "auto" (Ctrl and Command across systems) */
     unsigned feat;            /* YR_FEAT_* */
+    bool no_pic;              /* "pic": false: as the hello asked: no codec is said */
 } yr_welcome;
 
 enum { YR_OS_UNKNOWN = 0, YR_OS_MAC = 1, YR_OS_WINDOWS = 2, YR_OS_LINUX = 3 };

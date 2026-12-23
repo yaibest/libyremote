@@ -6,6 +6,7 @@
 #include "yremote/base/yrutil.h"
 #include "yremote/os/files.h"
 #include "yremote/os/net.h"
+#include "yremote/os/person.h"
 #include "yremote/os/time.h"
 #include "yremote/os/video.h"
 #include "yremote/os/audio.h"
@@ -45,7 +46,7 @@
 #define SCROLL_THUMB_US 2000000u    /* thumbnails taken while a wheel came this recently */
 
 /* what the user's process does for a viewer, each on a channel of its own (tool_tag) */
-enum { T_FILES, TOOLS };
+enum { T_FILES, T_FS, TOOLS };
 
 typedef struct conn {
     bool used;                      /* the slot is taken (asked, being decided, live or dying) */
@@ -56,6 +57,9 @@ typedef struct conn {
     uint16_t uid;                   /* its number for the user's process: not used again soon, as the slot is */
     bool told;                      /* the user's process knows it */
     uint32_t tool[TOOLS];           /* its channels to the user's process, 0 none */
+    uint64_t tool_ask[TOOLS];       /* it asked for that one (YR_MSG_TOOL_OPEN) then; 0 not: the tick answers */
+    bool set;                       /* its channels are there: the user's process may be told of it */
+    bool no_pic;                    /* the tools only (yr_hello.no_pic): no picture, encoder, input, sound */
     uint32_t audio;                 /* the sound stream (granted sound) */
     uint32_t moves;                 /* the viewer's stream of pointer moves, in the slot the answer gave (plans/09 S2) */
     uint32_t hint_gen;              /* the scroll hint it was sent last (yr_host's hint_gen) */
@@ -200,6 +204,7 @@ static void record(yr_host *h, const conn *c, yr_rec *e) {
 /* ---- helpers ---- */
 
 static void cursor_send(yr_host *h, uint32_t media, int kind);
+static int tool_of(uint8_t tag);
 
 static conn *by_chan(yr_host *h, uint32_t ch) {
     for (int i = 0; i < YR_HOST_CONNS; i++)
@@ -617,7 +622,7 @@ static int on_main(void *u, const yr_msg *m) {
         yr_view v;
         if (yr_view_parse((const char *)m->body, m->len, &v)) {
             bool was = c->paused;
-            c->paused = v.pause;
+            c->paused = v.pause || c->no_pic;
             c->want_w = v.w;   /* (the source follows at the next tick: pick_box) */
             c->mode = v.mode;  /* (its encoder made again at the next tick when the QP cap differs: encoder_fit) */
             c->want_h = v.h;
@@ -645,6 +650,12 @@ static int on_main(void *u, const yr_msg *m) {
         break;
     }
     case YR_MSG_BYE: c->dead = true; c->why = "the viewer said bye"; break;
+    case YR_MSG_TOOL_OPEN: {
+        uint8_t tag;
+        int t = yr_u8_get(m, &tag) ? tool_of(tag) : -1;
+        if (t >= 0 && !c->tool_ask[t]) c->tool_ask[t] = now;
+        break;
+    }
     case YR_MSG_SAS:   /* (plans/11 T3's tools: only one who may control and reach the logon screen; the service's session process may send it) */
         if ((c->grant & YR_PERM_CONTROL) && (c->grant & YR_PERM_LOGIN)) fprintf(stderr, "yremote host: Ctrl+Alt+Del %s\n", yr_inject_sas() == 0 ? "sent" : "not here");
         break;
@@ -841,8 +852,10 @@ static void audio_apply(yr_host *h) {
 
 /* ---- the user's process (host/uhost.h): files, and what else touches the person's things ---- */
 
-static const uint8_t tool_tag[TOOLS] = { YR_TAG_FILES };
-static const unsigned tool_perm[TOOLS] = { YR_PERM_FILE | YR_PERM_CLIP };   /* any of them */
+static const uint8_t tool_tag[TOOLS] = { YR_TAG_FILES, YR_TAG_FS };
+static const unsigned tool_perm[TOOLS] = { YR_PERM_FILE | YR_PERM_CLIP | YR_PERM_FS, YR_PERM_FS };   /* any of them */
+static const int tool_prio[TOOLS] = { 3, 1 };   /* (files give way to the picture, transport.md) */
+#define TOOL_WAIT_US 8000000u       /* the user's process not up this long after a viewer asked: "unavailable" */
 
 static int tool_of(uint8_t tag) {
     for (int t = 0; t < TOOLS; t++) if (tool_tag[t] == tag) return t;
@@ -861,20 +874,21 @@ static void user_want(yr_host *h) {
     uv_mutex_lock(&h->lock);
     for (int i = 0; i < YR_HOST_CONNS; i++) {
         conn *c = &h->conns[i];
-        for (int t = 0; t < TOOLS; t++) any |= c->used && c->live && !c->dead && c->media && (c->grant & tool_perm[t]);
+        for (int t = 0; t < TOOLS; t++) any |= c->used && c->live && !c->dead && c->set && (c->grant & tool_perm[t]);
     }
     uv_mutex_unlock(&h->lock);
     yr_uhost_want(h->uh, any);
 }
 
-/* a channel for tool t of viewer uid, and the process told (without the lock) */
-static bool tool_open(yr_host *h, uint16_t uid, int t, int prio) {
+/* a channel for tool t of viewer uid, and the process told (without the lock): NPF_OK, or why not */
+static int tool_open(yr_host *h, uint16_t uid, int t) {
     uint32_t session = 0, service = 0, ch = 0;
     uv_mutex_lock(&h->lock);
     conn *c = by_uid(h, uid);
     if (c && !c->tool[t]) { session = c->session; service = c->service; }
     uv_mutex_unlock(&h->lock);
-    if (!session || yr_node_open_channel(h->node, session, service, tool_tag[t], prio, &ch) != NPF_OK || !ch) return false;
+    int rc = session ? yr_node_open_channel(h->node, session, service, tool_tag[t], tool_prio[t], &ch) : NPF_ENOENT;
+    if (rc != NPF_OK || !ch) return rc != NPF_OK ? rc : NPF_ENOENT;
     yr_uhost_put(h->uh, YR_UP_OPENED, tool_tag[t], uid, NULL, 0);   /* (before the channel's bytes can come) */
     uv_mutex_lock(&h->lock);
     c = by_uid(h, uid);
@@ -882,7 +896,7 @@ static bool tool_open(yr_host *h, uint16_t uid, int t, int prio) {
     if (ok) c->tool[t] = ch;
     uv_mutex_unlock(&h->lock);
     if (!ok) yr_node_close_channel(h->node, ch);
-    return ok;
+    return ok ? NPF_OK : NPF_ENOENT;
 }
 
 /* the process told of a viewer, once, and its files channel opened */
@@ -890,13 +904,49 @@ static void user_tell(yr_host *h, uint16_t uid) {
     if (!h->uh || !yr_uhost_up(h->uh)) return;
     uv_mutex_lock(&h->lock);
     conn *c = by_uid(h, uid);
-    bool tell = c && c->media && !c->told && (c->grant & tool_perm[T_FILES]);
+    bool tell = c && c->set && !c->told;
+    if (tell) {
+        unsigned any = 0;
+        for (int t = 0; t < TOOLS; t++) any |= c->grant & tool_perm[t];
+        tell = any != 0;
+    }
     uint32_t grant = c ? c->grant : 0, feat = c ? c->hello.feat : 0;
     if (tell) c->told = true;
     uv_mutex_unlock(&h->lock);
     if (!tell) return;
     yr_uhost_put_u32(h->uh, YR_UP_CONN, uid, grant, &feat);
-    tool_open(h, uid, T_FILES, 3);   /* (prio 3: files give way to the picture, transport.md) */
+    if (grant & tool_perm[T_FILES]) tool_open(h, uid, T_FILES);
+}
+
+/* the tools a viewer asked for (YR_MSG_TOOL_OPEN), opened and answered: the tick's, without the lock */
+static void tools_answer(yr_host *h, conn *c, uint64_t now) {
+    for (int t = 0; t < TOOLS; t++) {
+        uv_mutex_lock(&h->lock);
+        uint64_t asked = c->live && !c->dead ? c->tool_ask[t] : 0;
+        uint16_t uid = c->uid;
+        uint32_t chan = c->chan;
+        bool open = c->tool[t] != 0, may = (c->grant & tool_perm[t]) != 0, told = c->told;
+        uv_mutex_unlock(&h->lock);
+        if (!asked) continue;
+        uint8_t why = YR_TOOL_OK;
+        if (!may) why = YR_TOOL_DENIED;
+        else if (!open) {
+            if (!h->uh) why = YR_TOOL_UNAVAILABLE;
+            else if (yr_person_state() != YR_PERSON_HERE) why = YR_TOOL_LOCKED;
+            else if (!yr_uhost_up(h->uh) || !told) {
+                if (now - asked < TOOL_WAIT_US) continue;   /* (it is starting) */
+                why = YR_TOOL_UNAVAILABLE;
+            } else {
+                int rc = tool_open(h, uid, t);
+                why = rc == NPF_OK ? YR_TOOL_OK : rc == NPF_EBUSY ? YR_TOOL_BUSY : YR_TOOL_UNAVAILABLE;
+            }
+        }
+        uv_mutex_lock(&h->lock);
+        if (c->uid == uid) c->tool_ask[t] = 0;
+        uv_mutex_unlock(&h->lock);
+        uint8_t b[16];
+        if (chan) yr_node_send(h->node, chan, b, yr_tool_answer_put(b, sizeof b, tool_tag[t], why));
+    }
 }
 
 static void u_up(void *u) {
@@ -1076,7 +1126,9 @@ static void decide_run(void *arg) {
     int ne = 0;
     for (int i = 0; i < h->nenc; i++)
         if (h->enc_caps[i].chroma != YR_CHROMA_444 || (have_si && si.path == YR_PATH_P2P)) ec[ne++] = h->enc_caps[i];
-    int pick = ok ? yr_codec_pick(ec, ne, hello.decode, hello.ndecode, &w, &hh, &fps) : -1;
+    int pick = ok && !hello.no_pic ? yr_codec_pick(ec, ne, hello.decode, hello.ndecode, &w, &hh, &fps) : -1;
+    bool tools = ok && hello.no_pic;   /* (no picture: no codec to agree on, no right to the screen needed) */
+    if (tools) grant &= ~(unsigned)(YR_PERM_CONTROL | YR_PERM_AUDIO | YR_PERM_LOGIN | YR_PERM_PRIVACY);   /* (nobody works a screen they do not see) */
     char body[4096] = "", err[160] = "";
     uint32_t chan = 0;
     if ((grant & YR_PERM_VIEW) && pick >= 0 && h->cfg.screen_check && !yr_capture_allowed(false)) {
@@ -1088,9 +1140,9 @@ static void decide_run(void *arg) {
         free(j);
         return;
     }
-    if (!(grant & YR_PERM_VIEW) || pick < 0) {
-        if (pw_why[0] && ok && pick >= 0) yb_snprintf(body, sizeof body, "%s", pw_why);
-        else yb_snprintf(body, sizeof body, "{\"why\":\"%s\"}", !ok ? "hello" : pick < 0 ? "codec" : "refused");
+    if (!(grant & YR_PERM_VIEW) || (pick < 0 && !tools)) {
+        if (pw_why[0] && ok && (pick >= 0 || tools)) yb_snprintf(body, sizeof body, "%s", pw_why);
+        else yb_snprintf(body, sizeof body, "{\"why\":\"%s\"}", !ok ? "hello" : pick < 0 && !tools ? "codec" : "refused");
         yr_node_answer(h->node, c->service, false, body, 0, 0, NULL);
         uv_mutex_lock(&h->lock);
         c->dead = true;
@@ -1101,10 +1153,11 @@ static void decide_run(void *arg) {
     uv_mutex_lock(&h->lock);
     c->hello = hello;
     c->grant = grant;
-    c->codec = ec[pick].codec;
-    c->chroma = c->neg_chroma = ec[pick].chroma;
+    c->no_pic = tools;
+    c->codec = tools ? 0 : ec[pick].codec;
+    c->chroma = c->neg_chroma = tools ? 0 : ec[pick].chroma;
     c->can_444 = false;   /* (the control center's 真彩: an encoder here and the viewer's decoder, that codec in 4:4:4) */
-    for (int i = 0; i < h->nenc; i++)
+    for (int i = 0; i < h->nenc && !tools; i++)
         if (h->enc_caps[i].codec == c->codec && h->enc_caps[i].chroma == YR_CHROMA_444)
             for (int k = 0; k < hello.ndecode; k++)
                 c->can_444 |= hello.decode[k].codec == c->codec && hello.decode[k].chroma == YR_CHROMA_444;
@@ -1113,7 +1166,7 @@ static void decide_run(void *arg) {
     c->display = 0;   /* (the main one: see the welcome below) */
     if (have_si) { c->path = si.path; c->rtt_ms = si.rtt_ms; }
     c->live = true;   /* (so the source starts and gives its size) */
-    c->paused = false;
+    c->paused = tools;
     uv_mutex_unlock(&h->lock);
     source_apply(h);
     audio_apply(h);
@@ -1124,6 +1177,7 @@ static void decide_run(void *arg) {
     yb_snprintf(wl.name, sizeof wl.name, "%s", h->cfg.name ? h->cfg.name : "");
     wl.grant = grant;
     wl.codec = c->codec;
+    wl.no_pic = tools;
     wl.os = YR_OS_HERE;
     wl.feat = getenv("YREMOTE_NO_FILES_Z") ? 0 : YR_FEAT_FILES_Z;   /* (YREMOTE_NO_FILES_Z: the lab's A/B) */
     bool mu;
@@ -1131,6 +1185,7 @@ static void decide_run(void *arg) {
     if (yr_lock_screen_can()) wl.feat |= YR_FEAT_LOCK;
     if (c->can_444) wl.feat |= YR_FEAT_444;
     if (yr_inject_sas_can()) wl.feat |= YR_FEAT_SAS;
+    if (h->uh) wl.feat |= YR_FEAT_FS;
     yb_snprintf(wl.proof, sizeof wl.proof, "%s", confirm);
     wl.chroma = c->chroma;
     wl.ndisplays = h->src->displays(h->src, wl.displays, YR_DISPLAYS_MAX);
@@ -1140,13 +1195,13 @@ static void decide_run(void *arg) {
     for (int i = 0; i < wl.ndisplays; i++) if (wl.displays[i].main) { c->display = (uint8_t)i; c->display_id = wl.displays[i].id; }
     uv_mutex_unlock(&h->lock);
     yr_welcome_json(&wl, body, sizeof body);
-    bool fine = conn_encoder(h, c, err, sizeof err);
+    bool fine = tools || conn_encoder(h, c, err, sizeof err);
     /* (one media slot for the pointer's moves when control is granted: an older viewer just does not use it) */
     int rc = fine ? yr_node_answer(h->node, c->service, true, body, grant & YR_PERM_CONTROL ? YR_TAG_MOVES : 0,
                                    grant & YR_PERM_CONTROL ? 1 : 0, &chan)
                   : -1;
     uint32_t media = 0, cursor = 0, input = 0;
-    if (rc == NPF_OK) {
+    if (rc == NPF_OK && !tools) {
         yr_stream_opt vo = { 0, yr_max_age_for(&c->tier, c->rtt_ms), h->cfg.fec, c->tier.fec_min, false };
         fprintf(stderr, "yremote host: the picture's stream: rtt %d ms, frames dropped after %d ms\n", c->rtt_ms, vo.max_age_ms);
         if (vo.fec <= 0) vo.fec_ratio = 0;
@@ -1181,7 +1236,8 @@ static void decide_run(void *arg) {
         yr_node_answer(h->node, c->service, false, body, 0, 0, NULL);
     }
     uv_mutex_lock(&h->lock);
-    if (rc == NPF_OK && media) {
+    if (rc == NPF_OK && (media || tools)) {
+        c->set = true;
         c->chan = chan;
         c->media = media;
         c->cursor = cursor;
@@ -1209,7 +1265,7 @@ static void decide_run(void *arg) {
     }
     if (rc == NPF_OK)
         fprintf(stderr, "yremote host: %s connected (%s, grant %#x, %s%s %ux%u)\n", c->peer[0] ? c->peer : "a viewer",
-                hello.name, grant, c->codec == YR_CODEC_HEVC ? "HEVC" : "H.264", c->chroma == YR_CHROMA_444 ? " 4:4:4" : "", c->w, c->h);
+                hello.name, grant, tools ? "no picture" : c->codec == YR_CODEC_HEVC ? "HEVC" : "H.264", c->chroma == YR_CHROMA_444 ? " 4:4:4" : "", c->w, c->h);
     free(j);
 }
 
@@ -1437,6 +1493,7 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
                       bool have_ms) {
     if (have_si) { c->path = si->path; c->rtt_ms = si->rtt_ms; }
     if (have_si && c->told && si->rtt_ms >= 0) yr_uhost_put_u32(h->uh, YR_UP_RTT, c->uid, (uint32_t)si->rtt_ms, NULL);   /* (files give way to the picture) */
+    if (c->no_pic && c->last_rx_us && c->last_rx_us < now && now - c->last_rx_us > IDLE_US) { c->dead = true; c->why = "nothing from the viewer for 5 s"; }
     if (!have_ms) return false;
     yr_media_stats ms = *msp;
     /* the tier by the path's round trip, not one a still screen inflates: few packets, each ACK waits (a 40 ms path
@@ -1701,6 +1758,7 @@ static void tick_run(void *arg) {
                 uv_mutex_unlock(&c->enc_lock);
             }
             if (dead) conn_free(h, c);
+            else if (live) tools_answer(h, c, now);
         }
     }
 }

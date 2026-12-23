@@ -12,12 +12,6 @@
 #include <string.h>
 
 #define PROGRESS_US 250000u
-#define RATE_MIN (32u << 10)         /* bytes a second: never slower */
-#define RATE_MAX (100u << 20)
-#define RATE_START (2u << 20)        /* the first RTT sample starts it here */
-#define BURST (256u << 10)
-#define RTT_RISE_MS 25
-#define BASE_US 10000000u            /* the lowest RTT of this long is the base */
 
 typedef struct inmsg {
     struct inmsg *next;
@@ -47,14 +41,13 @@ struct yr_xfer {
     uint32_t answer_id;              /* the person's answer (yr_xfer_answer); under lock */
     bool answer_yes;
     bool reset;                      /* the channel went (yr_xfer_reset) */
-    uint32_t rate;                   /* the sender's limit (0: none); under lock */
+    yr_rate *rate;                   /* the sender's limit, the tasks' too */
+    yr_tasks *tasks;                 /* files and folders as tasks (tasks.h): this worker runs it */
+    bool kick;                       /* it has something to do; under lock */
+    int tasks_at;                    /* the worker's: YR_TASKS_* of its last pump */
     bool peer_z;                     /* the other side takes compressed blocks (YR_FEAT_FILES_Z); under lock */
     uint8_t ctl[YR_XFER_CTL];        /* the worker's: control messages the channel was too full for, before any data */
     size_t ctl_len;
-    int base_rtt, next_base_rtt;     /* the lowest RTT of the window, and of the window being gathered */
-    uint64_t base_since;
-    double tokens;                   /* the worker's */
-    uint64_t tok_us;
     yr_xfer_stats st;
     uv_thread_t thread;
     /* the worker's own */
@@ -208,21 +201,8 @@ static bool tx_pump(yr_xfer *x) {
         for (int i = 0; i < 64; i++) {   /* (a few MB, then back to the incoming messages) */
             if (x->tx.at >= x->tx.size) { x->tx.state = TX_DONE_PENDING; break; }
             size_t k = x->tx.size - x->tx.at > YR_FILE_CHUNK ? YR_FILE_CHUNK : (size_t)(x->tx.size - x->tx.at);
-            uv_mutex_lock(&x->lock);
-            uint32_t rate = x->rate;
-            uv_mutex_unlock(&x->lock);
-            if (rate) {   /* (a token bucket: the rate yr_xfer_rtt sets) */
-                uint64_t now = yr_now_us();
-                x->tokens += (double)rate * (double)(now - x->tok_us) / 1e6;
-                if (x->tokens > BURST) x->tokens = BURST;
-                x->tok_us = now;
-                if (x->tokens < (double)(k + YR_FILE_DATA_HEAD)) {
-                    double us = ((double)(k + YR_FILE_DATA_HEAD) - x->tokens) * 1e6 / rate;
-                    yr_sleep_us(us > 20000 ? 20000 : (uint64_t)us + 1);
-                    break;   /* (back to the messages that came meanwhile) */
-                }
-                x->tokens -= (double)(k + YR_FILE_DATA_HEAD);
-            }
+            uint64_t wait = yr_rate_take(x->rate, k + YR_FILE_DATA_HEAD);
+            if (wait) { yr_sleep_us(wait); break; }   /* (back to the messages that came meanwhile) */
             uint8_t *b = x->tx.pending;
             if (fread(x->tx.raw, 1, k, x->tx.f) != k) { tx_end(x, false, "cannot read"); return false; }
             yb_sha256_add(&x->tx.sha, x->tx.raw, k);
@@ -239,7 +219,7 @@ static bool tx_pump(yr_xfer *x) {
             size_t h = yr_file_data_head(b, sizeof x->tx.pending, x->tx.id, x->tx.at, zn ? zn : k, zn ? YR_FILE_DATA_Z : 0);
             if (!h) { tx_end(x, false, "cannot read"); return false; }
             if (!zn) memcpy(b + h, x->tx.raw, k);
-            else if (rate) x->tokens += (double)k - (double)zn;   /* charge the compressed block, not the file offset */
+            else yr_rate_back(x->rate, k - zn);   /* charge the compressed block, not the file offset */
             x->tx.at += k;
             uv_mutex_lock(&x->lock);
             x->st.sent_bytes += k;
@@ -420,6 +400,7 @@ static void handle(yr_xfer *x, const yr_msg *m) {
     uint32_t id;
     uint64_t off;
     uint8_t sha[32], reason;
+    if (yr_tasks_msg(x->tasks, m)) return;
     if (yr_file_offer_get(m, &o)) rx_offer(x, &o, false);
     else if (yr_file_data_get(m, &d)) rx_data(x, &d);
     else if (yr_file_done_get(m, &id, sha)) rx_done(x, id, sha);
@@ -437,14 +418,17 @@ static void run(void *arg) {
     for (;;) {
         uv_mutex_lock(&x->lock);
         bool waiting = (x->tx.pending_len || x->ctl_len) && !x->writable;
-        while (!x->stop && !x->head && !x->in_overflow && x->cancel_id == 0 && !x->answer_id && !x->accept_new && !x->reset &&
-               (waiting || (x->tx.state == TX_IDLE && !x->nq) || x->tx.state == TX_OFFERED)) {
+        waiting |= x->tasks_at == YR_TASKS_FULL && !x->writable;
+        while (!x->stop && !x->head && !x->in_overflow && x->cancel_id == 0 && !x->answer_id && !x->accept_new && !x->reset && !x->kick &&
+               (waiting || (x->tasks_at == YR_TASKS_IDLE && ((x->tx.state == TX_IDLE && !x->nq) || x->tx.state == TX_OFFERED)))) {
             uv_cond_timedwait(&x->cv, &x->lock, 50000000ull);
             if (x->ask.on && yr_now_us() - x->ask.at > YR_XFER_ASK_US) break;
+            if (yr_tasks_busy(x->tasks)) break;   /* (what it shows, brought up to date) */
             if (waiting) break;   /* (busy: tried again every 50 ms even without writable) */
         }
         if (x->stop) { uv_mutex_unlock(&x->lock); break; }
         x->writable = false;
+        x->kick = false;
         inmsg *list = x->head;
         x->head = x->tail = NULL;
         x->nin = x->inbytes = 0;
@@ -467,9 +451,11 @@ static void run(void *arg) {
         if (reset) {   /* (what came before the channel went is dropped with it: a new offer starts afresh) */
             while (list) { inmsg *n = list->next; free(list); list = n; }
             x->ctl_len = 0;
+            yr_tasks_reset(x->tasks);
             ask_drop(x, 0, "the connection went");
             if (x->tx.state != TX_IDLE) tx_end(x, false, "the connection went");
             if (x->rx.on) rx_cancel(x, 0, true, "the connection went");
+            x->tasks_at = yr_tasks_pump(x->tasks);
             continue;
         }
         while (list) {
@@ -503,10 +489,24 @@ static void run(void *arg) {
         }
         if (x->tx.state == TX_IDLE) tx_next(x);
         tx_pump(x);
+        x->tasks_at = yr_tasks_pump(x->tasks);
     }
     if (x->tx.f) fclose(x->tx.f);
     if (x->rx.f) fclose(x->rx.f);   /* (the .part stays: resumed next time) */
 }
+
+static int tasks_send(void *u, const void *b, size_t n) { yr_xfer *x = u; return x->cfg.send(x->cfg.u, b, n); }
+static void tasks_wake(void *u) {
+    yr_xfer *x = u;
+    uv_mutex_lock(&x->lock);
+    x->kick = true;
+    uv_cond_signal(&x->cv);
+    uv_mutex_unlock(&x->lock);
+}
+static void tasks_changed(void *u) { yr_xfer *x = u; if (x->cfg.tasks) x->cfg.tasks(x->cfg.u); }
+static void tasks_ended(void *u, const yr_task_info *i, const char *first) { yr_xfer *x = u; if (x->cfg.task_ended) x->cfg.task_ended(x->cfg.u, i, first); }
+
+yr_tasks *yr_xfer_tasks(yr_xfer *x) { return x->tasks; }
 
 yr_xfer *yr_xfer_open(const yr_xfer_cfg *c) {
     yr_xfer *x = yb_calloc(1, sizeof *x);
@@ -515,6 +515,9 @@ yr_xfer *yr_xfer_open(const yr_xfer_cfg *c) {
     if (c->clip_dir) { yb_snprintf(x->clip_dir, sizeof x->clip_dir, "%s", c->clip_dir); yr_mkdir(x->clip_dir); }
     x->accept = c->accept ? c->accept : YR_XFER_ACCEPT_FILES;
     x->cfg.dir = x->dir[0] ? x->dir : NULL;
+    x->rate = yr_rate_new();
+    yr_tasks_cfg tc = { tasks_send, tasks_wake, tasks_changed, tasks_ended, x, x->rate, c->boss };
+    x->tasks = yr_tasks_new(&tc);
     uv_mutex_init(&x->lock);
     uv_cond_init(&x->cv);
     uv_thread_create(&x->thread, run, x);
@@ -529,6 +532,8 @@ void yr_xfer_close(yr_xfer *x) {
     uv_mutex_unlock(&x->lock);
     uv_thread_join(&x->thread);
     for (inmsg *m = x->head; m;) { inmsg *n = m->next; free(m); m = n; }
+    yr_tasks_free(x->tasks);
+    yr_rate_free(x->rate);
     uv_cond_destroy(&x->cv);
     uv_mutex_destroy(&x->lock);
     free(x);
@@ -540,12 +545,15 @@ void yr_xfer_peer_feat(yr_xfer *x, unsigned feat) {
     uv_mutex_lock(&x->lock);
     x->peer_z = (feat & YR_FEAT_FILES_Z) != 0;
     uv_mutex_unlock(&x->lock);
+    yr_tasks_peer_z(x->tasks, (feat & YR_FEAT_FILES_Z) != 0);
 }
 
 void yr_xfer_lock(yr_xfer *x, bool locked) {
     uv_mutex_lock(&x->lock);
+    bool turned = x->locked != locked;
     x->locked = locked;
     uv_mutex_unlock(&x->lock);
+    if (turned) yr_tasks_lock(x->tasks, locked);
 }
 
 void yr_xfer_answer(yr_xfer *x, uint32_t id, bool yes) {
@@ -590,7 +598,7 @@ void yr_xfer_cancel(yr_xfer *x, uint32_t id) {
 }
 
 bool yr_xfer_msg(yr_xfer *x, const yr_msg *m) {
-    if (m->type < YR_MSG_FILE_OFFER || m->type > YR_MSG_FILE_CANCEL) return false;
+    if (m->type < YR_MSG_FILE_OFFER || m->type > YR_MSG_TF_TOTAL) return false;
     uv_mutex_lock(&x->lock);
     if (x->nin >= YR_XFER_IN_ITEMS || x->inbytes + m->len > YR_XFER_IN_BYTES) {   /* (the disk is slower than the network) */
         x->in_overflow = true;
@@ -632,31 +640,12 @@ void yr_xfer_reset(yr_xfer *x) {
     uv_mutex_unlock(&x->lock);
 }
 
-void yr_xfer_rtt(yr_xfer *x, int rtt_ms) {
-    if (rtt_ms <= 0) return;
-    uint64_t now = yr_now_us();
-    uv_mutex_lock(&x->lock);
-    if (!x->base_rtt || rtt_ms < x->base_rtt) x->base_rtt = rtt_ms;
-    if (!x->next_base_rtt || rtt_ms < x->next_base_rtt) x->next_base_rtt = rtt_ms;
-    if (now - x->base_since > BASE_US) {   /* (the base moves with the path: the lowest of the last window) */
-        x->base_rtt = x->next_base_rtt;
-        x->next_base_rtt = rtt_ms;
-        x->base_since = now;
-    }
-    if (!x->rate) x->rate = RATE_START;
-    else if (rtt_ms - x->base_rtt > RTT_RISE_MS) {
-        /* A shallow queue needs a small correction. Keep the full cut for sustained large delays. */
-        uint32_t cut = rtt_ms - x->base_rtt > 2 * RTT_RISE_MS ? 30u : 10u;
-        x->rate -= x->rate / 100 * cut;
-        if (x->rate < RATE_MIN) x->rate = RATE_MIN;
-    } else x->rate = x->rate + x->rate / 10 + (32u << 10) > RATE_MAX ? RATE_MAX : x->rate + x->rate / 10 + (32u << 10);
-    uv_mutex_unlock(&x->lock);
-}
+void yr_xfer_rtt(yr_xfer *x, int rtt_ms) { yr_rate_rtt(x->rate, rtt_ms); }
 
 void yr_xfer_stats_get(yr_xfer *x, yr_xfer_stats *s) {
     uv_mutex_lock(&x->lock);
     *s = x->st;
-    s->rate = x->rate;
+    s->rate = yr_rate_now(x->rate);
     s->queued = x->nq;
     uv_mutex_unlock(&x->lock);
 }

@@ -1,4 +1,5 @@
 #include "yremote/viewer/viewer.h"
+#include "yremote/viewer/fsc.h"
 #include "yremote/os/files.h"
 #include "yremote/os/audio.h"
 #include "yremote/proto/audio.h"
@@ -101,7 +102,22 @@ struct yr_viewer {
     yr_msg_reader files_rd;
     yr_xfer *xfer;                   /* for the viewer's life: reset when the channel goes (closing joins its worker,
                                       * which may wait on libnpf's thread: never from a hook) */
+    /* the host's files (fsc.h): what happened to the channels is told to it by the decoder's thread (tools_run), off the
+     * lock; its bytes by libnpf's */
+    yr_fsc *fsc;
+    uint32_t fs;                     /* the file operations' channel (lock) */
+    unsigned tool_ev;                /* TE_*; lock */
+    bool tool_kick;                  /* something for tools_run; lock */
+    uint8_t fs_no;                   /* the host's answer when it would not open it (YR_TOOL_*); lock */
+    uint64_t fs_ask_at;              /* asked for it: not again before then */
 };
+enum { TE_FS_DOWN = 1, TE_FS_UP = 2, TE_FILES_DOWN = 4, TE_FILES_UP = 8 };
+
+static void tool_ev(yr_viewer *v, unsigned e) {   /* (under the lock) */
+    v->tool_ev |= e;
+    v->tool_kick = true;
+    uv_cond_signal(&v->cv);
+}
 
 #define REASK_MAX_MS 5000
 #define STALL_US 5000000u
@@ -148,7 +164,8 @@ static size_t hello_json(yr_viewer *v, char *out, size_t cap, const char *proof_
     yb_snprintf(h.name, sizeof h.name, "%s", v->cfg.name ? v->cfg.name : "");
     h.want = v->cfg.want ? v->cfg.want : YR_PERM_VIEW;
     h.feat = getenv("YREMOTE_NO_FILES_Z") ? 0 : YR_FEAT_FILES_Z;   /* (YREMOTE_NO_FILES_Z: the lab's A/B) */
-    h.ndecode = yr_vdec_caps(h.decode, YR_DECODE_MAX);
+    h.no_pic = v->cfg.no_pic;
+    h.ndecode = v->cfg.no_pic ? 0 : yr_vdec_caps(h.decode, YR_DECODE_MAX);
     h.screen_w = v->cfg.screen_w;
     h.screen_h = v->cfg.screen_h;
     h.scale = v->cfg.scale > 0 ? v->cfg.scale : 1;
@@ -160,7 +177,10 @@ static size_t hello_json(yr_viewer *v, char *out, size_t cap, const char *proof_
 /* the service's streams forgotten (a new service comes); under the lock */
 static void service_reset(yr_viewer *v) {
     if (v->files && v->xfer) yr_xfer_reset(v->xfer);
-    v->files = 0;
+    if (v->files) tool_ev(v, TE_FILES_DOWN);
+    if (v->fs) tool_ev(v, TE_FS_DOWN);
+    v->files = v->fs = 0;
+    v->fs_ask_at = 0;
     yr_msg_reader_free(&v->files_rd);
     yr_msg_reader_init(&v->files_rd);
     v->service = v->chan = v->input = v->video = v->cursor = v->audio = v->moves = 0;
@@ -293,7 +313,7 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
             for (int i = 0; i < w.ndisplays; i++) if (w.displays[i].main) v->disp_cur = i;
             v->disp_id = v->ndisp ? v->disp[v->disp_cur].id : 0;
             v->reask_n = 0;
-            v->moves_want = (v->cfg.want & YR_PERM_CONTROL) != 0 && !getenv("YREMOTE_NO_MOVES_STREAM");   /* (the lab's A/B) */
+            v->moves_want = (v->cfg.want & YR_PERM_CONTROL) != 0 && !v->cfg.no_pic && !getenv("YREMOTE_NO_MOVES_STREAM");   /* (the lab's A/B) */
             v->last_rx_us = yr_now_us();
             v->stalled = false;
             set_state(v, YR_VS_LIVE, NULL);
@@ -337,9 +357,14 @@ static void hook_channel_open(void *u, uint32_t session, uint32_t service, uint3
         yr_msg_reader_free(&v->files_rd);
         yr_msg_reader_init(&v->files_rd);
         v->files = channel;
+        tool_ev(v, TE_FILES_UP);
         uv_mutex_lock(&v->hold_lock);
         v->hold_ch = channel;
         uv_mutex_unlock(&v->hold_lock);
+    }
+    if (service == v->service && tag == YR_TAG_FS) {
+        v->fs = channel;
+        tool_ev(v, TE_FS_UP);
     }
     uv_mutex_unlock(&v->lock);
 }
@@ -376,6 +401,8 @@ static int on_main(void *u, const yr_msg *m) {
         v->perms_tell = true;
         files_accept(v, v->grant_now);
     }
+    uint8_t tag, no;
+    if (yr_tool_answer_get(m, &tag, &no) && no && tag == YR_TAG_FS) { v->fs_no = no; tool_ev(v, 0); }
     yr_scroll_hint sh;
     if (yr_scroll_hint_get(m, &sh)) v->hint = sh;   /* (under the lock: on_main runs in the hook, which holds it) */
     if (m->type == YR_MSG_CLIP_TEXT && m->len && m->len <= YR_CLIP_INLINE && yb_utf8_valid((const char *)m->body, m->len) &&
@@ -437,11 +464,90 @@ uint32_t yr_viewer_send_file(yr_viewer *v, const char *path) {
 
 void yr_viewer_file_answer(yr_viewer *v, uint32_t id, bool yes) { yr_xfer_answer(v->xfer, id, yes); }
 
+/* ---- the host's files ---- */
+
+static int fs_send(void *u, const void *buf, size_t len) {
+    yr_viewer *v = u;
+    uv_mutex_lock(&v->lock);
+    uint32_t ch = v->fs;
+    uv_mutex_unlock(&v->lock);
+    int rc = ch ? yr_node_send(v->node, ch, buf, len) : NPF_ENOENT;
+    return rc == NPF_OK ? 0 : rc == NPF_EBUSY ? 1 : -1;
+}
+static void fs_wake(void *u) {
+    yr_viewer *v = u;
+    uv_mutex_lock(&v->lock);
+    tool_ev(v, 0);
+    uv_mutex_unlock(&v->lock);
+}
+static void fs_reply(void *u, const yr_fs_reply *r) {
+    yr_viewer *v = u;
+    if (v->cfg.hooks.fs) v->cfg.hooks.fs(v->cfg.hooks.u, r);
+}
+static void tasks_new(void *u) {
+    yr_viewer *v = u;
+    if (v->cfg.hooks.tasks) v->cfg.hooks.tasks(v->cfg.hooks.u);
+}
+static void task_ended(void *u, const yr_task_info *i, const char *first) {
+    yr_viewer *v = u;
+    (void)first;
+    yr_fsc_ended(v->fsc, i->id);
+}
+
+/* what the hooks noted, told to the client; its channel asked for when it wants it; its messages sent (the decoder's
+ * thread, no lock held) */
+static void tools_run(yr_viewer *v) {
+    uint8_t buf[16];
+    uint64_t now = yr_now_us();
+    uv_mutex_lock(&v->lock);
+    unsigned ev = v->tool_ev;
+    v->tool_ev = 0;
+    v->tool_kick = false;
+    uint8_t no = v->fs_no;
+    v->fs_no = 0;
+    bool live = v->state == YR_VS_LIVE && v->chan, fs = v->fs != 0, files = v->files != 0;
+    bool may = (v->grant_now & YR_PERM_FS) != 0, can = (v->host_feat & YR_FEAT_FS) != 0;
+    uint32_t chan = v->chan;
+    uint64_t ask_at = v->fs_ask_at;
+    uv_mutex_unlock(&v->lock);
+    if (ev & TE_FILES_DOWN) yr_fsc_files(v->fsc, false);
+    if (ev & TE_FS_DOWN) yr_fsc_fs(v->fsc, false);
+    if ((ev & TE_FILES_UP) && files) yr_fsc_files(v->fsc, true);
+    if ((ev & TE_FS_UP) && fs) yr_fsc_fs(v->fsc, true);
+    if (no) yr_fsc_refused(v->fsc, no == YR_TOOL_LOCKED ? YR_FS_LOCKED : no == YR_TOOL_BUSY ? YR_FS_BUSY : no == YR_TOOL_DENIED ? YR_FS_REFUSED : YR_FS_UNAVAILABLE);
+    if (live && !fs && now >= ask_at && yr_fsc_wants(v->fsc)) {
+        if (!can || !may) yr_fsc_refused(v->fsc, can ? YR_FS_REFUSED : YR_FS_UNAVAILABLE);
+        else {
+            uv_mutex_lock(&v->lock);
+            v->fs_ask_at = now + 10000000u;
+            uv_mutex_unlock(&v->lock);
+            yr_node_send(v->node, chan, buf, yr_u8_put(buf, sizeof buf, YR_MSG_TOOL_OPEN, YR_TAG_FS));
+        }
+    }
+    yr_fsc_pump(v->fsc);
+}
+
+uint32_t yr_viewer_fs(yr_viewer *v, uint8_t op, const char *path, const char *arg) { return op >= YR_FS_PLACES && op <= YR_FS_TRASH ? yr_fsc_ask(v->fsc, op, path, arg) : 0; }
+void yr_viewer_fs_cancel(yr_viewer *v, uint32_t req) { yr_fsc_cancel(v->fsc, req); }
+uint32_t yr_viewer_put(yr_viewer *v, const char *const *paths, int n, const char *dir) { return yr_fsc_put(v->fsc, paths, n, dir); }
+uint32_t yr_viewer_get(yr_viewer *v, const char *const *paths, int n, const char *dir) { return yr_fsc_get(v->fsc, paths, n, dir); }
+yr_tasks *yr_viewer_tasks(yr_viewer *v) { return yr_xfer_tasks(v->xfer); }
+
 static void hook_channel_data(void *u, uint32_t channel, const void *buf, size_t len) {
     yr_viewer *v = u;
     uv_mutex_lock(&v->lock);
+    if (channel == v->fs && v->fs) {   /* (its answers go to the program: off the lock) */
+        uv_mutex_unlock(&v->lock);
+        if (!yr_fsc_data(v->fsc, buf, len)) {
+            uv_mutex_lock(&v->lock);
+            v->fs = 0;
+            tool_ev(v, TE_FS_DOWN);
+            uv_mutex_unlock(&v->lock);
+        }
+        return;
+    }
     if (channel == v->files && v->files) {
-        if (yr_msg_feed(&v->files_rd, buf, len, on_files, v) < 0) { v->files = 0; yr_xfer_reset(v->xfer); }
+        if (yr_msg_feed(&v->files_rd, buf, len, on_files, v) < 0) { v->files = 0; yr_xfer_reset(v->xfer); tool_ev(v, TE_FILES_DOWN); }
     }
     if (channel == v->chan) {
         v->last_rx_us = yr_now_us();
@@ -468,7 +574,8 @@ static void hook_channel_closed(void *u, uint32_t channel) {
         if (live && v->session) reask_later(v, "the host's session restarted");
     }
     if (channel == v->input) v->input = 0;
-    if (channel == v->files && v->files && v->xfer) { v->files = 0; yr_xfer_reset(v->xfer); }
+    if (channel == v->files && v->files && v->xfer) { v->files = 0; yr_xfer_reset(v->xfer); tool_ev(v, TE_FILES_DOWN); }
+    if (channel == v->fs && v->fs) { v->fs = 0; v->fs_ask_at = 0; tool_ev(v, TE_FS_DOWN); }
     uv_mutex_unlock(&v->lock);
 }
 
@@ -577,6 +684,7 @@ static void dec_run(void *arg) {
     uint64_t rtt_at = 0;
     for (;;) {
         uint64_t t = yr_now_us();
+        tools_run(v);
         uv_mutex_lock(&v->lock);
         bool mw = v->moves_want && v->service && v->session;
         uint32_t msess = v->session, msvc = v->service;
@@ -601,7 +709,8 @@ static void dec_run(void *arg) {
             if (session && yr_node_session(v->node, session, &si)) yr_xfer_rtt(v->xfer, si.rtt_ms);
         }
         uv_mutex_lock(&v->lock);
-        while (!v->stop && !v->queue.n) {
+        while (!v->stop && !v->queue.n && !v->tool_kick && !(v->files && yr_now_us() - rtt_at >= 250000u)) {   /* (a still
+            * picture, or none: the round trip is told all the same, or files stay at the rate they began with) */
             uint64_t now = yr_now_us();
             if (v->chan && now - v->last_ping_us >= 1000000u) {   /* (keep the host's idle timer happy when paused) */
                 ob.chan = v->chan;
@@ -654,6 +763,7 @@ static void dec_run(void *arg) {
             uv_cond_timedwait(&v->cv, &v->lock, 250000000ull);
         }
         if (v->stop) { uv_mutex_unlock(&v->lock); break; }
+        if (!v->queue.n) { uv_mutex_unlock(&v->lock); continue; }   /* (the tools: tools_run) */
         yr_blob b;
         yr_ring_pop(&v->queue, &b);
         yr_frame f;
@@ -745,8 +855,11 @@ yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap) {
     char cdir[1100];
     yb_snprintf(cdir, sizeof cdir, "%s/.yremote-clipboard", fdir);
     yr_xfer_cfg xc = { .send = files_send, .event = files_event, .hold = files_hold, .u = v, .dir = fdir, .clip_dir = cdir,
-                       .accept = YR_XFER_ACCEPT_NONE, .ask = c->ask_files };   /* (what is taken: by the welcome's grant) */
+                       .accept = YR_XFER_ACCEPT_NONE, .ask = c->ask_files, .boss = true,
+                       .tasks = tasks_new, .task_ended = task_ended };   /* (what is taken: by the welcome's grant) */
     v->xfer = yr_xfer_open(&xc);
+    yr_fsc_cfg fc = { fs_send, fs_wake, fs_reply, v, yr_xfer_tasks(v->xfer) };
+    v->fsc = yr_fsc_open(&fc);
     if (c->play_audio && (c->want & YR_PERM_AUDIO)) {
         char aerr[128];
         v->out = yr_audio_play_open(aerr, sizeof aerr);
@@ -781,11 +894,13 @@ void yr_viewer_close(yr_viewer *v) {
     uv_thread_join(&v->dec_thread);
     if (v->pw_running) uv_thread_join(&v->pw_thread);
     uv_mutex_lock(&v->lock);
-    v->files = 0;             /* (no hook reaches the engine now, its sends fail) */
+    v->files = v->fs = 0;     /* (no hook reaches the engine now, its sends fail) */
     uv_mutex_unlock(&v->lock);
-    yr_xfer_close(v->xfer);   /* (before the node: its worker sends on it) */
+    yr_xfer *x = v->xfer;     /* (before the node: its worker sends on it) */
+    yr_xfer_close(x);
     v->xfer = NULL;
     if (v->node) yr_node_close(v->node);
+    yr_fsc_close(v->fsc);
     yr_audio_play_close(v->out);   /* (after the node: no packet comes now) */
     if (v->opus) opus_decoder_destroy(v->opus);
     yr_ring_free(&v->queue);

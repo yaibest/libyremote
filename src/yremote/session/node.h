@@ -21,6 +21,7 @@
 
 /* the application's tags (transport.md "流") */
 enum { YR_TAG_VIDEO = 1, YR_TAG_VIDEO_LAST = 8, YR_TAG_CURSOR = 9, YR_TAG_INPUT = 10, YR_TAG_FILES = 11, YR_TAG_AUDIO = 12,
+       YR_TAG_FS = 14 /* file operations (proto/fs.h) */, YR_TAG_TERM = 20, YR_TAG_FWD = 24,
        YR_TAG_MOVES = 13 /* the viewer's, in the slot the answer gives: the pointer's moves (proto/input.h) */ };
 
 typedef struct yr_node yr_node;

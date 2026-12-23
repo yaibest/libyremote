@@ -10,6 +10,7 @@
 
 #include "yremote/os/video.h"
 #include "yremote/proto/caps.h"
+#include "yremote/proto/fs.h"
 #include "yremote/proto/input.h"
 #include "yremote/proto/scroll.h"
 #include "yremote/session/node.h"
@@ -50,6 +51,9 @@ typedef struct {
     void (*perms)(void *u, unsigned grant);
     /* a file's progress, arrival or failure (session/xfer.h), from the files engine's thread */
     void (*file)(void *u, const yr_xfer_ev *e);
+    /* an answer to yr_viewer_fs (its items lent for the call): on libnpf's thread, or the engine's when none came */
+    void (*fs)(void *u, const yr_fs_reply *r);
+    void (*tasks)(void *u);          /* the tasks' list has something new (yr_viewer_tasks); the files engine's thread */
     void *u;
 } yr_viewer_hooks;
 
@@ -68,6 +72,7 @@ typedef struct {
     const char *files_dir;           /* files the host sends land here: NULL the person's downloads */
     bool ask_files;                  /* a file the host sends by itself waits for yr_viewer_file_answer (hooks.file: YR_XFER_ASKED);
                                       * false: taken (a program with nobody to ask) */
+    bool no_pic;                     /* the tools only: no picture, sound or input (proto/caps.h yr_hello.no_pic) */
     bool play_audio;                 /* with YR_PERM_AUDIO wanted: the sound to this computer's output */
     uint16_t screen_w, screen_h;
     float scale;
@@ -137,5 +142,18 @@ uint32_t yr_viewer_send_file(yr_viewer *v, const char *path);
 void yr_viewer_file_answer(yr_viewer *v, uint32_t id, bool yes);
 /* a clipboard image or copied file (flags YR_FILE_CLIP_*): its id, or 0 */
 uint32_t yr_viewer_send_clip(yr_viewer *v, const char *path, uint16_t flags);
+
+/* ---- the host's files (YR_PERM_FS granted; proto/fs.h). No call waits; the channel is opened when it is needed ---- */
+
+/* YR_FS_PLACES, LIST, STAT, MKDIR, RENAME (arg: the new name), TRASH: the number its answers come with (hooks.fs), 0
+ * refused. Every one gets a last answer (YR_FS_LOST when the connection goes), unless cancelled */
+uint32_t yr_viewer_fs(yr_viewer *v, uint8_t op, const char *path, const char *arg);
+void yr_viewer_fs_cancel(yr_viewer *v, uint32_t req);
+/* files and folders of this computer into the host's folder dir / the host's into this one's: the task's number, 0
+ * refused. A task goes on by itself after the connection was broken */
+uint32_t yr_viewer_put(yr_viewer *v, const char *const *paths, int n, const char *dir);
+uint32_t yr_viewer_get(yr_viewer *v, const char *const *paths, int n, const char *dir);
+/* the tasks, and what a person does with them (tasks.h: list, answer, pause, stop, forget, fails) */
+yr_tasks *yr_viewer_tasks(yr_viewer *v);
 
 #endif

@@ -9,6 +9,7 @@
 #define YR_XFER_H
 
 #include "yremote/proto/files.h"
+#include "yremote/session/tasks.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -54,6 +55,9 @@ typedef struct {
     unsigned accept;                 /* YR_XFER_ACCEPT_*: 0 is files only (with dir) */
     bool ask;                        /* a file the other side sends by itself is asked about (YR_XFER_ASKED) before it is taken: a
                                       * viewer's, whose host may be anyone (security-review-2 V11). Not the clipboard's */
+    bool boss;                       /* the tasks are this side's (tasks.h): a viewer's */
+    void (*tasks)(void *u);          /* their list has something new (from the worker) */
+    void (*task_ended)(void *u, const yr_task_info *i, const char *first);
 } yr_xfer_cfg;
 enum { YR_XFER_ACCEPT_FILES = 1, YR_XFER_ACCEPT_CLIP = 2, YR_XFER_ACCEPT_NONE = 4 };
 
@@ -80,9 +84,10 @@ void yr_xfer_writable(yr_xfer *x);   /* the channel takes more */
 /* the channel went (any thread, a hook too): the file going out failed, the one coming kept as its part (resumed when
  * offered again on the next channel); the files waiting stay queued */
 void yr_xfer_reset(yr_xfer *x);
-/* Sender budget in wire bytes of the file messages, updated every ~250 ms. Above the 10 s minimum
- * by >25 ms: cut 10%, by >50 ms: cut 30%. Otherwise grow 10% + 32 KiB/s. No samples: no limit. */
+/* the round trip, every ~250 ms: the sender's budget follows it (rate.h) */
 void yr_xfer_rtt(yr_xfer *x, int rtt_ms);
+/* files and folders as tasks, on the same channel and thread (tasks.h's any-thread calls) */
+yr_tasks *yr_xfer_tasks(yr_xfer *x);
 
 typedef struct {
     uint64_t sent_bytes, recv_bytes, files_sent, files_received, failed, in_dropped;

@@ -170,3 +170,113 @@ void yr_file_name_clean(const char *name, size_t len, char *out, size_t cap) {
         yb_snprintf(out, cap, "%s", tmp);
     }
 }
+
+/* ---- tasks ---- */
+
+size_t yr_tf_item_put(uint8_t *out, size_t cap, const yr_tf_item *i) {
+    uint8_t b[26 + YR_TF_PATH];
+    if (i->rel_len > YR_TF_PATH) return 0;
+    yr_wr w = yr_wr_make(b, sizeof b);
+    yr_wr_u32(&w, i->id);
+    yr_wr_u32(&w, i->task);
+    yr_wr_u64(&w, i->size);
+    yr_wr_u64(&w, (uint64_t)i->mtime);
+    yr_wr_u16(&w, (uint16_t)i->rel_len);
+    yr_wr_bytes(&w, i->rel, i->rel_len);
+    return w.ok ? yr_msg_put(out, cap, YR_MSG_TF_ITEM, i->flags, b, w.at) : 0;
+}
+
+bool yr_tf_item_get(const yr_msg *m, yr_tf_item *i) {
+    memset(i, 0, sizeof *i);
+    if (m->type != YR_MSG_TF_ITEM) return false;
+    yr_rd r = yr_rd_make(m->body, m->len);
+    i->flags = m->flags & 63;
+    i->id = yr_rd_u32(&r);
+    i->task = yr_rd_u32(&r);
+    i->size = yr_rd_u64(&r);
+    i->mtime = (int64_t)yr_rd_u64(&r);
+    i->rel_len = yr_rd_u16(&r);
+    i->rel = (const char *)yr_rd_bytes(&r, i->rel_len);
+    /* (a time no calendar has would overflow what is made of it) */
+    if (i->mtime < -62135596800ll || i->mtime > 253402300799ll) i->mtime = 0;
+    return r.ok && i->rel && !yr_rd_left(&r) && i->rel_len && i->rel_len <= YR_TF_PATH && (i->id & YR_TF_ID) && i->task;
+}
+
+size_t yr_tf_result_put(uint8_t *out, size_t cap, const yr_tf_result *r) {
+    uint8_t b[22];
+    yr_wr w = yr_wr_make(b, sizeof b);
+    yr_wr_u32(&w, r->id);
+    yr_wr_u8(&w, r->code);
+    yr_wr_u8(&w, r->why);
+    yr_wr_u64(&w, r->size);
+    yr_wr_u64(&w, (uint64_t)r->mtime);
+    return yr_msg_put(out, cap, YR_MSG_TF_RESULT, 0, b, w.at);
+}
+
+bool yr_tf_result_get(const yr_msg *m, yr_tf_result *o) {
+    memset(o, 0, sizeof *o);
+    if (m->type != YR_MSG_TF_RESULT) return false;
+    yr_rd r = yr_rd_make(m->body, m->len);
+    o->id = yr_rd_u32(&r);
+    o->code = yr_rd_u8(&r);
+    o->why = yr_rd_u8(&r);
+    o->size = yr_rd_u64(&r);
+    o->mtime = (int64_t)yr_rd_u64(&r);
+    if (o->why >= YR_TW_END) o->why = YR_TW_DISK;
+    return r.ok && !yr_rd_left(&r) && (o->id & YR_TF_ID) && o->code >= YR_TR_OK && o->code <= YR_TR_FAILED;
+}
+
+size_t yr_tf_ctl_put(uint8_t *out, size_t cap, const yr_tf_ctl *c) {
+    uint8_t b[16];
+    yr_wr w = yr_wr_make(b, sizeof b);
+    yr_wr_u32(&w, c->task);
+    if (c->type == YR_MSG_TF_TOTAL) yr_wr_u64(&w, c->bytes);
+    if (c->type == YR_MSG_TF_TOTAL || c->type == YR_MSG_TF_END) yr_wr_u32(&w, c->n);
+    else yr_wr_u8(&w, c->b);
+    return yr_msg_put(out, cap, c->type, 0, b, w.at);
+}
+
+bool yr_tf_ctl_get(const yr_msg *m, yr_tf_ctl *c) {
+    memset(c, 0, sizeof *c);
+    if (m->type < YR_MSG_TF_END || m->type > YR_MSG_TF_TOTAL) return false;
+    yr_rd r = yr_rd_make(m->body, m->len);
+    c->type = m->type;
+    c->task = yr_rd_u32(&r);
+    if (m->type == YR_MSG_TF_TOTAL) c->bytes = yr_rd_u64(&r);
+    if (m->type == YR_MSG_TF_TOTAL || m->type == YR_MSG_TF_END) c->n = yr_rd_u32(&r);
+    else c->b = yr_rd_u8(&r);
+    if (!r.ok || yr_rd_left(&r) || !c->task) return false;
+    if (m->type == YR_MSG_TF_ANSWER) return c->b >= YR_TA_OVER && c->b <= YR_TA_SKIP;
+    if (m->type == YR_MSG_TF_STOP && c->b >= YR_TW_END) c->b = YR_TW_DISK;
+    return true;
+}
+
+bool yr_tf_rel_clean(const char *rel, size_t len, bool windows, char *out, size_t cap) {
+    size_t at = 0;
+    int depth = 0;
+    if (!len || len > YR_TF_PATH || !yb_utf8_valid(rel, len) || memchr(rel, 0, len)) return false;
+    for (size_t i = 0; i <= len;) {
+        size_t e = i, from = at;
+        while (e < len && rel[e] != '/') e++;
+        size_t n = e - i;
+        const char *s = rel + i;
+        if (!n || n > YR_FILE_NAME_MAX || ++depth > YR_TF_DEPTH || at + n + 2 >= cap) return false;
+        for (size_t k = 0; k < n; k++) {
+            unsigned char ch = (unsigned char)s[k];
+            out[at++] = ch < 0x20 || ch == 0x7f || (windows && ch < 0x80 && strchr("<>:\"\\|?*", ch)) ? '_' : (char)ch;
+        }
+        if (windows) while (at > from && (out[at - 1] == ' ' || out[at - 1] == '.')) at--;   /* (it drops them itself) */
+        size_t l = at - from;
+        if (!l || (l == 1 && out[from] == '.') || (l == 2 && out[from] == '.' && out[from + 1] == '.')) return false;
+        if (windows && device_name(out + from, l)) {
+            memmove(out + from + 1, out + from, l);
+            out[from] = '_';
+            at++;
+        }
+        if (e >= len) break;
+        out[at++] = '/';
+        i = e + 1;
+    }
+    out[at] = 0;
+    return true;
+}

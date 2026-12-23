@@ -39,12 +39,28 @@ enum {
     YR_MSG_FILE_DATA = 22,   /* either: u32 id, u64 offset, bytes */
     YR_MSG_FILE_DONE = 23,   /* either: u32 id, 32 bytes SHA-256 of the whole file */
     YR_MSG_FILE_CANCEL = 24, /* either: u32 id, u8 reason */
+    /* the same channel, tasks: whole folders (files.h yr_tf_*) */
+    YR_MSG_TF_ITEM = 25,
+    YR_MSG_TF_RESULT = 26,
+    YR_MSG_TF_END = 27,
+    YR_MSG_TF_ANSWER = 28,
+    YR_MSG_TF_STOP = 29,
+    YR_MSG_TF_PAUSE = 30,
+    YR_MSG_TF_TOTAL = 31,
+    /* files' operations channel (fs.h) */
+    YR_MSG_FS_REQ = 32,
+    YR_MSG_FS_REPLY = 33,
+    YR_MSG_FS_CANCEL = 34,
     /* input channel (input.h) */
     YR_MSG_INPUT_FIRST = 64,
     YR_MSG_INPUT_LAST = 79,
-    YR_MSG_TYPES_END = 80
+    /* main channel again: the tools' channels, made when they are wanted (tools.md "按需开通道") */
+    YR_MSG_TOOL_OPEN = 80,   /* viewer -> host: u8 tag */
+    YR_MSG_TOOL_ANSWER = 81, /* host -> viewer: u8 tag, u8 why not (YR_TOOL_*; 0: the channel comes) */
+    YR_MSG_TYPES_END = 96
 };
 
+enum { YR_TOOL_OK = 0, YR_TOOL_DENIED = 1, YR_TOOL_LOCKED = 2, YR_TOOL_BUSY = 3, YR_TOOL_UNAVAILABLE = 4 };
 enum { YR_LOSS_PACKETS = 1, YR_LOSS_DECODE = 2, YR_LOSS_QUEUE = 3 };
 enum { YR_BYE_USER = 1, YR_BYE_HOST = 2, YR_BYE_REVOKED = 3, YR_BYE_VERSION = 4, YR_BYE_ERROR = 5, YR_BYE_UPDATE = 6 };
 
@@ -91,6 +107,8 @@ size_t yr_ping_put(uint8_t *out, size_t cap, uint16_t type, uint64_t t);   /* PI
 bool yr_ping_get(const yr_msg *m, uint64_t *t);
 size_t yr_u8_put(uint8_t *out, size_t cap, uint16_t type, uint8_t v);      /* KEY_REQ, BYE */
 bool yr_u8_get(const yr_msg *m, uint8_t *v);
+size_t yr_tool_answer_put(uint8_t *out, size_t cap, uint8_t tag, uint8_t why);
+bool yr_tool_answer_get(const yr_msg *m, uint8_t *tag, uint8_t *why);
 size_t yr_u32_put(uint8_t *out, size_t cap, uint16_t type, uint32_t v);    /* CLIP_GET */
 bool yr_u32_get(const yr_msg *m, uint32_t *v);
 

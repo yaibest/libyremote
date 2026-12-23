@@ -17,7 +17,7 @@
 #define YR_UP_DATA_MAX ((64u << 10) + 64)   /* one channel message (msg.h) and its head */
 #define YR_UP_VERSION 1
 #define YR_UP_PATH_MAX 4096
-#define YR_UP_LOG_MAX 1024
+#define YR_UP_LOG_MAX 2048           /* (proto/record.h YR_REC_LINE) */
 
 enum {
     /* session process -> user's process */

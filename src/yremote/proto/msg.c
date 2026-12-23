@@ -157,3 +157,15 @@ bool yr_u32_get(const yr_msg *m, uint32_t *v) {
     *v = yr_rd_u32(&r);
     return r.ok;
 }
+
+size_t yr_tool_answer_put(uint8_t *out, size_t cap, uint8_t tag, uint8_t why) {
+    uint8_t b[2] = { tag, why };
+    return yr_msg_put(out, cap, YR_MSG_TOOL_ANSWER, 0, b, 2);
+}
+
+bool yr_tool_answer_get(const yr_msg *m, uint8_t *tag, uint8_t *why) {
+    if (m->type != YR_MSG_TOOL_ANSWER || m->len != 2) return false;
+    *tag = m->body[0];
+    *why = m->body[1];
+    return true;
+}

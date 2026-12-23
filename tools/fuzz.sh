@@ -10,7 +10,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SECS=60
 if [ "${1:-}" = replay ]; then SECS=0; shift; elif [[ "${1:-}" =~ ^[0-9]+$ ]]; then SECS=$1; shift; fi
 TARGETS=("$@")
-[ ${#TARGETS[@]} -eq 0 ] && TARGETS=(fuzz_msg fuzz_frame fuzz_input fuzz_caps fuzz_cursor fuzz_npipe fuzz_files fuzz_audio fuzz_recent fuzz_lists fuzz_keymap fuzz_grant fuzz_upipe fuzz_record)
+[ ${#TARGETS[@]} -eq 0 ] && TARGETS=(fuzz_msg fuzz_frame fuzz_input fuzz_caps fuzz_cursor fuzz_npipe fuzz_files fuzz_fs fuzz_audio fuzz_recent fuzz_lists fuzz_keymap fuzz_grant fuzz_upipe fuzz_record)
 CC=${CC:-}
 for c in /opt/homebrew/opt/llvm/bin/clang /usr/local/opt/llvm/bin/clang clang; do [ -z "$CC" ] && command -v "$c" >/dev/null && CC=$c; done
 B=$ROOT/build-fuzz

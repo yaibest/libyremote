@@ -137,6 +137,7 @@ size_t yr_hello_json(const yr_hello *h, char *out, size_t cap) {
     yyjson_mut_obj_add_str(d, o, "name", h->name);
     yyjson_mut_obj_add_val(d, o, "want", perms_arr(d, h->want));
     if (h->feat) yyjson_mut_obj_add_uint(d, o, "feat", h->feat & YR_FEAT_ALL);
+    if (h->no_pic) yyjson_mut_obj_add_bool(d, o, "pic", false);
     yyjson_mut_val *dec = yyjson_mut_arr(d);
     for (int i = 0; i < h->ndecode && i < YR_DECODE_MAX; i++) {
         const yr_codec_cap *c = &h->decode[i];
@@ -178,6 +179,7 @@ bool yr_hello_parse(const char *json, size_t len, yr_hello *h) {
         name_get(o, "name", h->name, sizeof h->name);
         h->want = perms_get(yyjson_obj_get(o, "want"));
         h->feat = (unsigned)int_get(o, "feat", 0, 0xffff, 0) & YR_FEAT_ALL;   /* (an older viewer: none) */
+        h->no_pic = yyjson_is_false(yyjson_obj_get(o, "pic"));
         yyjson_val *dec = yyjson_obj_get(o, "decode"), *e;
         size_t i, n;
         if (yyjson_is_arr(dec)) yyjson_arr_foreach(dec, i, n, e) {
@@ -275,7 +277,7 @@ bool yr_displays_parse(const char *json, size_t len, yr_display *ds, int *n) {
 /* ---- welcome ---- */
 
 size_t yr_welcome_json(const yr_welcome *w, char *out, size_t cap) {
-    if (w->codec < 1 || w->codec >= YR_COUNT(codec_names)) return 0;
+    if (!w->no_pic && (w->codec < 1 || w->codec >= YR_COUNT(codec_names))) return 0;
     yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
     yyjson_mut_val *o = yyjson_mut_obj(d);
     yyjson_mut_obj_add_int(d, o, "v", w->v);
@@ -283,7 +285,8 @@ size_t yr_welcome_json(const yr_welcome *w, char *out, size_t cap) {
     yyjson_mut_obj_add_str(d, o, "name", w->name);
     yyjson_mut_obj_add_val(d, o, "grant", perms_arr(d, w->grant));
     if (w->feat) yyjson_mut_obj_add_uint(d, o, "feat", w->feat & YR_FEAT_ALL);
-    yyjson_mut_obj_add_str(d, o, "codec", codec_names[w->codec]);
+    if (w->no_pic) yyjson_mut_obj_add_bool(d, o, "pic", false);
+    else yyjson_mut_obj_add_str(d, o, "codec", codec_names[w->codec]);
     yyjson_mut_obj_add_int(d, o, "ch", w->chroma == YR_CHROMA_444 ? 444 : 420);
     yyjson_mut_obj_add_val(d, o, "displays", displays_arr(d, w->displays, w->ndisplays));
     static const char *const os_names[] = { "", "mac", "windows", "linux" };
@@ -312,7 +315,8 @@ bool yr_welcome_parse(const char *json, size_t len, yr_welcome *w) {
         int ch = (int)int_get(o, "ch", 0, 1000, 420);
         w->chroma = ch == 444 ? YR_CHROMA_444 : YR_CHROMA_420;
         w->ndisplays = displays_get(yyjson_obj_get(o, "displays"), w->displays);
-        ok = w->v >= 1 && w->codec && (ch == 420 || ch == 444);
+        w->no_pic = yyjson_is_false(yyjson_obj_get(o, "pic"));
+        ok = w->v >= 1 && (w->codec || w->no_pic) && (ch == 420 || ch == 444);
     }
     yyjson_doc_free(doc);
     return ok;
