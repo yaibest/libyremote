@@ -1489,6 +1489,12 @@ static void decide_run(void *arg) {
     int rc = fine ? yr_node_answer(h->node, c->service, true, body, grant & YR_PERM_CONTROL ? YR_TAG_MOVES : 0,
                                    grant & YR_PERM_CONTROL ? 1 : 0, &chan)
                   : -1;
+    if (rc == NPF_OK) {   /* (known at once: the viewer's first message, its display, size and quality, comes a round trip after the
+                           * welcome; on a near path that was before the streams below were open, and it was dropped, 2026-12-24) */
+        uv_mutex_lock(&h->lock);
+        c->chan = chan;
+        uv_mutex_unlock(&h->lock);
+    }
     uint32_t media = 0, cursor = 0, input = 0;
     if (rc == NPF_OK && !tools) {
         yr_stream_opt co = { 0, 200, 0, 0 };

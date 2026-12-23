@@ -73,6 +73,7 @@ struct yr_viewer {
     bool bye_again;                  /* the host goes and comes back (YR_BYE_UPDATE): asked again after this read */
     bool disp_tell;                  /* a new list: hooks.displays to be called (outside the lock) */
     uint8_t disp_id;
+    bool disp_chosen;                /* yr_viewer_display's: shown again after a reconnect (the host starts on its main one) */
     bool paused;
     uint16_t want_w, want_h;        /* (under lock) the picture area asked for: yr_viewer_size */
     uint8_t mode;                   /* (under lock) the quality asked for: yr_viewer_mode (YR_Q_*) */
@@ -360,7 +361,11 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
             memcpy(v->disp, w.displays, sizeof w.displays);   /* (the host starts on its main display) */
             v->ndisp = w.ndisplays;
             v->disp_cur = 0;
+            int kept = -1;
+            for (int i = 0; i < w.ndisplays; i++) if (v->disp_chosen && w.displays[i].id == v->disp_id) kept = i;
             for (int i = 0; i < w.ndisplays; i++) if (w.displays[i].main) v->disp_cur = i;
+            if (kept >= 0) v->disp_cur = kept;   /* (the one chosen here: the host is told with the view, below) */
+            v->disp_chosen = kept >= 0;
             v->disp_id = v->ndisp ? v->disp[v->disp_cur].id : 0;
             v->reask_n = 0;
             v->moves_want = (v->cfg.want & YR_PERM_CONTROL) != 0 && !v->cfg.no_pic && !getenv("YREMOTE_NO_MOVES_STREAM");   /* (the lab's A/B) */
@@ -396,7 +401,7 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
     }
     if (ok) {
         uv_mutex_lock(&v->lock);
-        bool asked = v->ask.cap_kbps || v->ask.fps || v->ask.chroma || v->ask.mute || v->ask.lock;
+        bool asked = v->ask.cap_kbps || v->ask.fps || v->ask.chroma || v->ask.mute || v->ask.lock || v->disp_chosen;
         uv_mutex_unlock(&v->lock);
         if (asked) view_send(v);   /* (asked before the channel was there, or a new service after a reconnect) */
     }
@@ -1315,7 +1320,7 @@ static void view_send(yr_viewer *v) {
 void yr_viewer_display(yr_viewer *v, int index) {
     uv_mutex_lock(&v->lock);
     bool ok = index >= 0 && index < v->ndisp;
-    if (ok) { v->disp_cur = index; v->disp_id = v->disp[index].id; }
+    if (ok) { v->disp_cur = index; v->disp_id = v->disp[index].id; v->disp_chosen = true; }
     uv_mutex_unlock(&v->lock);
     if (ok) view_send(v);
 }
