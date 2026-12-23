@@ -180,15 +180,17 @@ void yr_remote_view_build(cui_ctx *ui, yr_remote_view *v, float width, float hei
                      v->pred_hint.x / 65535.0f, v->pred_hint.y / 65535.0f, v->pred_hint.w / 65535.0f, v->pred_hint.h / 65535.0f,
                      v->h ? (float)(v->pred_off / v->h) : 0 };
     cui_rect r = { 0, 0, 0, 0 };
+    bool over = false;   /* the pointer is on the picture itself, not on a menu or a dialog over it (2026-12-23: a click in one went through) */
     cui_box(ui, .width = CUI_PX(width), .height = CUI_PX(height), .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
         cui_canvas_result cr = cui_canvas(ui, "remote-picture", CUI_PX(iw), CUI_PX(ih), paint_pic, &pp, sizeof pp);
         r = cr.rect;
+        over = cr.hovered || cr.pressed;
     }
     v->last_rect = r;
     if (!v->v || !v->control || v->view_only || r.w <= 0 || r.h <= 0) return;
     /* the pointer over the picture: 0..65535 over the other display; moves once a frame */
     cui_vec2 m = cui_mouse_pos(ui);
-    bool inside = m.x >= r.x && m.y >= r.y && m.x < r.x + r.w && m.y < r.y + r.h;
+    bool inside = over && m.x >= r.x && m.y >= r.y && m.x < r.x + r.w && m.y < r.y + r.h;
     if (inside) {   /* (the host's pointer kind, drawn as this system's: no delay, input.md "光标") */
         static const cui_cursor map[YR_CK_COUNT] = { CUI_CURSOR_ARROW, CUI_CURSOR_ARROW, CUI_CURSOR_HAND, CUI_CURSOR_TEXT,
                                                      CUI_CURSOR_RESIZE_EW, CUI_CURSOR_RESIZE_NS, CUI_CURSOR_MOVE,
@@ -232,7 +234,7 @@ void yr_remote_view_build(cui_ctx *ui, yr_remote_view *v, float width, float hei
     cui_id wid = cui_make_id(ui, "remote-wheel");
     cui_wheel_region(ui, wid, r);
     cui_vec2 wheel;
-    if (cui_wheel_take(ui, wid, &wheel)) {   /* (lines, +y up) */
+    if (cui_wheel_take(ui, wid, &wheel) && over) {   /* (lines, +y up) */
         yr_input e = { 0 };
         e.type = YR_IN_WHEEL;
         e.dx = (int32_t)(wheel.x * 120);

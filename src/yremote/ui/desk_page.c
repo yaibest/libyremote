@@ -492,7 +492,33 @@ static void tools_items(cui_ctx *ui, yr_desk_conn *c) {
         }
 #endif
     }
+    if ((D->host.features & YR_DESK_F_PORTS) && !c->demo) {
+        int o = yr_desk_ports_of(D, D->front), n = o >= 0 ? yr_ports_on(D->ports[o]) : 0;
+        char on[48] = "";
+        if (n) YRD_F(on, sizeof on, YRD_pf_menu_n, KIT_TN("n", n));
+        any = true;
+        if (kit_menu_item(ui, YRD_S(YRD_pf_menu), .icon = CUI_ICON_LINK, .shortcut = on[0] ? on : NULL)) { D->ports_open = true; cui_popover_close(ui, "cc"); }
+    }
     if (any) kit_menu_separator(ui);
+}
+
+/* the ports' dialog, over the page */
+static void ports_dialog(cui_ctx *ui, const yr_desk_conn *c) {
+    static int test;   /* (tests: YREMOTE_TEST_PORTS: opened once live) */
+    if (getenv("YREMOTE_TEST_PORTS") && c->state == YR_VS_LIVE && test++ == 40) D->ports_open = true;
+    int o = D->ports_open ? yr_desk_ports_of(D, D->front) : -1;
+    if (o < 0) { D->ports_open = false; return; }
+    const yr_desk_conn *oc = &D->conns[o];
+    char nm[128];
+    unsigned feat = 0;
+    yr_view_ask a;
+    if (oc->v) yr_viewer_ask_get(oc->v, &a, &feat);
+    uv_mutex_lock(&D->lock);
+    yb_snprintf(nm, sizeof nm, "%s", oc->name);
+    bool granted = (oc->grant & YR_PERM_FWD) != 0;
+    uv_mutex_unlock(&D->lock);
+    const yr_ports_kept *k = yr_ports_dialog(ui, D->ports[o], nm, oc->state == YR_VS_LIVE, (feat & YR_FEAT_FWD) != 0, granted, &D->ports_open);
+    if (k && D->host.ports_save) D->host.ports_save(D->host.u, k);
 }
 
 static void cc_tools(cui_ctx *ui, yr_desk_conn *c) {
@@ -836,6 +862,7 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
         kit_separator(ui);
         sh = h - BAR_H - 1;
     }
+    ports_dialog(ui, c);
     c->view.dim = c->state != YR_VS_LIVE;
     c->view.ring = kit_c(kit_pal()->accent);
     /* the keyboard's hint: a while after the picture takes the keys */

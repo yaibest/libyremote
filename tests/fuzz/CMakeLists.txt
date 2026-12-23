@@ -7,7 +7,7 @@ check_c_source_compiles("#include <stddef.h>
 int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) { (void)d; (void)n; return 0; }" YR_HAVE_LIBFUZZER)
 unset(CMAKE_REQUIRED_FLAGS)
 set(san -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
-foreach(t msg frame input caps cursor npipe files fs audio recent lists keymap grant upipe record term)
+foreach(t msg frame input caps cursor npipe files fs audio recent lists keymap grant upipe record term fwd)
     if(YR_HAVE_LIBFUZZER)
         add_executable(fuzz_${t} fuzz_${t}.c ../app.c)
         target_compile_options(fuzz_${t} PRIVATE ${san} -fsanitize=fuzzer-no-link)

@@ -15,6 +15,7 @@
 #include "yremote/proto/scroll.h"
 #include "yremote/session/node.h"
 #include "yremote/session/xfer.h"
+#include "yremote/session/fwd.h"
 #include "yremote/viewer/termc.h"
 
 #include <stdbool.h>
@@ -56,6 +57,7 @@ typedef struct {
     void (*fs)(void *u, const yr_fs_reply *r);
     void (*tasks)(void *u);          /* the tasks' list has something new (yr_viewer_tasks); the files engine's thread */
     void (*term)(void *u, const yr_term_ev *e);   /* the terminals (termc.h; lent for the call): libnpf's thread, or the engine's */
+    void (*fwd)(void *u);            /* the forwarded ports: yr_viewer_fwd_look has news; their engine's thread */
     void *u;
 } yr_viewer_hooks;
 
@@ -171,5 +173,12 @@ void yr_viewer_term_ack(yr_viewer *v, uint32_t term, size_t n);   /* n more of i
 void yr_viewer_term_close(yr_viewer *v, uint32_t term);
 bool yr_viewer_term_keep(yr_viewer *v, uint32_t term, yr_term_kept *k);     /* before it is closed: the ones not kept end with it */
 uint32_t yr_viewer_term_adopt(yr_viewer *v, const yr_term_kept *k);
+
+/* ---- ports of this computer's 127.0.0.1 that lead to the host's (YR_PERM_FWD granted; session/fwd.h). No call waits ---- */
+
+/* the i-th of YR_FWD_RULES (NULL: none). A rule stays over a broken connection: its connections go, new ones wait for
+ * the way back. false: no such rule */
+bool yr_viewer_fwd_set(yr_viewer *v, int i, const yr_fwd_rule *r);
+bool yr_viewer_fwd_look(yr_viewer *v, yr_fwd_looks *l);   /* how they are doing; false: there never was a rule */
 
 #endif

@@ -114,6 +114,11 @@ struct yr_viewer {
     uint32_t term, term_was;         /* their channel, and the one that went (lock) */
     uint8_t term_no;
     uint64_t term_ask_at;
+    yr_fwd *fw;                      /* its forwarded ports (session/fwd.h), made with the first rule (lock) */
+    uint32_t fwd;                    /* their channel (lock) */
+    uint8_t fwd_no;
+    uint64_t fwd_ask_at;
+    yr_msg_reader fwd_rd;            /* (libnpf's thread) */
 };
 enum { TE_FS_DOWN = 1, TE_FS_UP = 2, TE_FILES_DOWN = 4, TE_FILES_UP = 8, TE_TERM_DOWN = 16 };
 
@@ -187,12 +192,21 @@ static void term_gone(yr_viewer *v) {   /* (under the lock) */
     tool_ev(v, TE_TERM_DOWN);
 }
 
+static void fwd_gone(yr_viewer *v, uint64_t again) {   /* (under the lock: the engine's calls only leave word) */
+    v->fwd_ask_at = again;
+    if (!v->fwd) return;
+    v->fwd = 0;
+    yr_fwd_down(v->fw);
+    tool_ev(v, 0);
+}
+
 /* the service's streams forgotten (a new service comes); under the lock */
 static void service_reset(yr_viewer *v) {
     if (v->files && v->xfer) yr_xfer_reset(v->xfer);
     if (v->files) tool_ev(v, TE_FILES_DOWN);
     if (v->fs) tool_ev(v, TE_FS_DOWN);
     term_gone(v);
+    fwd_gone(v, 0);
     v->files = v->fs = 0;
     v->fs_ask_at = 0;
     yr_msg_reader_free(&v->files_rd);
@@ -383,6 +397,12 @@ static void hook_channel_open(void *u, uint32_t session, uint32_t service, uint3
     }
     bool term = service == v->service && tag == YR_TAG_TERM;
     if (term) v->term = channel;
+    if (service == v->service && tag == YR_TAG_FWD && v->fw) {
+        yr_msg_reader_free(&v->fwd_rd);
+        yr_msg_reader_init(&v->fwd_rd);
+        v->fwd = channel;
+        yr_fwd_up(v->fw);
+    }
     uv_mutex_unlock(&v->lock);
     if (term) yr_termc_up(v->termc, channel);   /* (here, off the lock: its first message comes right after) */
 }
@@ -420,7 +440,7 @@ static int on_main(void *u, const yr_msg *m) {
         files_accept(v, v->grant_now);
     }
     uint8_t tag, no;
-    if (yr_tool_answer_get(m, &tag, &no) && no && (tag == YR_TAG_FS || tag == YR_TAG_TERM)) { *(tag == YR_TAG_FS ? &v->fs_no : &v->term_no) = no; tool_ev(v, 0); }
+    if (yr_tool_answer_get(m, &tag, &no) && no && (tag == YR_TAG_FS || tag == YR_TAG_TERM || tag == YR_TAG_FWD)) { *(tag == YR_TAG_FS ? &v->fs_no : tag == YR_TAG_TERM ? &v->term_no : &v->fwd_no) = no; tool_ev(v, 0); }
     yr_scroll_hint sh;
     if (yr_scroll_hint_get(m, &sh)) v->hint = sh;   /* (under the lock: on_main runs in the hook, which holds it) */
     if (m->type == YR_MSG_CLIP_TEXT && m->len && m->len <= YR_CLIP_INLINE && yb_utf8_valid((const char *)m->body, m->len) &&
@@ -440,6 +460,7 @@ static void hook_channel_writable(void *u, uint32_t channel) {
     uv_mutex_lock(&v->lock);
     if (channel == v->files && v->files) yr_xfer_writable(v->xfer);
     if ((channel == v->fs && v->fs) || (channel == v->term && v->term)) tool_ev(v, 0);
+    if (channel == v->fwd && v->fwd) yr_fwd_writable(v->fw);
     uv_mutex_unlock(&v->lock);
 }
 
@@ -512,6 +533,48 @@ static void term_event(void *u, const yr_term_ev *e) {
     yr_viewer *v = u;
     if (v->cfg.hooks.term) v->cfg.hooks.term(v->cfg.hooks.u, e);
 }
+static int fwd_send(void *u, const void *buf, size_t len) {
+    yr_viewer *v = u;
+    uv_mutex_lock(&v->lock);
+    uint32_t ch = v->fwd;
+    uv_mutex_unlock(&v->lock);
+    int rc = ch ? yr_node_send(v->node, ch, buf, len) : NPF_ENOENT;
+    return rc == NPF_OK ? 0 : rc == NPF_EBUSY ? 1 : -1;
+}
+static void fwd_broken(void *u) {   /* (the host sent nonsense: that channel is no use; asked for again in a while) */
+    yr_viewer *v = u;
+    uv_mutex_lock(&v->lock);
+    uint32_t ch = v->fwd;
+    fwd_gone(v, yr_now_us() + 10000000u);
+    uv_mutex_unlock(&v->lock);
+    if (ch) yr_node_close_channel(v->node, ch);
+}
+static void fwd_changed(void *u) {
+    yr_viewer *v = u;
+    fs_wake(v);
+    if (v->cfg.hooks.fwd) v->cfg.hooks.fwd(v->cfg.hooks.u);
+}
+static int on_fwd(void *u, const yr_msg *m) { yr_fwd_msg(((yr_viewer *)u)->fw, m); return 0; }
+
+bool yr_viewer_fwd_set(yr_viewer *v, int i, const yr_fwd_rule *r) {
+    uv_mutex_lock(&v->lock);
+    if (!v->fw && r) {
+        yr_fwd_cfg c = { .send = fwd_send, .broken = fwd_broken, .changed = fwd_changed, .u = v };
+        v->fw = yr_fwd_open(&c);
+    }
+    if (v->fw) yr_fwd_rule_set(v->fw, i, r);
+    v->fwd_ask_at = 0;   /* (a person's doing: asked at once, whatever was said before) */
+    uv_mutex_unlock(&v->lock);
+    return i >= 0 && i < YR_FWD_RULES;
+}
+bool yr_viewer_fwd_look(yr_viewer *v, yr_fwd_looks *l) {
+    uv_mutex_lock(&v->lock);
+    yr_fwd *f = v->fw;
+    uv_mutex_unlock(&v->lock);
+    if (f) yr_fwd_look(f, l);   /* (it lives as long as the viewer) */
+    return f != NULL;
+}
+
 static void tasks_new(void *u) {
     yr_viewer *v = u;
     if (v->cfg.hooks.tasks) v->cfg.hooks.tasks(v->cfg.hooks.u);
@@ -542,7 +605,20 @@ static void tools_run(yr_viewer *v) {
     uint32_t term_was = v->term_was;
     bool term = v->term != 0, term_may = (v->grant_now & YR_PERM_TERM) != 0, term_can = (v->host_feat & YR_FEAT_TERM) != 0;
     uint64_t term_ask_at = v->term_ask_at;
+    yr_fwd *fw = v->fw;
+    uint8_t fwd_no = v->fwd_no;
+    v->fwd_no = 0;
+    bool fwd = v->fwd != 0, fwd_may = (v->grant_now & YR_PERM_FWD) != 0, fwd_can = (v->host_feat & YR_FEAT_FWD) != 0;
+    uint64_t fwd_ask_at = v->fwd_ask_at;
     uv_mutex_unlock(&v->lock);
+    if (fw && fwd_no) yr_fwd_refused(fw, fwd_no);
+    if (fw && live && !fwd && now >= fwd_ask_at && yr_fwd_wants(fw)) {
+        uv_mutex_lock(&v->lock);
+        v->fwd_ask_at = now + 10000000u;
+        uv_mutex_unlock(&v->lock);
+        if (!fwd_can || !fwd_may) yr_fwd_refused(fw, fwd_can ? YR_TOOL_DENIED : YR_TOOL_UNAVAILABLE);
+        else yr_node_send(v->node, chan, buf, yr_u8_put(buf, sizeof buf, YR_MSG_TOOL_OPEN, YR_TAG_FWD));
+    }
     if (ev & TE_TERM_DOWN) yr_termc_down(v->termc, term_was);
     if (term_no) yr_termc_refused(v->termc, term_no);
     if (live && !term && now >= term_ask_at && yr_termc_wants(v->termc)) {
@@ -598,6 +674,7 @@ static void hook_channel_data(void *u, uint32_t channel, const void *buf, size_t
         }
         return;
     }
+    if (channel == v->fwd && v->fwd && yr_msg_feed(&v->fwd_rd, buf, len, on_fwd, v) < 0) fwd_gone(v, yr_now_us() + 10000000u);
     if (channel == v->fs && v->fs) {   /* (its answers go to the program: off the lock) */
         uv_mutex_unlock(&v->lock);
         if (!yr_fsc_data(v->fsc, buf, len)) {
@@ -639,6 +716,7 @@ static void hook_channel_closed(void *u, uint32_t channel) {
     if (channel == v->files && v->files && v->xfer) { v->files = 0; yr_xfer_reset(v->xfer); tool_ev(v, TE_FILES_DOWN); }
     if (channel == v->fs && v->fs) { v->fs = 0; v->fs_ask_at = 0; tool_ev(v, TE_FS_DOWN); }
     if (channel == v->term && v->term) term_gone(v);
+    if (channel == v->fwd && v->fwd) fwd_gone(v, 0);
     uv_mutex_unlock(&v->lock);
 }
 
@@ -766,13 +844,14 @@ static void dec_run(void *arg) {
         if (t - rtt_at >= 250000u) {   /* (files give way to the picture: the round trip to the files engine) */
             rtt_at = t;
             uv_mutex_lock(&v->lock);
-            uint32_t session = v->files ? v->session : 0;
+            uint32_t session = v->files || v->fwd ? v->session : 0;
+            yr_fwd *fw = v->fwd ? v->fw : NULL;
             uv_mutex_unlock(&v->lock);
             yr_session_info si;
-            if (session && yr_node_session(v->node, session, &si)) yr_xfer_rtt(v->xfer, si.rtt_ms);
+            if (session && yr_node_session(v->node, session, &si)) { yr_xfer_rtt(v->xfer, si.rtt_ms); if (fw) yr_fwd_rtt(fw, si.rtt_ms); }
         }
         uv_mutex_lock(&v->lock);
-        while (!v->stop && !v->queue.n && !v->tool_kick && !(v->files && yr_now_us() - rtt_at >= 250000u) && yr_now_us() - t < 1000000u) {   /* (a still
+        while (!v->stop && !v->queue.n && !v->tool_kick && !((v->files || v->fwd) && yr_now_us() - rtt_at >= 250000u) && yr_now_us() - t < 1000000u) {   /* (a still
             * picture, or none: the round trip is told all the same, or files stay at the rate they began with; and a channel
             * asked for and not there is asked for again: tools_run once a second) */
             uint64_t now = yr_now_us();
@@ -911,6 +990,7 @@ yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap) {
     yr_ring_init(&v->queue, YR_DECODE_QUEUE, 32u << 20);
     yr_msg_reader_init(&v->main_rd);
     yr_msg_reader_init(&v->files_rd);
+    yr_msg_reader_init(&v->fwd_rd);
     yr_vstate_init(&v->vs);
     set_state(v, YR_VS_CONNECTING, NULL);
     char fdir[1024];
@@ -962,8 +1042,11 @@ void yr_viewer_close(yr_viewer *v) {
     }
     if (v->pw_running) uv_thread_join(&v->pw_thread);
     uv_mutex_lock(&v->lock);
-    v->files = v->fs = v->term = 0;   /* (no hook reaches the engine now, its sends fail) */
+    v->files = v->fs = v->term = v->fwd = 0;   /* (no hook reaches the engine now, its sends fail) */
+    yr_fwd *fw = v->fw;
+    v->fw = NULL;
     uv_mutex_unlock(&v->lock);
+    yr_fwd_free(fw);
     yr_xfer *x = v->xfer;     /* (before the node: its worker sends on it) */
     yr_xfer_close(x);
     v->xfer = NULL;
@@ -974,6 +1057,7 @@ void yr_viewer_close(yr_viewer *v) {
     if (v->opus) opus_decoder_destroy(v->opus);
     yr_ring_free(&v->queue);
     yr_msg_reader_free(&v->files_rd);
+    yr_msg_reader_free(&v->fwd_rd);
     yr_msg_reader_free(&v->main_rd);
     free(v);
 }

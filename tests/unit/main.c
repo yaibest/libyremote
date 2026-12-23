@@ -50,6 +50,8 @@ int unit_failures, unit_checks;
     X(session_fsrv)       \
     X(proto_term)         \
     X(session_terms)      \
+    X(proto_fwd)          \
+    X(session_fwd)        \
     X(viewer_local_fs)    \
     X(session_relay)      \
     X(relay_viewers)      \

@@ -267,6 +267,7 @@ static void conn_term(void *u, const yr_term_ev *e) {
 }
 #endif
 static void conn_tasks(void *u) { (void)u; yb_wake_ui(); }
+static void conn_fwd(void *u) { (void)u; yb_wake_ui(); }
 static void local_fs(void *u, int who, const yr_fs_reply *r) { (void)u; yr_files *f = files_of(&HOOK_U[who]); if (f) yr_files_reply(f, false, r); }
 
 static void conn_cursor(void *u, int kind) {
@@ -348,6 +349,7 @@ static void tools_viewer(yr_desk *d, int i, yr_viewer *v) {
 #ifdef YR_HAVE_TERM
     if (d->terms[i]) yr_term_tabs_viewer(d->terms[i], v);
 #endif
+    if (d->ports[i] && !v) yr_ports_viewer(d->ports[i], NULL, false);   /* (the next one: ports_run) */
 }
 
 bool yr_desk_has_term(void) {
@@ -483,6 +485,7 @@ static void take_cfg(yr_desk *d, int slot, const yr_viewer_cfg *vc) {
     c->vc.hooks.displays = conn_displays;
     c->vc.hooks.fs = conn_fs;
     c->vc.hooks.tasks = conn_tasks;
+    c->vc.hooks.fwd = conn_fwd;
 #ifdef YR_HAVE_TERM
     c->vc.hooks.term = conn_term;
 #endif
@@ -601,6 +604,8 @@ void yr_desk_close(yr_desk *d, int i) {
     yr_desk_conn *c = &d->conns[i];
     if (!c->used) return;
     if (d->files[i]) yr_files_viewer(d->files[i], NULL);
+    yr_ports_free(d->ports[i]);
+    d->ports[i] = NULL;
     if (c->v) yr_viewer_close(c->v);
     if (d->files[i]) yr_files_reset(d->files[i]);
 #ifdef YR_HAVE_TERM
@@ -659,12 +664,44 @@ static void keygrab_follow(yr_desk *d) {
     yr_keygrab_set(want);
 }
 
+/* the ports: read with the first session of a computer (another one of it has them when that one closed), listened on
+ * once it is live and lets us */
+static void ports_run(yr_desk *d) {
+    if (!(d->host.features & YR_DESK_F_PORTS)) return;
+    for (int i = 0; i < YR_DESK_CONNS; i++) {
+        yr_desk_conn *c = &d->conns[i];
+        if (!c->used || c->demo || !c->v) continue;
+        if (!d->ports[i] && yr_desk_ports_of(d, i) < 0) {
+            static yr_ports_kept k;
+            memset(&k, 0, sizeof k);
+            yb_snprintf(k.target, sizeof k.target, "%s", c->target);
+            if (d->host.ports_load) d->host.ports_load(d->host.u, &k);
+            d->ports[i] = yr_ports_new(&k);
+        }
+        if (!d->ports[i]) continue;
+        unsigned feat = 0;
+        yr_view_ask a;
+        yr_viewer_ask_get(c->v, &a, &feat);
+        uv_mutex_lock(&d->lock);
+        bool may = (c->grant & YR_PERM_FWD) && (feat & YR_FEAT_FWD);
+        uv_mutex_unlock(&d->lock);
+        bool gone = c->state == YR_VS_REFUSED || c->state == YR_VS_CLOSED;
+        if (c->state == YR_VS_LIVE || gone) yr_ports_viewer(d->ports[i], c->v, may && !gone);
+    }
+}
+
+int yr_desk_ports_of(const yr_desk *d, int slot) {
+    for (int i = 0; i < YR_DESK_CONNS; i++) if (d->conns[i].used && d->ports[i] && !strcmp(d->conns[i].target, d->conns[slot].target)) return i;
+    return -1;
+}
+
 void yr_desk_frame(cui_ctx *ui, yr_desk *d) {
     (void)ui;
     for (int i = 0; i < YR_DESK_CONNS; i++) if (d->conns[i].used && d->conns[i].closing) yr_desk_close(d, i);   /* (after the frame that drew it) */
 #ifdef YR_HAVE_TERM
     for (int i = 0; i < YR_DESK_CONNS; i++) if (d->terms[i]) yr_term_tabs_frame(d->terms[i]);
 #endif
+    ports_run(d);
     clip_apply(d);
     keygrab_follow(d);
 }

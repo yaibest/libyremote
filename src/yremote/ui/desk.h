@@ -18,6 +18,7 @@
 #define YR_DESK_H
 
 #include "yremote/ui/files_page.h"
+#include "yremote/ui/ports_card.h"
 #include "yremote/ui/remote_view.h"
 #include "yremote/ui/term_page.h"
 #include "yremote/viewer/viewer.h"
@@ -38,8 +39,9 @@ enum {
     YR_DESK_F_RELAY = 4,              /* "this time through the relay" (the quality's last item) */
     YR_DESK_F_ALL = 7,                /* (these; the tools below are said one by one: a program is not given one it did not ask for) */
     YR_DESK_F_FILES = 8,              /* the files' tab: both computers' folders side by side (files_page.h) */
-    YR_DESK_F_TERM = 16               /* terminals on that computer, a tab each (term_page.h); yr_desk_install once. Nothing
+    YR_DESK_F_TERM = 16,              /* terminals on that computer, a tab each (term_page.h); yr_desk_install once. Nothing
                                        * where YKit has no terminal (no libghostty-vt for that system) */
+    YR_DESK_F_PORTS = 32              /* ports here that lead to that computer's (ports_card.h); ports_load, ports_save */
 };
 
 /* a session's tabs (yr_desk_conn.tabs, .page): all over the one connection */
@@ -116,6 +118,10 @@ typedef struct {
     /* a key before the page's (the program's own capture: YRemote's key mapping recorder): true taken; NULL none */
     bool (*key_first)(void *u, int code, bool down, int mods);
     bool (*grab_wanted)(void *u);     /* the keys' grab wanted for the program's own reasons (the recorder); NULL no */
+    /* the ports opened towards a computer, by the session's target: into *k (its target set, n 0 when there are none);
+     * and kept (n 0: none any more). NULL: they last as long as the session */
+    void (*ports_load)(void *u, yr_ports_kept *k);
+    void (*ports_save)(void *u, const yr_ports_kept *k);
 } yr_desk_host;
 
 typedef struct yr_desk {
@@ -138,6 +144,8 @@ typedef struct yr_desk {
     yr_local_fs *local;               /* this computer's folders (made with the first files' tab) */
     yr_files *files[YR_DESK_CONNS];   /* (the pointers: d->lock) by slot, kept for the slot's next session */
     yr_term_tabs *terms[YR_DESK_CONNS];   /* (the same) */
+    yr_ports *ports[YR_DESK_CONNS];   /* the first session's of each computer */
+    bool ports_open;                  /* their dialog, of the session in front */
     int tab_key;                      /* a key the terminal would have taken: 1 the next tab, 2 close it */
     bool grab, grab_tried_once;
     double grab_tried;
@@ -167,6 +175,7 @@ void yr_desk_tab(yr_desk *d, int slot, unsigned tab);
 void yr_desk_tab_close(yr_desk *d, int slot, unsigned tab);
 bool yr_desk_term_new(yr_desk *d, int slot, int shell);         /* another terminal, shown; false: YR_TERMS_MAX are open */
 bool yr_desk_has_term(void);                                    /* this build has them */
+int yr_desk_ports_of(const yr_desk *d, int slot);               /* the slot that has its computer's ports, -1 */
 int yr_desk_count(const yr_desk *d);
 bool yr_desk_key(yr_desk *d, int code, bool down, int mods);    /* the program's key hook: true taken */
 void yr_desk_frame(cui_ctx *ui, yr_desk *d);                    /* after the program's frame */

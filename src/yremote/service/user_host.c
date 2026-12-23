@@ -11,6 +11,7 @@
 #include "yremote/proto/frame.h"
 #include "yremote/proto/upipe.h"
 #include "yremote/session/fsrv.h"
+#include "yremote/session/fwd.h"
 #include "yremote/session/terms.h"
 #include "yremote/session/xfer.h"
 #include "yremote/proto/record.h"
@@ -38,6 +39,9 @@ typedef struct {
     yr_msg_reader fs_rd;
     bool term_open, term_paused;    /* the terminals' channel */
     yr_msg_reader term_rd;
+    bool fwd_open, fwd_paused;      /* the forwarded ports' channel */
+    yr_msg_reader fwd_rd;
+    yr_fwd *fwd;                    /* made when it opens, for the connection's life */
     struct { uint32_t task; char **v; int n; } get;   /* YR_FS_GET's paths, coming in parts */
 } uconn;
 
@@ -56,6 +60,7 @@ static struct {
     uv_mutex_t clip_lock;
     yr_fsrv *fs;
     yr_terms *terms;                /* made with the first terminals' channel */
+    bool fwd_lan;                   /* (the main thread's; under the lock) */
 } U;
 
 static bool say(uint8_t op, uint8_t cls, uint16_t conn, const void *a, size_t alen) {
@@ -222,6 +227,53 @@ static void term_channel(uconn *c, bool open) {
     else yr_terms_gone(U.terms, c->id);
 }
 
+/* ---- forwarded ports (session/fwd.h) ---- */
+
+static int fwd_send(void *u, const void *buf, size_t len) {
+    uint16_t id = (uint16_t)(uintptr_t)u;
+    uv_mutex_lock(&U.lock);
+    uconn *c = conn_of(id);
+    bool open = c && c->fwd_open, paused = c && c->fwd_paused;
+    uv_mutex_unlock(&U.lock);
+    return !open ? -1 : paused ? 1 : say(YR_UP_BYTES, YR_TAG_FWD, id, buf, len) ? 0 : -1;
+}
+
+static void fwd_did(void *u, const char *what, uint32_t conns, uint64_t bytes, uint8_t why) {
+    static const char *const no[YR_FW_END] = { [YR_FW_PUBLIC] = "public", [YR_FW_LAN] = "lan", [YR_FW_OURS] = "ours", [YR_FW_MANY] = "many" };
+    yr_rec e;
+    memset(&e, 0, sizeof e);
+    e.kind = YR_REC_FWD;
+    e.count = conns;
+    e.bytes = bytes;
+    yb_snprintf(e.what, sizeof e.what, "%s", what);
+    if (why) yb_snprintf(e.why, sizeof e.why, "%s", why < YR_FW_END && no[why] ? no[why] : "refused");
+    log_rec((uint16_t)(uintptr_t)u, &e);
+}
+
+static int on_fwd_msg(void *u, const yr_msg *m) {
+    yr_fwd_msg(((uconn *)u)->fwd, m);
+    return 0;
+}
+
+static void fwd_channel(uconn *c, bool open) {
+    if (c->fwd_open == open) return;
+    uv_mutex_lock(&U.lock);
+    c->fwd_open = open;
+    c->fwd_paused = false;
+    int person = U.person;
+    if (open && !c->fwd) {   /* (under the lock: watch_run looks for it) */
+        yr_fwd_cfg fc = { .host = true, .send = fwd_send, .did = fwd_did, .u = (void *)(uintptr_t)c->id };
+        c->fwd = yr_fwd_open(&fc);
+    }
+    uv_mutex_unlock(&U.lock);
+    if (open) {
+        yr_msg_reader_free(&c->fwd_rd);
+        yr_msg_reader_init(&c->fwd_rd);
+        yr_fwd_allow(c->fwd, person != YR_PERSON_HERE, U.fwd_lan);
+        yr_fwd_up(c->fwd);
+    } else yr_fwd_down(c->fwd);
+}
+
 static void get_drop(uconn *c) {
     for (int i = 0; i < c->get.n; i++) free(c->get.v[i]);
     free(c->get.v);
@@ -280,14 +332,19 @@ static int on_file_msg(void *u, const yr_msg *m) {
 static void conn_end(uconn *c) {
     yr_xfer *x = c->xfer;
     term_channel(c, false);
+    fwd_channel(c, false);
     uv_mutex_lock(&U.lock);
     c->open = c->fs_open = false;
+    yr_fwd *fwd = c->fwd;
+    c->fwd = NULL;
     uv_mutex_unlock(&U.lock);
     yr_fsrv_gone(U.fs, c->id);
     if (x) yr_xfer_close(x);   /* (a file half received stays as its part) */
+    yr_fwd_free(fwd);          /* (its records said before the connection is forgotten) */
     yr_msg_reader_free(&c->rd);
     yr_msg_reader_free(&c->fs_rd);
     yr_msg_reader_free(&c->term_rd);
+    yr_msg_reader_free(&c->fwd_rd);
     get_drop(c);
     uv_mutex_lock(&U.lock);
     memset(c, 0, sizeof *c);
@@ -317,8 +374,14 @@ static void on_msg(void *u, const yr_up_msg *m) {
         yr_msg_reader_init(&c->rd);
         yr_msg_reader_init(&c->fs_rd);
         yr_msg_reader_init(&c->term_rd);
+        yr_msg_reader_init(&c->fwd_rd);
         break;
     }
+    case YR_UP_FWD_LAN:
+        if (m->len != 1) break;
+        U.fwd_lan = m->data[0] == 1;
+        for (int i = 0; i < CONNS; i++) if (U.c[i].used && U.c[i].fwd) yr_fwd_allow(U.c[i].fwd, U.person != YR_PERSON_HERE, U.fwd_lan);
+        break;
     case YR_UP_END_LEFT: if (U.terms) yr_terms_end_left(U.terms); break;
     case YR_UP_GONE: if (c) conn_end(c); break;
     case YR_UP_PERMS: {
@@ -334,6 +397,7 @@ static void on_msg(void *u, const yr_up_msg *m) {
     }
     case YR_UP_OPENED:
         if (c && m->cls == YR_TAG_TERM) { term_channel(c, true); break; }
+        if (c && m->cls == YR_TAG_FWD) { fwd_channel(c, true); break; }
         if (c && m->cls == YR_TAG_FS && !c->fs_open) {
             yr_msg_reader_free(&c->fs_rd);
             yr_msg_reader_init(&c->fs_rd);
@@ -361,6 +425,7 @@ static void on_msg(void *u, const yr_up_msg *m) {
         break;
     case YR_UP_CLOSED:
         if (c && m->cls == YR_TAG_TERM) { term_channel(c, false); break; }
+        if (c && m->cls == YR_TAG_FWD) { fwd_channel(c, false); break; }
         if (c && m->cls == YR_TAG_FS) {
             uv_mutex_lock(&U.lock);
             c->fs_open = false;
@@ -377,6 +442,7 @@ static void on_msg(void *u, const yr_up_msg *m) {
     case YR_UP_RTT: {
         uint32_t ms = yr_rd_u32(&r);
         if (c && r.ok && c->term_open) yr_terms_rtt(U.terms, c->id, (int)(ms > 60000 ? 60000 : ms));
+        if (c && r.ok && c->fwd) yr_fwd_rtt(c->fwd, (int)(ms > 60000 ? 60000 : ms));
         if (c && r.ok && c->xfer) yr_xfer_rtt(c->xfer, (int)(ms > 60000 ? 60000 : ms));
         break;
     }
@@ -391,6 +457,10 @@ static void on_msg(void *u, const yr_up_msg *m) {
     case YR_UP_BYTES:
         if (c && m->cls == YR_TAG_TERM) {
             if (c->term_open && (c->grant & YR_PERM_TERM) && yr_msg_feed(&c->term_rd, m->data, m->len, on_term_msg, c) < 0) term_channel(c, false);
+            break;
+        }
+        if (c && m->cls == YR_TAG_FWD) {
+            if (c->fwd_open && (c->grant & YR_PERM_FWD) && yr_msg_feed(&c->fwd_rd, m->data, m->len, on_fwd_msg, c) < 0) fwd_channel(c, false);
             break;
         }
         if (c && m->cls == YR_TAG_FS) {
@@ -417,6 +487,13 @@ static void on_msg(void *u, const yr_up_msg *m) {
             c->term_paused = m->data[0] != 0;
             uv_mutex_unlock(&U.lock);
             if (!m->data[0] && U.terms) yr_terms_writable(U.terms, c->id);
+            break;
+        }
+        if (c && m->cls == YR_TAG_FWD && m->len) {
+            uv_mutex_lock(&U.lock);
+            c->fwd_paused = m->data[0] != 0;
+            uv_mutex_unlock(&U.lock);
+            if (!m->data[0] && c->fwd) yr_fwd_writable(c->fwd);
             break;
         }
         if (c && m->cls == YR_TAG_FS && m->len) {
@@ -495,6 +572,7 @@ static void watch_run(void *arg) {
         U.person = p;
         for (int i = 0; i < CONNS; i++) {
             if (turned && U.c[i].used && U.c[i].xfer) yr_xfer_lock(U.c[i].xfer, p != YR_PERSON_HERE);
+            if (turned && U.c[i].used && U.c[i].fwd) yr_fwd_allow(U.c[i].fwd, p != YR_PERSON_HERE, U.fwd_lan);
             wants |= U.c[i].used && U.c[i].open && (U.c[i].grant & YR_PERM_CLIP);
         }
         uv_mutex_unlock(&U.lock);

@@ -1,4 +1,4 @@
-/* trusted.json and saved.json (proto/lists.h): parsed lists written back must parse to the same entries. */
+/* trusted.json, saved.json and forwards.json (proto/lists.h): parsed lists written back must parse to the same entries. */
 #include "yremote/proto/limits.h"
 #include "yremote/proto/lists.h"
 #include <stdlib.h>
@@ -17,6 +17,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) {
     if (yr_saved_parse((const char *)d, n, s, 32, &ns)) {
         size_t k = yr_saved_json(s, ns, out, sizeof out);
         if (!k || !yr_saved_parse(out, k, s2, 32, &ns2) || ns2 != ns) abort();
+    }
+    static yr_ports_kept p[8], p2[8];   /* (forwards.json) */
+    int np, np2;
+    if (yr_ports_parse((const char *)d, n, p, 8, &np)) {
+        size_t k = yr_ports_json(p, np, out, sizeof out);
+        if (!k || !yr_ports_parse(out, k, p2, 8, &np2) || np2 > np || memcmp(p, p2, (size_t)np2 * sizeof p[0])) abort();
+        yr_ports_kept x = { .target = "t", .n = 1 };
+        np = yr_ports_put(p, np, 8, &x);
+        if (np < 1 || np > 8 || strcmp(p[0].target, "t")) abort();
     }
     static yr_limits lm, lm2;
     if (yr_limits_parse((const char *)d, n, &lm)) {   /* (access-limits, proto/limits.h) */

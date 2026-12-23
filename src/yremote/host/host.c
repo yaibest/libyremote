@@ -46,7 +46,7 @@
 #define SCROLL_THUMB_US 2000000u    /* thumbnails taken while a wheel came this recently */
 
 /* what the user's process does for a viewer, each on a channel of its own (tool_tag) */
-enum { T_FILES, T_FS, T_TERM, TOOLS };
+enum { T_FILES, T_FS, T_TERM, T_FWD, TOOLS };
 
 typedef struct conn {
     bool used;                      /* the slot is taken (asked, being decided, live or dying) */
@@ -154,6 +154,9 @@ struct yr_host {
     struct { uint32_t session; yr_pake p; uint64_t at; } pw[PW_TRIES];
     struct { char dev[YR_DEV_ID]; unsigned perms; uint64_t at; } taken[TAKEN_N];   /* taken back from a device lately
                                      * (yr_host_revoke), until TAKEN_US after its connection ended; the oldest forgotten */
+    struct { uint16_t uid; char dev[YR_DEV_ID], peer[96], name[64]; } went[4];   /* the last viewers that left: what the
+                                     * user's process still says of them is recorded as theirs; the oldest forgotten */
+    int nwent;
     yr_refusals refused;            /* what the person said no to lately; under ask_lock */
     uv_mutex_t ask_lock;            /* one question to the person at a time (taken with no other lock) */
     yr_limits limits;               /* how often the password may be tried (under the lock), kept in cfg.limits_path */
@@ -854,9 +857,9 @@ static void audio_apply(yr_host *h) {
 
 /* ---- the user's process (host/uhost.h): files, and what else touches the person's things ---- */
 
-static const uint8_t tool_tag[TOOLS] = { YR_TAG_FILES, YR_TAG_FS, YR_TAG_TERM };
-static const unsigned tool_perm[TOOLS] = { YR_PERM_FILE | YR_PERM_CLIP | YR_PERM_FS, YR_PERM_FS, YR_PERM_TERM };   /* any of them */
-static const int tool_prio[TOOLS] = { 3, 1, 0 };   /* (files give way to the picture, transport.md) */
+static const uint8_t tool_tag[TOOLS] = { YR_TAG_FILES, YR_TAG_FS, YR_TAG_TERM, YR_TAG_FWD };
+static const unsigned tool_perm[TOOLS] = { YR_PERM_FILE | YR_PERM_CLIP | YR_PERM_FS, YR_PERM_FS, YR_PERM_TERM, YR_PERM_FWD };   /* any of them */
+static const int tool_prio[TOOLS] = { 3, 1, 0, 2 };   /* (files give way to the picture, transport.md) */
 #define TOOL_WAIT_US 8000000u       /* the user's process not up this long after a viewer asked: "unavailable" */
 
 static int tool_of(uint8_t tag) {
@@ -951,8 +954,16 @@ static void tools_answer(yr_host *h, conn *c, uint64_t now) {
     }
 }
 
+static void user_lan(yr_host *h) {   /* (where the forwarded ports may go) */
+    uv_mutex_lock(&h->lock);
+    uint8_t lan = h->cfg.access.fwd_lan;
+    uv_mutex_unlock(&h->lock);
+    if (h->uh) yr_uhost_put(h->uh, YR_UP_FWD_LAN, YR_TAG_FWD, 0, &lan, 1);
+}
+
 static void u_up(void *u) {
     yr_host *h = u;
+    user_lan(h);
     uint16_t ids[YR_HOST_CONNS];
     int n = 0;
     uv_mutex_lock(&h->lock);
@@ -1014,6 +1025,11 @@ static void record_of(yr_host *h, uint16_t uid, yr_rec *e) {
         memcpy(k->dev, c->dev, sizeof k->dev);
         memcpy(k->peer, c->peer, sizeof k->peer);
         k->hello = c->hello;
+    }
+    for (int i = 0; i < 4 && !k->dev[0]; i++) if (h->went[i].uid == uid) {
+        yb_snprintf(k->dev, sizeof k->dev, "%s", h->went[i].dev);
+        yb_snprintf(k->peer, sizeof k->peer, "%s", h->went[i].peer);
+        yb_snprintf(k->hello.name, sizeof k->hello.name, "%s", h->went[i].name);
     }
     uv_mutex_unlock(&h->lock);
     record(h, k, e);
@@ -1198,7 +1214,7 @@ static void decide_run(void *arg) {
     if (yr_lock_screen_can()) wl.feat |= YR_FEAT_LOCK;
     if (c->can_444) wl.feat |= YR_FEAT_444;
     if (yr_inject_sas_can()) wl.feat |= YR_FEAT_SAS;
-    if (h->uh) wl.feat |= YR_FEAT_FS | YR_FEAT_TERM;
+    if (h->uh) wl.feat |= YR_FEAT_FS | YR_FEAT_TERM | YR_FEAT_FWD;
     yb_snprintf(wl.proof, sizeof wl.proof, "%s", confirm);
     wl.chroma = c->chroma;
     wl.ndisplays = h->src->displays(h->src, wl.displays, YR_DISPLAYS_MAX);
@@ -1458,6 +1474,13 @@ static void conn_free(yr_host *h, conn *c) {
     bool told = c->told;
     uint16_t uid = c->uid;
     c->told = false;
+    if (told) {
+        int w = h->nwent++ % 4;
+        h->went[w].uid = uid;
+        yb_snprintf(h->went[w].dev, sizeof h->went[w].dev, "%s", c->dev);
+        yb_snprintf(h->went[w].peer, sizeof h->went[w].peer, "%s", c->peer);
+        yb_snprintf(h->went[w].name, sizeof h->went[w].name, "%s", c->hello.name);
+    }
     uv_mutex_unlock(&h->lock);
     if (h->uh && told) { yr_uhost_forget(h->uh, uid, 0); yr_uhost_put(h->uh, YR_UP_GONE, 0, uid, NULL, 0); }
     for (int t = 0; t < TOOLS; t++) if (tools[t]) yr_node_close_channel(h->node, tools[t]);
@@ -1924,6 +1947,7 @@ void yr_host_set_access(yr_host *h, const yr_access_conf *c) {
     uv_mutex_lock(&h->lock);
     h->cfg.access = *c;
     uv_mutex_unlock(&h->lock);
+    user_lan(h);
 }
 
 void yr_host_set_bye(yr_host *h, int reason) {

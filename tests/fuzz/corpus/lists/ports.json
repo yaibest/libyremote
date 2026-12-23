@@ -1,0 +1,1 @@
+[{"target":"161762477","ports":[{"on":true,"name":"RDP","local":13389,"host":"127.0.0.1","port":3389},{"on":false,"name":"","local":18080,"host":"nas.lan","port":80}]},{"target":"10.0.0.5:7300","ports":[{"local":0,"host":"a b","port":70000}]}]

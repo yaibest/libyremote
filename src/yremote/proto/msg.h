@@ -51,7 +51,7 @@ enum {
     YR_MSG_FS_REQ = 32,
     YR_MSG_FS_REPLY = 33,
     YR_MSG_FS_CANCEL = 34,
-    /* the terminals' channel (term.h): 48 .. 55 */
+    /* the terminals' channel (term.h): 48 .. 55; the forwarded ports' (fwd.h): 56 .. 63 */
     /* input channel (input.h) */
     YR_MSG_INPUT_FIRST = 64,
     YR_MSG_INPUT_LAST = 79,

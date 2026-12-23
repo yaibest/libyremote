@@ -82,4 +82,27 @@ void test_proto_lists(void) {
     yr_saved s[2] = { { "161762477", "d5zuh9cpgj", 1 } }, s2[2];
     k = yr_saved_json(s, 1, out, sizeof out);
     CHECK(k && yr_saved_parse(out, k, s2, 2, &n) && n == 1 && !strcmp(s2[0].pw, "d5zuh9cpgj"));
+    /* forwards.json: what is no port is left out, a computer with none too; the changed one first, the last one goes */
+    const char *pj = "[{\"target\":\"a\",\"ports\":[{\"on\":true,\"name\":\"RDP\",\"local\":13389,\"host\":\"127.0.0.1\",\"port\":3389},"
+                     "{\"local\":70000,\"host\":\"x\",\"port\":1},{\"local\":1,\"host\":\"a b\",\"port\":1}]},{\"target\":\"b\",\"ports\":[]},{\"target\":\"a\",\"ports\":[]}]";
+    static yr_ports_kept p[3], p2[3];
+    CHECK(yr_ports_parse(pj, strlen(pj), p, 3, &n) && n == 1 && p[0].n == 1 && p[0].r[0].on && p[0].r[0].local == 13389 && p[0].r[0].port == 3389);
+    yr_ports_kept x = p[0];
+    strcpy(x.target, "b");
+    n = yr_ports_put(p, n, 3, &x);
+    strcpy(x.target, "c");
+    n = yr_ports_put(p, n, 3, &x);
+    strcpy(x.target, "d");
+    n = yr_ports_put(p, n, 3, &x);
+    CHECK(n == 3 && !strcmp(p[0].target, "d") && !strcmp(p[2].target, "b"));
+    strcpy(x.target, "b");
+    n = yr_ports_put(p, n, 3, &x);
+    CHECK(n == 3 && !strcmp(p[0].target, "b") && !strcmp(p[2].target, "c"));
+    k = yr_ports_json(p, n, out, sizeof out);
+    int n2;
+    CHECK(k && yr_ports_parse(out, k, p2, 3, &n2) && n2 == 3 && !memcmp(p, p2, sizeof p));
+    CHECK(yr_ports_json(p, n, out, 420) > 0 && yr_ports_parse(out, strlen(out), p2, 3, &n2) && n2 < 3);   /* (too long: the last left out) */
+    x.n = 0;
+    n = yr_ports_put(p, n, 3, &x);
+    CHECK(n == 2 && !strcmp(p[0].target, "d"));
 }

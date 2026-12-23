@@ -1,6 +1,6 @@
 /* The pipe between the session process and the user's process (YRemote docs/design/tools.md "用户进程"): the first
  * decides who may do what and carries bytes; the second, with the rights of the person logged in, does what touches
- * their things (files, the clipboard's images and files; later terminals and forwarded ports).
+ * their things (files, the clipboard's images and files, terminals, forwarded ports).
  *
  *   u32 data length | u8 op | u8 class | u16 connection | data
  *
@@ -29,6 +29,7 @@ enum {
     YR_UP_RTT,              /* u32 ms: the files' rate follows it */
     YR_UP_SEND,             /* the person here sends the viewer a file: u16 flags, path */
     YR_UP_END_LEFT,         /* the terminals whose viewer went: hung up */
+    YR_UP_FWD_LAN,          /* u8: forwarded ports may go to the local network too, every viewer's */
     /* user's process -> session process */
     YR_UP_HELLO = 16,       /* first: u8 YR_UP_VERSION */
     YR_UP_EVENT,            /* a file's progress (yr_up_event) */

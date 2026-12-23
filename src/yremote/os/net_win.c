@@ -60,3 +60,70 @@ bool yr_win_follow_input_desktop(void) {
     if (!ok) CloseDesktop(in);
     return ok;
 }
+
+static bool can_bind(int family, const void *a, int n) {   /* (not listening: nothing can come to it meanwhile) */
+    SOCKET s = socket(family, SOCK_STREAM, 0);
+    if (s == INVALID_SOCKET) return true;
+    BOOL on = TRUE;
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof on);
+    bool ok = bind(s, (const struct sockaddr *)a, n) == 0 || WSAGetLastError() != WSAEADDRINUSE;
+    closesocket(s);
+    return ok;
+}
+
+bool yr_port_is_taken(uint16_t port) {
+    WSADATA w;
+    if (WSAStartup(MAKEWORD(2, 2), &w) != 0) return false;   /* (counted: libuv has it started) */
+    struct sockaddr_in any, loop;
+    memset(&any, 0, sizeof any);
+    any.sin_family = AF_INET;
+    any.sin_port = htons(port);
+    loop = any;
+    loop.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bool taken = !can_bind(AF_INET, &any, sizeof any) || !can_bind(AF_INET, &loop, sizeof loop);
+    WSACleanup();
+    return taken;
+}
+
+void yr_port_only_us(intptr_t fd) {
+    BOOL on = TRUE;
+    setsockopt((SOCKET)fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof on);
+}
+
+static const wchar_t *file_name(const wchar_t *path) { const wchar_t *s = wcsrchr(path, L'\\'); return s ? s + 1 : path; }
+
+static bool is_us(DWORD pid) {
+    wchar_t self[MAX_PATH * 2], path[MAX_PATH * 2];
+    DWORD n = MAX_PATH * 2;
+    if (!GetModuleFileNameW(NULL, self, MAX_PATH * 2)) return false;
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    bool yes = p && QueryFullProcessImageNameW(p, 0, path, &n) && !_wcsicmp(file_name(path), file_name(self));
+    if (p) CloseHandle(p);
+    return yes;
+}
+
+static void *listeners(ULONG family) {
+    DWORD size = 0;
+    void *t = NULL;
+    for (int k = 0; k < 4; k++) {   /* (it may grow between the two calls) */
+        DWORD rc = GetExtendedTcpTable(t, &size, FALSE, family, TCP_TABLE_OWNER_PID_LISTENER, 0);
+        if (rc == NO_ERROR && t) return t;
+        if (rc != ERROR_INSUFFICIENT_BUFFER) break;
+        free(t);
+        size += 4096;
+        t = yb_malloc(size);
+    }
+    free(t);
+    return NULL;
+}
+
+bool yr_port_is_ours(uint16_t port) {
+    bool yes = false;
+    MIB_TCPTABLE_OWNER_PID *a = (MIB_TCPTABLE_OWNER_PID *)listeners(AF_INET);
+    for (DWORD i = 0; a && !yes && i < a->dwNumEntries; i++) yes = ntohs((u_short)a->table[i].dwLocalPort) == port && is_us(a->table[i].dwOwningPid);
+    free(a);
+    MIB_TCP6TABLE_OWNER_PID *b = (MIB_TCP6TABLE_OWNER_PID *)listeners(AF_INET6);
+    for (DWORD i = 0; b && !yes && i < b->dwNumEntries; i++) yes = ntohs((u_short)b->table[i].dwLocalPort) == port && is_us(b->table[i].dwOwningPid);
+    free(b);
+    return yes;
+}

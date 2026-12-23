@@ -121,6 +121,80 @@ size_t yr_saved_json(const yr_saved *l, int n, char *out, size_t cap) {
     return finish(d, a, out, cap);
 }
 
+bool yr_ports_parse(const char *json, size_t len, yr_ports_kept *out, int cap, int *n) {
+    *n = 0;
+    yyjson_val *a, *o, *p;
+    yyjson_doc *d = read_arr(json, len, &a);
+    if (!d) return false;
+    size_t i, m, j, k;
+    yyjson_arr_foreach(a, i, m, o) {
+        if (*n >= cap) break;
+        if (!yyjson_is_obj(o)) continue;
+        yr_ports_kept *e = &out[*n];
+        memset(e, 0, sizeof *e);
+        field(o, "target", e->target, sizeof e->target);
+        yyjson_val *ps = yyjson_obj_get(o, "ports");
+        if (!e->target[0] || !yyjson_is_arr(ps)) continue;
+        bool dup = false;
+        for (int q = 0; q < *n && !dup; q++) dup = !strcmp(out[q].target, e->target);
+        if (dup) continue;
+        yyjson_arr_foreach(ps, j, k, p) {
+            if (e->n >= YR_FWD_RULES) break;
+            if (!yyjson_is_obj(p)) continue;
+            yr_port_kept *r = &e->r[e->n];
+            memset(r, 0, sizeof *r);
+            int64_t local = num(p, "local"), port = num(p, "port");
+            field(p, "name", r->name, sizeof r->name);
+            field(p, "host", r->host, sizeof r->host);
+            if (local < 1 || local > 65535 || port < 1 || port > 65535 || !yr_fwd_host_ok(r->host, strlen(r->host))) { memset(r, 0, sizeof *r); continue; }
+            r->local = (uint16_t)local;
+            r->port = (uint16_t)port;
+            r->on = yyjson_get_bool(yyjson_obj_get(p, "on"));
+            e->n++;
+        }
+        if (e->n) (*n)++;
+    }
+    yyjson_doc_free(d);
+    return true;
+}
+
+size_t yr_ports_json(const yr_ports_kept *l, int n, char *out, size_t cap) {
+    if (cap > YR_LIST_FILE_MAX) cap = YR_LIST_FILE_MAX;   /* (more would not be read again) */
+    for (;; n--) {
+        yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
+        yyjson_mut_val *a = yyjson_mut_arr(d);
+        for (int i = 0; i < n; i++) {
+            yyjson_mut_val *o = yyjson_mut_obj(d), *ps = yyjson_mut_arr(d);
+            yyjson_mut_obj_add_str(d, o, "target", l[i].target);
+            for (int k = 0; k < l[i].n; k++) {
+                const yr_port_kept *r = &l[i].r[k];
+                yyjson_mut_val *p = yyjson_mut_obj(d);
+                yyjson_mut_obj_add_bool(d, p, "on", r->on);
+                yyjson_mut_obj_add_str(d, p, "name", r->name);
+                yyjson_mut_obj_add_int(d, p, "local", r->local);
+                yyjson_mut_obj_add_str(d, p, "host", r->host);
+                yyjson_mut_obj_add_int(d, p, "port", r->port);
+                yyjson_mut_arr_append(ps, p);
+            }
+            yyjson_mut_obj_add_val(d, o, "ports", ps);
+            yyjson_mut_arr_append(a, o);
+        }
+        size_t w = finish(d, a, out, cap);
+        if (w || n <= 0) return w;
+    }
+}
+
+int yr_ports_put(yr_ports_kept *l, int n, int cap, const yr_ports_kept *k) {
+    int at = 0;
+    while (at < n && strcmp(l[at].target, k->target)) at++;
+    if (at < n) { memmove(&l[at], &l[at + 1], (size_t)(n - at - 1) * sizeof *l); n--; }
+    if (!k->n || !k->target[0]) return n;
+    if (n >= cap) n = cap - 1;
+    memmove(&l[1], &l[0], (size_t)n * sizeof *l);
+    l[0] = *k;
+    return n + 1;
+}
+
 bool yr_devices_parse(const char *json, size_t len, yr_device *out, int cap, int *n, bool *complete) {
     char next[YR_CURSOR_MAX];
     return yr_devices_parse_page(json, len, out, cap, n, complete, next);
