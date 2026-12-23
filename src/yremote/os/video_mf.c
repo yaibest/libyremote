@@ -22,6 +22,54 @@
 #include <codecapi.h>
 #include <strmif.h>
 #include <mmsystem.h>
+#ifdef __MINGW32__   /* (its codecapi.h names them by __uuidof, C++'s; their values are there: STATIC_*) */
+#define MF_GUID(n, ...) DEFINE_GUID(n, __VA_ARGS__)
+MF_GUID(mf_AVEncCommonMeanBitRate, STATIC_CODECAPI_AVEncCommonMeanBitRate);
+#undef CODECAPI_AVEncCommonMeanBitRate
+#define CODECAPI_AVEncCommonMeanBitRate mf_AVEncCommonMeanBitRate
+MF_GUID(mf_AVEncCommonRateControlMode, STATIC_CODECAPI_AVEncCommonRateControlMode);
+#undef CODECAPI_AVEncCommonRateControlMode
+#define CODECAPI_AVEncCommonRateControlMode mf_AVEncCommonRateControlMode
+MF_GUID(mf_AVEncMPVDefaultBPictureCount, STATIC_CODECAPI_AVEncMPVDefaultBPictureCount);
+#undef CODECAPI_AVEncMPVDefaultBPictureCount
+#define CODECAPI_AVEncMPVDefaultBPictureCount mf_AVEncMPVDefaultBPictureCount
+MF_GUID(mf_AVEncMPVGOPSize, STATIC_CODECAPI_AVEncMPVGOPSize);
+#undef CODECAPI_AVEncMPVGOPSize
+#define CODECAPI_AVEncMPVGOPSize mf_AVEncMPVGOPSize
+MF_GUID(mf_AVEncSliceControlMode, STATIC_CODECAPI_AVEncSliceControlMode);
+#undef CODECAPI_AVEncSliceControlMode
+#define CODECAPI_AVEncSliceControlMode mf_AVEncSliceControlMode
+MF_GUID(mf_AVEncSliceControlSize, STATIC_CODECAPI_AVEncSliceControlSize);
+#undef CODECAPI_AVEncSliceControlSize
+#define CODECAPI_AVEncSliceControlSize mf_AVEncSliceControlSize
+MF_GUID(mf_AVEncSliceGenerationMode, STATIC_CODECAPI_AVEncSliceGenerationMode);
+#undef CODECAPI_AVEncSliceGenerationMode
+#define CODECAPI_AVEncSliceGenerationMode mf_AVEncSliceGenerationMode
+MF_GUID(mf_AVEncVideoEncodeFrameTypeQP, STATIC_CODECAPI_AVEncVideoEncodeFrameTypeQP);
+#undef CODECAPI_AVEncVideoEncodeFrameTypeQP
+#define CODECAPI_AVEncVideoEncodeFrameTypeQP mf_AVEncVideoEncodeFrameTypeQP
+MF_GUID(mf_AVEncVideoForceKeyFrame, STATIC_CODECAPI_AVEncVideoForceKeyFrame);
+#undef CODECAPI_AVEncVideoForceKeyFrame
+#define CODECAPI_AVEncVideoForceKeyFrame mf_AVEncVideoForceKeyFrame
+MF_GUID(mf_AVEncVideoLTRBufferControl, STATIC_CODECAPI_AVEncVideoLTRBufferControl);
+#undef CODECAPI_AVEncVideoLTRBufferControl
+#define CODECAPI_AVEncVideoLTRBufferControl mf_AVEncVideoLTRBufferControl
+MF_GUID(mf_AVEncVideoMarkLTRFrame, STATIC_CODECAPI_AVEncVideoMarkLTRFrame);
+#undef CODECAPI_AVEncVideoMarkLTRFrame
+#define CODECAPI_AVEncVideoMarkLTRFrame mf_AVEncVideoMarkLTRFrame
+MF_GUID(mf_AVEncVideoMaxQP, STATIC_CODECAPI_AVEncVideoMaxQP);
+#undef CODECAPI_AVEncVideoMaxQP
+#define CODECAPI_AVEncVideoMaxQP mf_AVEncVideoMaxQP
+MF_GUID(mf_AVEncVideoROIEnabled, STATIC_CODECAPI_AVEncVideoROIEnabled);
+#undef CODECAPI_AVEncVideoROIEnabled
+#define CODECAPI_AVEncVideoROIEnabled mf_AVEncVideoROIEnabled
+MF_GUID(mf_AVEncVideoUseLTRFrame, STATIC_CODECAPI_AVEncVideoUseLTRFrame);
+#undef CODECAPI_AVEncVideoUseLTRFrame
+#define CODECAPI_AVEncVideoUseLTRFrame mf_AVEncVideoUseLTRFrame
+MF_GUID(mf_AVLowLatencyMode, STATIC_CODECAPI_AVLowLatencyMode);
+#undef CODECAPI_AVLowLatencyMode
+#define CODECAPI_AVLowLatencyMode mf_AVLowLatencyMode
+#endif
 
 #include "yremote/os/video.h"
 #include "yremote/os/video_win.h"

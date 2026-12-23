@@ -6,6 +6,7 @@
 #include "yremote/base/move.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define YR_CAPTURE_DISPLAYS 8
