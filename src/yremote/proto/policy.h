@@ -140,6 +140,13 @@ void yr_lid_sign(yr_lid *l, uint32_t target_kbps, uint32_t got_kbps, uint32_t le
 void yr_lid_start(yr_lid *l, uint32_t kbps, uint64_t now_us);
 void yr_lid_drained(yr_lid *l, uint64_t now_us);     /* what was queued at the sign has gone through */
 static inline bool yr_lid_draining(const yr_lid *l, uint64_t now_us) { return l->kbps && now_us < l->drain_until; }
+/* the queue was out less than this ago: hardly anything went while it drained, so what the viewer got in the last second
+ * says nothing of the path, and libnpf's "short", told only now, is of that queue still (it took a lid of 1136 kbit/s on a
+ * path of 1500 down to 241, where VideoToolbox gives 2 fps). Frames dropped anew do count */
+#define YR_LID_AFTER_US 1250000u
+static inline bool yr_lid_after(const yr_lid *l, uint64_t now_us) {
+    return l->drain_until && now_us >= l->drain_until && now_us - l->drain_until < YR_LID_AFTER_US;
+}
 /* each tick, the path's queue (the round trip over the shortest) told: what may be used now, half while draining; grown
  * up to cap_kbps (measured: since the congestion began), it is none again */
 uint32_t yr_lid_tick(yr_lid *l, uint32_t cap_kbps, bool measured, uint32_t queue_ms, uint64_t now_us);

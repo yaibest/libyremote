@@ -401,11 +401,11 @@ int yr_npipe_open_channel(yr_npipe *n, uint32_t session, uint32_t service, int t
     return r.rc;
 }
 
-int yr_npipe_send_frame(yr_npipe *n, uint32_t media, bool key, const void *buf, size_t len) {
+int yr_npipe_send_frame(yr_npipe *n, uint32_t media, int flags, const void *buf, size_t len) {
     yr_np_msg m = { 0 };
     m.op = YR_NP_SEND_FRAME;
     m.a = media;
-    m.f1 = key;
+    m.f1 = (uint8_t)flags;
     m.data = buf;
     m.len = len;
     return put(n, &m) == 0 ? NPF_OK : NPF_ESTATE;

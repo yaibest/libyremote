@@ -97,7 +97,8 @@ typedef struct {
 int yr_node_open_media(yr_node *n, uint32_t session, uint32_t service, int tag, const yr_stream_opt *o, uint32_t *media);
 int yr_node_open_channel(yr_node *n, uint32_t session, uint32_t service, int tag, int prio, uint32_t *channel);
 /* 0, NPF_EBUSY (the queue is full: drop this frame / wait for channel_writable), or another NPF_E* */
-int yr_node_send_frame(yr_node *n, uint32_t media, bool key, const void *buf, size_t len);
+enum { YR_SEND_KEY = 1, YR_SEND_KEEP = 2 };   /* KEEP: not given up for max_age_ms (up to 10 s): what comes after is of no use without it */
+int yr_node_send_frame(yr_node *n, uint32_t media, int flags, const void *buf, size_t len);
 int yr_node_send(yr_node *n, uint32_t channel, const void *buf, size_t len);
 /* the channel's bytes stop coming until it is let go on (what is on the way still comes; the peer's sends then wait) */
 void yr_node_pause_channel(yr_node *n, uint32_t channel, bool paused);

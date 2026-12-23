@@ -385,9 +385,9 @@ int yr_node_open_channel(yr_node *n, uint32_t session, uint32_t service, int tag
     return npf_channel_open(n->n, session, &co, channel);
 }
 
-int yr_node_send_frame(yr_node *n, uint32_t media, bool key, const void *buf, size_t len) {
-    if (n->pipe) return yr_npipe_send_frame(n->pipe, media, key, buf, len);
-    return npf_media_send(n->n, media, key ? NPF_FRAME_KEY : 0, buf, len);
+int yr_node_send_frame(yr_node *n, uint32_t media, int flags, const void *buf, size_t len) {
+    if (n->pipe) return yr_npipe_send_frame(n->pipe, media, flags, buf, len);
+    return npf_media_send(n->n, media, (flags & YR_SEND_KEY ? NPF_FRAME_KEY : 0) | (flags & YR_SEND_KEEP ? NPF_FRAME_KEEP : 0), buf, len);
 }
 
 int yr_node_send(yr_node *n, uint32_t channel, const void *buf, size_t len) {

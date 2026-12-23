@@ -529,7 +529,7 @@ static void serve(yr_relay *r, int ci, const yr_np_msg *m) {
         reply(r, ci, m->id, rc, ch, 0, 0, NULL, 0);
         break;
     }
-    case YR_NP_SEND_FRAME: if (check(r, ci, K_MEDIA, m->a)) yr_node_send_frame(n, m->a, m->f1 != 0, m->data, m->len); break;
+    case YR_NP_SEND_FRAME: if (check(r, ci, K_MEDIA, m->a)) yr_node_send_frame(n, m->a, m->f1 & (YR_SEND_KEY | YR_SEND_KEEP), m->data, m->len); break;
     case YR_NP_SEND: if (check(r, ci, K_CHANNEL, m->a)) chan_send(r, ci, m->a, m->data, m->len); break;
     case YR_NP_PAUSE: if (check(r, ci, K_CHANNEL, m->a)) chan_hold(r, ci, m->a, true, m->f1 != 0); break;
     case YR_NP_CLOSE_MEDIA:

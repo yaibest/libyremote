@@ -1166,7 +1166,7 @@ void yr_viewer_input(yr_viewer *v, yr_input *e) {
     }
     uv_mutex_unlock(&v->lock);
     size_t n = yr_input_put(buf, sizeof buf, e);
-    if (n && mv) yr_node_send_frame(v->node, mv, false, buf, n);   /* (the newest wins: a lost one is not sent again) */
+    if (n && mv) yr_node_send_frame(v->node, mv, 0, buf, n);   /* (the newest wins: a lost one is not sent again) */
     else if (n && ch) yr_node_send(v->node, ch, buf, n);   /* (NPF_EBUSY: this one dropped; the channel is a 2 MB window) */
 }
 

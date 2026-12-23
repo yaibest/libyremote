@@ -41,6 +41,10 @@
 #define TICK_US 250000u
 #define KEY_THIN 4u          /* bits a pixel a second: under it a key frame of an encoder that never drops goes without its cap
                               * (Intel's, 1080p: 202 to 211 KB at 36, a second of a 2 Mbit/s path, 60 to 85 without) */
+#define BIG_MS 200u          /* a frame that takes the path this long at the encoder's rate: kept, and those behind it ... */
+#define BIG_FOR_US 3000000u  /* ... at most (big_behind) */
+#define BIG_LEFT_MS 250u     /* its queue is out: the next ones are in time by themselves */
+#define BIG_FULL_MS 1000u    /* no more pictures behind it than this */
 #define FULL_MS 120u         /* a frame out this long over 1.5 round trips and not got: the path is full (path_full) */
 #define FULL_FOR_MS 1500u    /* no pictures for it this long at most (no answers at all: the frames go, and get too old) */
 #define DRAIN_SLACK_MS 60u   /* a ping back within 1.5 round trips and this: the path's queue is out */
@@ -142,6 +146,7 @@ typedef struct conn {
     uint32_t cong_bw;               /* bw_peak when that congestion began: one well under it is the path's new size
                                      * (plans/09 M3) */
     bool cong_measured;             /* such a one came: every fresh one after it counts too (the path widening again) */
+    bool lid_out;                   /* in this congestion the lid grew up to what the path carries (tick_conn) */
     yr_lid lid;                     /* what it may use until the narrower path is measured */
     bool drain_ping;                /* a ping to go out now, its answer says the queue has drained; when it went */
     uint64_t drain_ping_us;
@@ -160,6 +165,8 @@ typedef struct conn {
     uint32_t frame;                 /* the next frame number (the encoder callback's) */
     struct { uint64_t sent_us; uint32_t frame, bytes; } sent[SENT_RING];
     uint32_t got_frame;             /* the newest frame the viewer said it got (path_full) */
+    uint32_t big_frame;             /* a large one on its way (big_behind), since when; 0 none */
+    uint64_t big_us;
     uint64_t got_bytes;             /* of its frames, those the viewer said it got; and that GOT_N ticks back to now */
     struct { uint64_t at_us, bytes; } got[GOT_N];
     int got_at;
@@ -326,6 +333,8 @@ static uv_mutex_t ctxs_lock;
 static uv_once_t ctxs_once = UV_ONCE_INIT;
 static void ctxs_init(void) { uv_mutex_init(&ctxs_lock); }
 
+static bool big_behind(conn *c, uint64_t now);
+
 /* runs on the encoder's thread, one frame at a time for a connection: c->frame and c->out are its alone */
 static void enc_out(void *u, const yr_venc_out *o) {
     enc_ctx *x = u;
@@ -361,13 +370,15 @@ static void enc_out(void *u, const yr_venc_out *o) {
     c->over.bytes += (uint32_t)o->len;
     c->sharp_n = o->len > YR_SHARP_BYTES((uint32_t)c->w * c->h) ? 0 : c->sharp_n < YR_SHARP_FRAMES ? c->sharp_n + 1 : c->sharp_n;
     if (!hl) { c->busy++; yr_ltr_lost(&c->ltr, now); }   /* (too big for a frame: the cap failed) */
+    /* (a key frame whatever the rate: at the start it is a guess, 3000 kbit/s for a path of 1500) */
+    bool big = o->key || o->refresh || (uint64_t)(hl + o->len) * 8u >= (uint64_t)c->kbps * BIG_MS, keep = big || big_behind(c, now);
     uv_mutex_unlock(&h->lock);
     if (!hl || !media) return;
     memcpy(c->out + hl, o->data, o->len);
     if (getenv("YREMOTE_LAB_FRAME_LOG") && o->len > (size_t)atoi(getenv("YREMOTE_LAB_FRAME_LOG")))   /* (the lab: frames past N bytes) */
         fprintf(stderr, "frame %u: %zu bytes%s\n", frame, o->len, o->key ? " (key)" : "");
     c->frame++;
-    int rc = yr_node_send_frame(h->node, media, o->key, c->out, hl + o->len);
+    int rc = yr_node_send_frame(h->node, media, (o->key ? YR_SEND_KEY : 0) | (keep ? YR_SEND_KEEP : 0), c->out, hl + o->len);
     uv_mutex_lock(&h->lock);
     if (o->ltr) yr_ltr_seen(&c->ltr, frame, o->ltr_token);
     if (rc == NPF_OK) {
@@ -375,6 +386,7 @@ static void enc_out(void *u, const yr_venc_out *o) {
         c->sent[frame % SENT_RING].sent_us = yr_now_us();
         c->sent[frame % SENT_RING].frame = frame;
         c->sent[frame % SENT_RING].bytes = (uint32_t)(hl + o->len);
+        if (big) { c->big_frame = frame; c->big_us = c->sent[frame % SENT_RING].sent_us; }
         c->frames++;
         c->bytes += hl + o->len;
         h->vid_bytes += hl + o->len;
@@ -416,6 +428,29 @@ static bool path_full(const conn *c, uint64_t now) {
     if (yr_venc_drops() || f == c->frame || c->sent[f % SENT_RING].frame != f || c->sent[f % SENT_RING].sent_us >= now) return false;
     uint64_t age = (now - c->sent[f % SENT_RING].sent_us) / 1000u, ok = (uint64_t)(c->rtt_ms > 0 ? c->rtt_ms : 50) * 3 / 2 + FULL_MS;
     return age > ok && age < ok + FULL_FOR_MS;
+}
+
+/* how long the oldest frame the viewer has not said it got is out, over the round trip (the engine's lock) */
+static uint32_t behind_ms(const conn *c, uint64_t now) {
+    uint32_t f = c->got_frame + (c->got_bytes ? 1 : 0), i = f % SENT_RING;
+    if (f == c->frame || c->sent[i].frame != f || !c->sent[i].sent_us || c->sent[i].sent_us >= now) return 0;
+    uint64_t ms = (now - c->sent[i].sent_us) / 1000u, rtt = (uint64_t)(c->rtt_ms > 0 ? c->rtt_ms : 50);
+    return ms > rtt ? (uint32_t)(ms - rtt) : 0;
+}
+
+/* A key frame of 75 to 120 KB takes a path of 1.5 Mbit/s half a second and more. libnpf gave it up for its age
+ * (max_age_ms), half sent, and the small ones behind it too, and that asked for the next key frame: a connection that
+ * began on such a relay, or was left on one by its direct path, showed 0 to 1 fps for as long as it lasted, two times of
+ * three. So a large frame is kept, and those behind it until its queue is out (enc_out). The pictures do not wait for
+ * it: after 0.4 s without one a page scrolled too far for the encoder to follow, 40 to 50 KB again, and so on at 3 fps
+ * (one step each: 2 KB). Not without end: BIG_FOR_US, and none more behind BIG_FULL_MS (the engine's lock) */
+static bool big_behind(conn *c, uint64_t now) {
+    if (!c->big_us) return false;
+    uint32_t f = c->big_frame % SENT_RING;
+    bool out = c->sent[f].frame == c->big_frame && c->sent[f].sent_us;
+    if ((now < c->big_us || now - c->big_us < BIG_FOR_US) && (out || behind_ms(c, now) > BIG_LEFT_MS)) return true;
+    c->big_us = 0;
+    return false;
 }
 
 static void on_picture(void *u, void *image, uint64_t t_capture) {
@@ -508,7 +543,7 @@ static void on_picture(void *u, void *image, uint64_t t_capture) {
             if (now + gap / 4 < c->next_enc_us) go = false;
             else c->next_enc_us = (c->next_enc_us + gap > now ? c->next_enc_us : now) + gap;
         }
-        if (refresh_waits(c, now)) go = false;
+        if (refresh_waits(c, now) || (big_behind(c, now) && behind_ms(c, now) > BIG_FULL_MS)) go = false;
         if (go && path_full(c, now)) { go = false; c->full = true; c->over.out_skip++; }
         int mode = YR_ENC_NORMAL;
         if (go) {
@@ -763,8 +798,10 @@ static int on_main(void *u, const yr_msg *m) {
         yr_loss l;
         if (!yr_loss_get(m, &l)) break;
         c->losses++;
-        if (!yr_ltr_on_way(&c->ltr, l.last, now, c->srtt_ms * 1000ull + c->recover_bytes * 8000ull / (c->kbps ? c->kbps : 1000)))
+        if (!yr_ltr_on_way(&c->ltr, l.last, now, c->srtt_ms * 1000ull + c->recover_bytes * 8000ull / (c->kbps ? c->kbps : 1000))) {
             yr_ltr_lost(&c->ltr, now);
+            if ((int32_t)(l.last - c->big_frame) >= 0) c->big_us = 0;   /* (the large one will not come) */
+        }
         break;
     }
     case YR_MSG_KEY_REQ: yr_ltr_key_asked(&c->ltr); break;
@@ -1003,7 +1040,7 @@ static void on_audio(void *u, const float *pcm, int frames, uint64_t t_capture) 
         h->aud_packets++;
         h->aud_bytes += (uint64_t)nm * (YR_AUDIO_HEAD + (size_t)n);
         uv_mutex_unlock(&h->lock);
-        for (int i = 0; i < nm; i++) yr_node_send_frame(h->node, media[i], false, pkt, YR_AUDIO_HEAD + (size_t)n);
+        for (int i = 0; i < nm; i++) yr_node_send_frame(h->node, media[i], 0, pkt, YR_AUDIO_HEAD + (size_t)n);
     }
 }
 
@@ -1759,8 +1796,13 @@ static void path_left(conn *c, uint64_t now) {
     yr_lid_start(&c->lid, yr_rate_kbps(0, &t), now);
     c->drain_ping = c->path_new = true;
     c->path_at = 0;
-    if (!c->no_pic) c->enc_again = true;
-    c->so_again = false;   /* (its stream for the relay without waiting STREAM_EVERY_US) */
+    c->big_us = 0;
+    c->so_again = false;
+    if (c->no_pic) return;
+    c->enc_again = true;   /* (once, with the relay's colour: another key frame a second later was too much) */
+    c->ch_path = c->path;
+    c->ch_since = 0;
+    c->chroma = chroma_for(c);
 }
 
 /* with the engine's lock held, libnpf's answers got before it was taken (node.h: no libnpf call under a lock a hook
@@ -1814,6 +1856,8 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
         full = false;
         if (!c->path_at) sign = dropped_now = false;
     }
+    /* (the queue just drained: what was dropped of it may be counted only now, 827 -> 419 kbit/s for one congestion) */
+    if (yr_lid_after(&c->lid, now) && (!dropped_now || c->last_enc_us < c->lid.drain_until)) sign = dropped_now = false;
     if (full) sign = true;
     c->libnpf_dropped_seen = ms.frames_dropped;
     c->was_short = ms.capacity_short;
@@ -1828,6 +1872,7 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
         if (now >= c->cong_until) {
             c->cong_bw = c->bw_peak;
             c->cong_measured = c->path_new;   /* (what comes from now on is this path's) */
+            c->lid_out = false;
             fprintf(stderr, "yremote host: congestion (%s): libnpf's target %u kbit/s, its bottleneck %u, the viewer got %u\n",
                     ms.capacity_short ? "the path slower than the media" : dropped_now ? "frames dropped as too old" : "the path full",
                     ms.target_bytes_s / 125, ms.bw_bytes_s / 125, got);
@@ -1866,13 +1911,20 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
         yr_lid_sign(&c->lid, c->cong_measured && c->cap_seen ? c->cap_seen : c->path_new ? c->lid.kbps : ms.target_bytes_s / 125, got, least, now);
         c->path_new = false;
     }
-    uint32_t lid = yr_lid_tick(&c->lid, capk, measured, queue_ms, now);
+    bool had = c->lid.kbps != 0;
+    /* (the viewer has all that was sent: no queue, whatever the last round trips were. A frame of 25 KB takes a path of
+     * 1.5 Mbit/s 130 ms by itself, and at 2 fps of them the lid stayed at 365 kbit/s for good) */
+    uint32_t lid = yr_lid_tick(&c->lid, capk, measured, c->got_bytes && c->got_frame + 1 == c->frame ? 0 : queue_ms, now);
+    /* (grown up to what the path was found to carry: that is what it carries, also while libnpf goes on saying short; its
+     * target followed the little that was sent, from 527 down to 210 kbit/s on a path found to carry 1200, 2 fps) */
+    if (c->lid.kbps) c->lid_out = false;
+    else if (had) c->lid_out = true;
     /* (the refresh waits for the queue: at a low rate until it is out, or the encoder has saved up for the time without
      * pictures and puts out 190 KB, and as much again after it) */
     if (refresh_waits(c, now)) lid = c->lid.kbps / 4;
     if (c->lid.kbps && capk > c->lid.kbps) capk = c->lid.kbps;
     c->cap_kbps = capk;
-    uint32_t may = c->lid.kbps ? lid : now >= c->cong_until || measured ? capk : 0;
+    uint32_t may = c->lid.kbps ? lid : now >= c->cong_until || measured || c->lid_out ? capk : 0;
     if (may > t.max_kbps) may = t.max_kbps;
     if (may > k) k = may;
     if (getenv("YREMOTE_LAB_RATE_LOG"))   /* (the lab: the rate's inputs each tick) */
@@ -1983,6 +2035,7 @@ static void displays_check(yr_host *h, uint64_t now) {
 static void encoder_fit(yr_host *h, conn *c, uint64_t now) {
     uv_mutex_lock(&h->lock);
     bool due = c->live && !c->dead && h->src_running && c->display == h->src_display && h->src_w && h->src_h;
+    if (c->path_new && yr_lid_draining(&c->lid, now)) due = false;   /* (one encoder for the new path, when the queue is out) */
     bool stopped = yr_stall_tick(&c->stall, c->kbps, now) && due;
     uint32_t for_ms = stopped ? (uint32_t)((now - c->stall.given_us) / 1000u) : 0;
     bool again = due && c->enc_again && !yr_lid_draining(&c->lid, now);   /* (the queue is out: the key frame from a new one) */
@@ -2306,7 +2359,7 @@ static void stream_follow(yr_host *h, conn *c, uint64_t now) {
     bool stale = c->set && c->media && yr_stream_stale(c->so_path, c->so_fec, c->so_age, c->path, c->rtt_ms, clean, &fec, &age);
     if (!stale) c->so_since = 0;
     else if (!c->so_since) c->so_since = now;
-    bool go = stale && !c->media_was && now - c->so_since >= STREAM_STEADY_US && (!c->so_again || old);
+    bool go = stale && !c->media_was && (c->path_new || now - c->so_since >= STREAM_STEADY_US) && (!c->so_again || old);   /* (the path lost: before its key frame) */
     uv_mutex_unlock(&h->lock);
     if (was) yr_node_close_media(h->node, was);
     if (!go) return;
@@ -2493,7 +2546,7 @@ static void cursor_send(yr_host *h, uint32_t media, int kind) {
     cu.kind = YR_CUR_USE;
     cu.id = (uint32_t)kind;
     size_t n = yr_cursor_put(buf, sizeof buf, &cu);
-    if (n && media && yr_node_send_frame(h->node, media, true, buf, n) == NPF_OK) {
+    if (n && media && yr_node_send_frame(h->node, media, YR_SEND_KEY, buf, n) == NPF_OK) {
         uv_mutex_lock(&h->lock);
         h->cur_bytes += n;
         uv_mutex_unlock(&h->lock);

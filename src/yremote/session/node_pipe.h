@@ -19,7 +19,7 @@ void yr_npipe_end(yr_npipe *n, uint32_t service);
 int yr_npipe_open_media(yr_npipe *n, uint32_t session, uint32_t service, int tag, int prio, int max_age_ms, int fec,
                         int fec_ratio, uint32_t *media);
 int yr_npipe_open_channel(yr_npipe *n, uint32_t session, uint32_t service, int tag, int prio, uint32_t *channel);
-int yr_npipe_send_frame(yr_npipe *n, uint32_t media, bool key, const void *buf, size_t len);
+int yr_npipe_send_frame(yr_npipe *n, uint32_t media, int flags, const void *buf, size_t len);
 int yr_npipe_send(yr_npipe *n, uint32_t channel, const void *buf, size_t len);
 void yr_npipe_close_media(yr_npipe *n, uint32_t media);
 void yr_npipe_close_channel(yr_npipe *n, uint32_t channel);

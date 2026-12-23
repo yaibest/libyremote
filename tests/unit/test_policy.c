@@ -224,6 +224,7 @@ void test_policy_lid(void) {
     uint64_t ms = 1000u, t = 5000 * ms;
     yr_lid l = { 0 };
     CHECK_EQ(yr_lid_tick(&l, 13000, false, 0, t), 0);                       /* no congestion: nothing */
+    CHECK(!yr_lid_after(&l, t));
     yr_lid_sign(&l, 365, 1600, 0, t);                                /* 20 -> 2 Mbit/s, the first frames dropped */
     CHECK_EQ(l.kbps, 1400u);
     yr_lid_sign(&l, 100, 1000, 0, t += 250 * ms);                    /* the same queue's */
@@ -231,7 +232,7 @@ void test_policy_lid(void) {
     CHECK_EQ(yr_lid_tick(&l, 13000, false, 0, t += 1000 * ms), 700u);       /* draining: half */
     CHECK(yr_lid_draining(&l, t));
     yr_lid_drained(&l, t);                                        /* the ping's answer */
-    CHECK(!yr_lid_draining(&l, t));
+    CHECK(!yr_lid_draining(&l, t) && yr_lid_after(&l, t) && yr_lid_after(&l, t + 1200 * ms) && !yr_lid_after(&l, t + 1300 * ms));
     CHECK_EQ(yr_lid_tick(&l, 13000, false, 0, t), 1400u);
     uint32_t k = 0;
     for (int i = 0; i < 8; i++) k = yr_lid_tick(&l, 13000, false, 0, t += 250 * ms);

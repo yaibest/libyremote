@@ -21,7 +21,7 @@ enum {
     YR_NP_END,              /*   a service */
     YR_NP_OPEN_MEDIA,       /* = a session, b service, c tag, d max_age_ms, f1 prio (| YR_NP_SKIP_HOLES), f2 fec + 1, f3 fec ratio -> rc, a media */
     YR_NP_OPEN_CHANNEL,     /* = a session, b service, c tag, f1 prio -> rc, a channel */
-    YR_NP_SEND_FRAME,       /*   a media, f1 key, data */
+    YR_NP_SEND_FRAME,       /*   a media, f1 YR_SEND_*, data */
     YR_NP_SEND,             /*   a channel, data */
     YR_NP_CLOSE_MEDIA,      /*   a media */
     YR_NP_CLOSE_CHANNEL,    /*   a channel */
