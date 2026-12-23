@@ -104,6 +104,13 @@ void yr_downloads_dir(char *out, size_t cap) {
     yb_snprintf(out, cap, "%s\\Downloads", system && pub ? pub : u ? u : "C:\\Users\\Public");
 }
 
+void yr_media_dir(bool videos, char *out, size_t cap) {   /* (asked: they are often moved, into OneDrive) */
+    PWSTR w = NULL;
+    bool ok = SUCCEEDED(SHGetKnownFolderPath(videos ? &FOLDERID_Videos : &FOLDERID_Pictures, 0, NULL, &w)) && WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL) > 0;
+    CoTaskMemFree(w);
+    if (!ok) yb_snprintf(out, cap, "%s\\%s", getenv("USERPROFILE") ? getenv("USERPROFILE") : "C:\\Users\\Public", videos ? "Videos" : "Pictures");
+}
+
 static bool admin_sid(PSID s) {
     BYTE a[SECURITY_MAX_SID_SIZE], b[SECURITY_MAX_SID_SIZE];
     DWORD al = sizeof a, bl = sizeof b;

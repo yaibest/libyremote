@@ -62,6 +62,10 @@ enum {
     YR_MSG_PRIVACY = 82,     /* viewer -> host: u8 on; said again each YR_PV_BEAT_MS while it is wanted: a host that does
                               * not hear it for YR_PV_GONE_MS takes the screen off (a network gone, a viewer stuck) */
     YR_MSG_PRIVACY_STATE = 83, /* host -> viewer: u8 YR_PV_*, u8 why not (YR_PVW_*); when it changes */
+    YR_MSG_POWER = 84,       /* viewer -> host: u8 YR_PW_* (base/codec.h): restart it ... after YR_POWER_WAIT_S on its
+                              * screen; 0: no more */
+    YR_MSG_POWER_STATE = 85, /* host -> viewer: u8 which, u8 YR_PWS_*, u8 seconds left */
+    YR_MSG_RECORDING = 86,   /* viewer -> host: u8 it records what it sees (its word only: shown there, not relied on) */
     YR_MSG_TYPES_END = 96
 };
 
@@ -71,6 +75,10 @@ enum { YR_PV_OFF = 0, YR_PV_STARTING, YR_PV_ON, YR_PV_HOLE /* on, and that syste
 enum { YR_PVW_NONE = 0, YR_PVW_ENDED /* the person there ended it: not again in this connection */, YR_PVW_NOT_HERE /* that computer cannot */,
        YR_PVW_NOT_ALLOWED /* its system's permission is missing (macOS: Accessibility) */, YR_PVW_DENIED, YR_PVW_END };
 
+#define YR_POWER_WAIT_S 10   /* the person there may stop it in this time */
+enum { YR_PWS_COUNTING = 1, YR_PWS_DOING /* handed to its system */, YR_PWS_STOPPED /* by the person there, or by this viewer */,
+       YR_PWS_DENIED, YR_PWS_FAILED /* its system would not, or cannot */, YR_PWS_NOT_ALLOWED /* its system's permission is missing (macOS: Automation) */,
+       YR_PWS_BUSY /* another viewer's is under way */, YR_PWS_END };
 enum { YR_TOOL_OK = 0, YR_TOOL_DENIED = 1, YR_TOOL_LOCKED = 2, YR_TOOL_BUSY = 3, YR_TOOL_UNAVAILABLE = 4 };
 enum { YR_LOSS_PACKETS = 1, YR_LOSS_DECODE = 2, YR_LOSS_QUEUE = 3 };
 enum { YR_BYE_USER = 1, YR_BYE_HOST = 2, YR_BYE_REVOKED = 3, YR_BYE_VERSION = 4, YR_BYE_ERROR = 5, YR_BYE_UPDATE = 6 };
@@ -122,6 +130,8 @@ size_t yr_tool_answer_put(uint8_t *out, size_t cap, uint8_t tag, uint8_t why);
 bool yr_tool_answer_get(const yr_msg *m, uint8_t *tag, uint8_t *why);
 size_t yr_privacy_state_put(uint8_t *out, size_t cap, uint8_t state, uint8_t why);
 bool yr_privacy_state_get(const yr_msg *m, uint8_t *state, uint8_t *why);
+size_t yr_power_state_put(uint8_t *out, size_t cap, uint8_t what, uint8_t state, uint8_t secs);
+bool yr_power_state_get(const yr_msg *m, uint8_t *what, uint8_t *state, uint8_t *secs);
 size_t yr_u32_put(uint8_t *out, size_t cap, uint16_t type, uint32_t v);    /* CLIP_GET */
 bool yr_u32_get(const yr_msg *m, uint32_t *v);
 

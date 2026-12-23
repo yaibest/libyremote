@@ -73,6 +73,8 @@ typedef struct conn {
     uint64_t want_pv;               /* it wants the privacy screen: said then (YR_MSG_PRIVACY); 0 not */
     bool pv_over;                   /* the person here ended it: not again for this viewer's connection */
     uint8_t pv_told[2], pv_why;     /* the state said last; why not */
+    int ask_pw;                     /* YR_MSG_POWER's, and one more, for the tick; 0 none */
+    bool recs;                      /* it says it records */
     bool can_444;                   /* this viewer decodes the codec in 4:4:4 and an encoder here makes it */
     uint8_t neg_chroma, enc_chroma; /* the chroma negotiated at its start, and its encoder's */
     uint64_t since_us;              /* (the banner's) live since */
@@ -173,6 +175,11 @@ struct yr_host {
     bool pv_on;                     /* asked of the system */
     uint64_t pv_since;              /* it was up then */
     uint16_t pv_uid;                /* for this viewer */
+    const yr_power_ops *power;
+    int pw_what, pw_told, pw_stop;  /* a restart ... under way (lock): which; the seconds said; 1 stopped by the person here, 2 by its viewer */
+    uint16_t pw_uid;
+    uint64_t pw_at;
+    char pw_name[YR_NAME_MAX];
     /* sound (one Opus stream for every viewer granted it): started with the first, stopped after the last */
     uv_mutex_t aud_lock;            /* its starts and stops (taken before lock) */
     bool aud_running;
@@ -672,6 +679,16 @@ static int on_main(void *u, const yr_msg *m) {
     case YR_MSG_PRIVACY: {   /* (the tick does it: privacy_apply) */
         uint8_t on;
         if (yr_u8_get(m, &on)) c->want_pv = on ? now : 0;
+        break;
+    }
+    case YR_MSG_POWER: {   /* (power_apply) */
+        uint8_t w;
+        if (yr_u8_get(m, &w) && w < YR_PW_END) c->ask_pw = w + 1;
+        break;
+    }
+    case YR_MSG_RECORDING: {
+        uint8_t on;
+        if (yr_u8_get(m, &on)) c->recs = on != 0;
         break;
     }
     case YR_MSG_SAS:   /* (plans/11 T3's tools: only one who may control and reach the logon screen; the service's session process may send it) */
@@ -1229,6 +1246,7 @@ static void decide_run(void *arg) {
     if (yr_inject_sas_can()) wl.feat |= YR_FEAT_SAS;
     if (h->uh) wl.feat |= YR_FEAT_FS | YR_FEAT_TERM | YR_FEAT_FWD;
     if (h->pv->can()) wl.feat |= YR_FEAT_PRIVACY;
+    if (h->power->can()) wl.feat |= YR_FEAT_POWER;
     yb_snprintf(wl.proof, sizeof wl.proof, "%s", confirm);
     wl.chroma = c->chroma;
     wl.ndisplays = h->src->displays(h->src, wl.displays, YR_DISPLAYS_MAX);
@@ -1759,6 +1777,7 @@ static void privacy_apply(yr_host *h, uint64_t now, bool off) {
         else { c->pv_why = 0; if (!uid) { uid = c->uid; yr_name_clean(c->hello.name, strlen(c->hello.name), name, sizeof name); } continue; }
         c->want_pv = 0;   /* (told why; asked again by a new click) */
     }
+    if (h->pw_what) uid = 0;   /* (the last seconds before a restart are to be seen here) */
     uv_mutex_unlock(&h->lock);
     if (h->pv_on && h->pv_since == 0 && st == YR_PS_ON) h->pv_since = now;
     if (h->pv_on && (!uid || uid != h->pv_uid || why)) {   /* (another viewer has it now: its own line in the record) */
@@ -1806,9 +1825,89 @@ static void privacy_apply(yr_host *h, uint64_t now, bool off) {
     }
 }
 
+/* this computer restarted, shut down, its person logged out (tools.md "电源"): asked by a viewer that may, said on the mark
+ * for YR_POWER_WAIT_S, where the person stops it with one click; then the system's */
+static const yr_power_ops SYSTEM_POWER = { yr_power_can, yr_power_allowed, yr_power_do };
+static void power_apply(yr_host *h, uint64_t now) {
+    struct { uint32_t chan; uint8_t what, st, secs; } say[YR_HOST_CONNS + 1];
+    int n = 0, run = 0;
+    uint16_t uid = 0;
+    uint32_t chan = 0;
+    const char *stopped = NULL;
+    bool any = false;
+    uv_mutex_lock(&h->lock);
+    for (int i = 0; i < YR_HOST_CONNS; i++) any |= h->conns[i].ask_pw > 1;
+    if (!any && !h->pw_what) { uv_mutex_unlock(&h->lock); return; }
+    uv_mutex_unlock(&h->lock);
+    int allowed = any && h->power->can() ? h->power->allowed(false) : 0;   /* (asks the system: off the lock) */
+    uv_mutex_lock(&h->lock);
+    conn *by = NULL;
+    for (int i = 0; i < YR_HOST_CONNS; i++) {
+        conn *c = &h->conns[i];
+        if (h->pw_what && c->live && !c->dead && c->uid == h->pw_uid) by = c;
+    }
+    for (int i = 0; i < YR_HOST_CONNS; i++) {
+        conn *c = &h->conns[i];
+        int ask = c->ask_pw - 1;
+        c->ask_pw = 0;
+        if (ask < 0 || (ask && !any) || !c->live || c->dead || !c->chan) continue;
+        if (!ask) { if (by == c) h->pw_stop = 2; continue; }
+        uint8_t st = !(c->grant & YR_PERM_POWER) ? YR_PWS_DENIED : !h->power->can() ? YR_PWS_FAILED : h->pw_what ? YR_PWS_BUSY : allowed != 1 ? YR_PWS_NOT_ALLOWED : 0;
+        if (st) { say[n].chan = c->chan; say[n].what = (uint8_t)ask; say[n].st = st; say[n++].secs = 0; continue; }
+        h->pw_what = ask;
+        h->pw_uid = c->uid;
+        h->pw_at = now + YR_POWER_WAIT_S * 1000000u;
+        h->pw_told = -1;
+        h->pw_stop = 0;
+        yr_name_clean(c->hello.name, strlen(c->hello.name), h->pw_name, sizeof h->pw_name);
+        by = c;
+    }
+    int what = h->pw_what;
+    if (what) {
+        uid = h->pw_uid;
+        chan = by ? by->chan : 0;   /* (gone meanwhile: it was asked for, and is done all the same) */
+        int left = now >= h->pw_at ? 0 : (int)((h->pw_at - now + 999999u) / 1000000u);
+        if (by && !(by->grant & YR_PERM_POWER)) h->pw_stop = 1;
+        if (h->pw_stop) {
+            stopped = h->pw_stop == 1 ? "stopped here" : "taken back";
+            if (chan) { say[n].chan = chan; say[n].what = (uint8_t)what; say[n].st = YR_PWS_STOPPED; say[n++].secs = 0; }
+            h->pw_what = 0;
+        } else if (!left) { run = what; h->pw_what = 0; }
+        else if (left != h->pw_told) {
+            h->pw_told = left;
+            h->who_at = 0;   /* (the mark: now) */
+            if (chan) { say[n].chan = chan; say[n].what = (uint8_t)what; say[n].st = YR_PWS_COUNTING; say[n++].secs = (uint8_t)left; }
+        }
+        if (!h->pw_what) h->who_at = 0;
+    }
+    uv_mutex_unlock(&h->lock);
+    if (run || stopped) {
+        static const char *const W[YR_PW_END] = { "", "restart", "shutdown", "logout" };
+        yr_rec e = { .kind = YR_REC_POWER };
+        yb_snprintf(e.what, sizeof e.what, "%s", W[what]);
+        if (stopped) yb_snprintf(e.why, sizeof e.why, "%s", stopped);
+        else if (h->power->run(run)) yb_snprintf(e.why, sizeof e.why, "failed");
+        else if (run != YR_PW_SHUTDOWN) yr_host_set_bye(h, YR_BYE_UPDATE);   /* (this process is about to be ended: they come back) */
+        record_of(h, uid, &e);
+        if (run && chan) { say[n].chan = chan; say[n].what = (uint8_t)run; say[n].st = e.why[0] ? YR_PWS_FAILED : YR_PWS_DOING; say[n++].secs = 0; }
+    }
+    for (int i = 0; i < n; i++) {
+        uint8_t b[16];
+        yr_node_send(h->node, say[i].chan, b, yr_power_state_put(b, sizeof b, say[i].what, say[i].st, say[i].secs));
+    }
+}
+
 /* who is here, told when it changes and on the screen; every second (off: hidden, the host closes) */
+#define MARK_POWER (-8)             /* the mark's button that stops a restart */
 #define MARK_LEFT (-7)              /* the mark's row of the terminals left (no viewer's handle is below 0) */
 static void mark_act(void *u, int id, unsigned perms) {
+    if (id == MARK_POWER) {
+        yr_host *h = u;
+        uv_mutex_lock(&h->lock);
+        if (h->pw_what) h->pw_stop = 1;
+        uv_mutex_unlock(&h->lock);
+        return;
+    }
     if (id == MARK_LEFT) { yr_uhost_put(((yr_host *)u)->uh, YR_UP_END_LEFT, YR_TAG_TERM, 0, NULL, 0); return; }
     if (perms) yr_host_revoke(u, id, perms);
     else yr_host_drop(u, id);
@@ -1829,10 +1928,13 @@ static void who_apply(yr_host *h, uint64_t now, bool off) {
     if (h->cfg.mark) {
         yr_mark_view v;
         uv_mutex_lock(&h->lock);
-        int left = h->terms_left;
+        int left = h->terms_left, what = h->pw_what, secs = h->pw_told;
+        char nm[YR_NAME_MAX];
+        yb_snprintf(nm, sizeof nm, "%s", h->pw_name[0] ? h->pw_name : "?");
         uv_mutex_unlock(&h->lock);
-        if (n || left) yr_host_mark_view(w, n, left, MARK_LEFT, h->zh, &v);
-        yr_mark_set(n || left ? &v : NULL, mark_act, h);
+        if (what) yr_host_mark_power(nm, what, secs, MARK_POWER, h->zh, &v);
+        else if (n || left) yr_host_mark_view(w, n, left, MARK_LEFT, h->zh, &v);
+        yr_mark_set(what || n || left ? &v : NULL, mark_act, h);
     }
 }
 
@@ -1849,6 +1951,7 @@ static void tick_run(void *arg) {
         source_apply(h);
         audio_apply(h);
         mute_apply(h, false);
+        power_apply(h, now);
         privacy_apply(h, now, false);
         who_apply(h, now, false);
         for (int i = 0; i < YR_HOST_CONNS; i++) {
@@ -1905,6 +2008,7 @@ yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap) {
     yr_host *h = yb_calloc(1, sizeof *h);
     h->cfg = *c;
     h->pv = c->privacy ? c->privacy : &SYSTEM_PRIVACY;
+    h->power = c->power ? c->power : &SYSTEM_POWER;
     h->src = c->source;
     uv_mutex_init(&h->lock);
     uv_mutex_init(&h->src_lock);
@@ -2118,6 +2222,7 @@ int yr_host_viewers(yr_host *h, yr_host_viewer *out, int max) {
         v->way = c->way;
         v->mute = c->want_mute;
         v->lock = c->want_lock;
+        v->rec = c->recs;
         v->since = c->since;
         v->seconds = c->since_us && now > c->since_us ? (int)((now - c->since_us) / 1000000u) : 0;
     }
@@ -2187,5 +2292,5 @@ void yr_host_revoke(yr_host *h, int slot, unsigned perms) {
 }
 
 unsigned yr_host_tools(void) {
-    return (yr_ident_get()->user_host ? YR_PERM_FS | YR_PERM_TERM | YR_PERM_FWD : 0) | (yr_privacy_can() ? YR_PERM_PRIVACY : 0) | YR_PERM_POWER;
+    return (yr_ident_get()->user_host ? YR_PERM_FS | YR_PERM_TERM | YR_PERM_FWD : 0) | (yr_privacy_can() ? YR_PERM_PRIVACY : 0) | (yr_power_can() ? YR_PERM_POWER : 0);
 }

@@ -16,6 +16,8 @@ static int on_msg(void *u, const yr_msg *m) {
     return 0;
 }
 
+static int resets(void *u, const yr_msg *m) { (void)m; yr_msg_reader_free(u); yr_msg_reader_init(u); return 0; }
+
 void test_proto_msg_reader(void) {
     uint8_t buf[256];
     size_t a = yr_ping_put(buf, sizeof buf, YR_MSG_PING, 42);
@@ -43,6 +45,10 @@ void test_proto_msg_reader(void) {
     yr_msg_reader_free(&r);
     free(big);
     free(body);
+    /* emptied by its own reader (it is not to be): over, nothing read past the end */
+    yr_msg_reader_init(&r);
+    CHECK_EQ(yr_msg_feed(&r, buf, a + b, resets, &r), -1);
+    yr_msg_reader_free(&r);
 }
 
 static bool one(const uint8_t *buf, size_t n, yr_msg *m) {
@@ -69,6 +75,12 @@ void test_proto_msg_bodies(void) {
     CHECK(one(buf, yr_privacy_state_put(buf, sizeof buf, YR_PV_HOLE, YR_PVW_NONE), &m) && yr_privacy_state_get(&m, &ps, &pw) && ps == YR_PV_HOLE && !pw);
     CHECK(one(buf, yr_privacy_state_put(buf, sizeof buf, YR_PV_END, YR_PVW_NONE), &m) && !yr_privacy_state_get(&m, &ps, &pw));
     CHECK(one(buf, yr_privacy_state_put(buf, sizeof buf, YR_PV_OFF, YR_PVW_END), &m) && !yr_privacy_state_get(&m, &ps, &pw));
+    uint8_t pn;
+    CHECK(one(buf, yr_power_state_put(buf, sizeof buf, YR_PW_RESTART, YR_PWS_COUNTING, 9), &m) && yr_power_state_get(&m, &ps, &pw, &pn) && ps == YR_PW_RESTART && pw == YR_PWS_COUNTING && pn == 9);
+    m.len -= 1;
+    CHECK(!yr_power_state_get(&m, &ps, &pw, &pn));
+    CHECK(one(buf, yr_power_state_put(buf, sizeof buf, YR_PW_END, YR_PWS_COUNTING, 9), &m) && !yr_power_state_get(&m, &ps, &pw, &pn));
+    CHECK(one(buf, yr_power_state_put(buf, sizeof buf, YR_PW_LOGOUT, YR_PWS_END, 0), &m) && !yr_power_state_get(&m, &ps, &pw, &pn));
     static yr_frame_acks fa, fb;
     fa.stream = 1; fa.n = 3;
     for (int i = 0; i < 3; i++) { fa.a[i].frame = (uint32_t)(10 + i); fa.a[i].ms = (uint32_t)(1000 + i); }

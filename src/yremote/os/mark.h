@@ -18,6 +18,7 @@ typedef struct {
     char line[256];                 /* the bar's words */
     char end[32];                   /* the button that ends one */
     char hint[128];                 /* under the lists */
+    bool open;                      /* the list shown, whatever was clicked */
     int n;
     struct {
         int id;

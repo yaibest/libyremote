@@ -68,6 +68,7 @@ struct yr_viewer {
     yr_display disp[YR_DISPLAYS_MAX];
     int ndisp, disp_cur;
     uint32_t disp_gen;               /* bumped at each list the host sends */
+    bool bye_again;                  /* the host goes and comes back (YR_BYE_UPDATE): asked again after this read */
     bool disp_tell;                  /* a new list: hooks.displays to be called (outside the lock) */
     uint8_t disp_id;
     bool paused;
@@ -117,6 +118,15 @@ struct yr_viewer {
     bool pv_want;                    /* the privacy screen wanted; said again at pv_at (lock) */
     uint64_t pv_at;
     uint8_t pv_state, pv_why;        /* as the host said last (lock) */
+    /* a restart asked for (lock): which, as the host said last */
+    int pw_what;
+    uint8_t pw_state, pw_secs;
+    uv_mutex_t mv_lock;              /* movie: held by a frame's handing over, a start, a look (taken with no other lock) */
+    yr_movie *movie;
+    bool rec;                        /* it goes on (lock); told to the host's channel rec_told */
+    uint32_t rec_told;
+    uint64_t rec_key_at;             /* asked for a key frame then */
+    uint16_t held_w, held_h;         /* the size asked for while it goes on */
     yr_fwd *fw;                      /* its forwarded ports (session/fwd.h), made with the first rule (lock) */
     uint32_t fwd;                    /* their channel (lock) */
     uint8_t fwd_no;
@@ -179,6 +189,11 @@ static size_t hello_json(yr_viewer *v, char *out, size_t cap, const char *proof_
     h.feat = getenv("YREMOTE_NO_FILES_Z") ? 0 : YR_FEAT_FILES_Z;   /* (YREMOTE_NO_FILES_Z: the lab's A/B) */
     h.no_pic = v->cfg.no_pic;
     h.ndecode = v->cfg.no_pic ? 0 : yr_vdec_caps(h.decode, YR_DECODE_MAX);
+    if (getenv("YREMOTE_TEST_H264")) {   /* (the lab: as a computer that decodes nothing newer) */
+        int n = 0;
+        for (int i = 0; i < h.ndecode; i++) if (h.decode[i].codec == YR_CODEC_H264) h.decode[n++] = h.decode[i];
+        h.ndecode = n;
+    }
     h.screen_w = v->cfg.screen_w;
     h.screen_h = v->cfg.screen_h;
     h.scale = v->cfg.scale > 0 ? v->cfg.scale : 1;
@@ -417,8 +432,8 @@ static int on_main(void *u, const yr_msg *m) {
     if (m->type == YR_MSG_PING && yr_ping_get(m, &t)) send_main(v, buf, yr_ping_put(buf, sizeof buf, YR_MSG_PONG, t));
     uint8_t reason = 0;
     if (m->type == YR_MSG_BYE && yr_u8_get(m, &reason) && reason == YR_BYE_UPDATE) {
-        service_reset(v);
-        reask_later(v, "the host is updating");
+        v->bye_again = true;   /* (the reader is in use here: reset once it is done, hook_channel_data) */
+        return 0;
     } else if (m->type == YR_MSG_BYE) set_state(v, YR_VS_CLOSED, "the host ended it");
     if (m->type == YR_MSG_DISPLAYS) {   /* (the host's displays changed: the one shown found again by its id, as the host does;
                                          * on_main runs under v->lock: the hook is told after it, in hook_channel_data) */
@@ -448,6 +463,13 @@ static int on_main(void *u, const yr_msg *m) {
         v->pv_why = pwhy;
         if (pst == YR_PV_OFF && pwhy) v->pv_want = false;   /* (it said why not: a new click asks again) */
         v->perms_tell = true;   /* (the interface looks again) */
+    }
+    uint8_t pwt, pws, pwl;
+    if (yr_power_state_get(m, &pwt, &pws, &pwl)) {
+        v->pw_what = pwt;
+        v->pw_state = pws;
+        v->pw_secs = pwl;
+        v->perms_tell = true;
     }
     uint8_t tag, no;
     if (yr_tool_answer_get(m, &tag, &no) && no && (tag == YR_TAG_FS || tag == YR_TAG_TERM || tag == YR_TAG_FWD)) { *(tag == YR_TAG_FS ? &v->fs_no : tag == YR_TAG_TERM ? &v->term_no : &v->fwd_no) = no; tool_ev(v, 0); }
@@ -623,8 +645,21 @@ static void tools_run(yr_viewer *v) {
     bool pv = live && v->pv_want && now >= v->pv_at;
     if (pv) v->pv_at = now + YR_PV_BEAT_MS * 1000u;
     if (!live) v->pv_state = YR_PV_OFF;
+    bool rec_tell = live && (v->rec ? v->rec_told != chan : v->rec_told == chan && chan), rec = v->rec;
+    if (rec_tell) v->rec_told = rec ? chan : 0;
+    bool rec_key = live && rec && now >= v->rec_key_at;
     uv_mutex_unlock(&v->lock);
     if (pv) yr_node_send(v->node, chan, buf, yr_u8_put(buf, sizeof buf, YR_MSG_PRIVACY, 1));
+    if (rec_tell) yr_node_send(v->node, chan, buf, yr_u8_put(buf, sizeof buf, YR_MSG_RECORDING, rec));
+    if (rec_key) {   /* (a recording begins with a picture that stands alone: asked for till one came) */
+        uv_mutex_lock(&v->mv_lock);
+        bool k = v->movie && yr_movie_wants_key(v->movie);
+        uv_mutex_unlock(&v->mv_lock);
+        uv_mutex_lock(&v->lock);
+        v->rec_key_at = now + (k ? 2000000u : 500000u);
+        uv_mutex_unlock(&v->lock);
+        if (k) yr_node_send(v->node, chan, buf, yr_u8_put(buf, sizeof buf, YR_MSG_KEY_REQ, 0));
+    }
     if (fw && fwd_no) yr_fwd_refused(fw, fwd_no);
     if (fw && live && !fwd && now >= fwd_ask_at && yr_fwd_wants(fw)) {
         uv_mutex_lock(&v->lock);
@@ -706,6 +741,11 @@ static void hook_channel_data(void *u, uint32_t channel, const void *buf, size_t
         v->last_rx_us = yr_now_us();
         if (v->stalled) { v->stalled = false; if (v->state == YR_VS_CONNECTING && v->chan) set_state(v, YR_VS_LIVE, NULL); }
         if (yr_msg_feed(&v->main_rd, buf, len, on_main, v) < 0) set_state(v, YR_VS_CLOSED, "bad messages");
+        if (v->bye_again) {
+            v->bye_again = false;
+            service_reset(v);
+            reask_later(v, "the host is updating");
+        }
     }
     bool tell = v->disp_tell;
     v->disp_tell = false;
@@ -865,7 +905,7 @@ static void dec_run(void *arg) {
             if (session && yr_node_session(v->node, session, &si)) { yr_xfer_rtt(v->xfer, si.rtt_ms); if (fw) yr_fwd_rtt(fw, si.rtt_ms); }
         }
         uv_mutex_lock(&v->lock);
-        while (!v->stop && !v->queue.n && !v->tool_kick && !((v->files || v->fwd) && yr_now_us() - rtt_at >= 250000u) && yr_now_us() - t < (v->pv_want ? 250000u : 1000000u)) {   /* (a still
+        while (!v->stop && !v->queue.n && !v->tool_kick && !((v->files || v->fwd) && yr_now_us() - rtt_at >= 250000u) && yr_now_us() - t < (v->pv_want || v->rec ? 250000u : 1000000u)) {   /* (a still
             * picture, or none: the round trip is told all the same, or files stay at the rate they began with; and a channel
             * asked for and not there is asked for again: tools_run once a second) */
             uint64_t now = yr_now_us();
@@ -982,6 +1022,11 @@ static void dec_run(void *arg) {
             if (v->cfg.hooks.picture) v->cfg.hooks.picture(v->cfg.hooks.u, &pic, &m);
             else yr_vdec_release(&pic);
         }
+        if (r >= 0) {   /* (recorded: what the decoder took, so what a player will take too) */
+            uv_mutex_lock(&v->mv_lock);
+            if (v->movie) { yr_movie_give(v->movie, b); b.p = NULL; }
+            uv_mutex_unlock(&v->mv_lock);
+        }
         free(b.p);
     }
     yr_vdec_close(dec);
@@ -1000,6 +1045,7 @@ yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap) {
     v->cfg.name = v->name;
     uv_mutex_init(&v->lock);
     uv_mutex_init(&v->hold_lock);
+    uv_mutex_init(&v->mv_lock);
     uv_cond_init(&v->cv);
     yr_ring_init(&v->queue, YR_DECODE_QUEUE, 32u << 20);
     yr_msg_reader_init(&v->main_rd);
@@ -1048,6 +1094,8 @@ void yr_viewer_close(yr_viewer *v) {
     uv_cond_signal(&v->cv);
     uv_mutex_unlock(&v->lock);
     uv_thread_join(&v->dec_thread);
+    yr_movie_free(v->movie);   /* (its file finished: the table written) */
+    v->movie = NULL;
     if (v->node && v->chan) {
         uint8_t buf[16];
         yr_termc_end(v->termc, 0);   /* (every one; the host hangs them up before it hears the goodbye) */
@@ -1150,6 +1198,59 @@ bool yr_viewer_privacy_get(yr_viewer *v, uint8_t *state, uint8_t *why) {
     return on;
 }
 
+void yr_viewer_power(yr_viewer *v, int what) {
+    uint8_t buf[16];
+    uv_mutex_lock(&v->lock);
+    uint32_t ch = v->state == YR_VS_LIVE ? v->chan : 0;
+    if (what && ch) { v->pw_what = what; v->pw_state = v->pw_secs = 0; }
+    uv_mutex_unlock(&v->lock);
+    if (ch) yr_node_send(v->node, ch, buf, yr_u8_put(buf, sizeof buf, YR_MSG_POWER, (uint8_t)what));
+}
+int yr_viewer_power_get(yr_viewer *v, uint8_t *state, uint8_t *secs) {
+    uv_mutex_lock(&v->lock);
+    int w = v->pw_what;
+    *state = v->pw_state;
+    *secs = v->pw_secs;
+    uv_mutex_unlock(&v->lock);
+    return w;
+}
+
+bool yr_viewer_movie(yr_viewer *v, const char *dir, const char *name) {
+    yr_movie_looks l;
+    yr_movie *old = NULL;
+    uv_mutex_lock(&v->mv_lock);
+    bool on = false;
+    if (v->movie) { yr_movie_look(v->movie, &l); on = l.state == YR_MV_WAITING || l.state == YR_MV_ON; }
+    if (!dir && v->movie) yr_movie_stop(v->movie);
+    if (dir && !on) { old = v->movie; v->movie = yr_movie_start(dir, name); }
+    bool ok = !dir || v->movie;
+    uv_mutex_unlock(&v->mv_lock);
+    yr_movie_free(old);   /* (one that ended: at most its last writes) */
+    uv_mutex_lock(&v->lock);
+    bool was = v->rec;
+    v->rec = dir && ok;
+    if (v->rec && !was) { v->held_w = v->want_w; v->held_h = v->want_h; v->rec_key_at = 0; }
+    tool_ev(v, 0);
+    uv_mutex_unlock(&v->lock);
+    if (was != (dir && ok)) view_send(v);
+    return ok;
+}
+bool yr_viewer_movie_look(yr_viewer *v, yr_movie_looks *l) {
+    uv_mutex_lock(&v->mv_lock);
+    bool any = v->movie != NULL;
+    if (any) yr_movie_look(v->movie, l);
+    uv_mutex_unlock(&v->mv_lock);
+    if (any && l->state == YR_MV_FAILED) {   /* (it ended by itself: the host told, the size let go) */
+        uv_mutex_lock(&v->lock);
+        bool was = v->rec;
+        v->rec = false;
+        if (was) tool_ev(v, 0);
+        uv_mutex_unlock(&v->lock);
+        if (was) view_send(v);
+    }
+    return any;
+}
+
 void yr_viewer_volume(yr_viewer *v, float gain) { v->volume = gain < 0 ? 0 : gain > 1 ? 1 : gain; }
 
 bool yr_viewer_scroll_hint(yr_viewer *v, yr_scroll_hint *out) {
@@ -1171,7 +1272,7 @@ int yr_viewer_displays(yr_viewer *v, yr_display *out, int max, int *current) {
 
 static void view_send(yr_viewer *v) {
     uv_mutex_lock(&v->lock);
-    yr_view vw = { (uint8_t)v->disp_cur, v->want_w, v->want_h, v->mode, true, v->paused,
+    yr_view vw = { (uint8_t)v->disp_cur, v->rec ? v->held_w : v->want_w, v->rec ? v->held_h : v->want_h, v->mode, true, v->paused && !v->rec,
                    v->ask.cap_kbps, v->ask.fps, v->ask.chroma, v->ask.mute, v->ask.lock };
     uv_mutex_unlock(&v->lock);
     yr_viewer_view(v, &vw);
@@ -1190,6 +1291,7 @@ void yr_viewer_size(yr_viewer *v, uint16_t w, uint16_t h) {
     bool same = v->want_w == w && v->want_h == h;
     v->want_w = w;
     v->want_h = h;
+    if (v->rec) same = true;   /* (said when the recording ends) */
     uv_mutex_unlock(&v->lock);
     if (!same) view_send(v);
 }

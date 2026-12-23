@@ -55,6 +55,7 @@ int unit_failures, unit_checks;
     X(viewer_local_fs)    \
     X(session_relay)      \
     X(relay_viewers)      \
+    X(proto_mp4)          \
     X(proto_record)       \
     X(session_records)    \
     VIDEO(X)

@@ -16,6 +16,7 @@
 #include "yremote/session/node.h"
 #include "yremote/session/xfer.h"
 #include "yremote/session/fwd.h"
+#include "yremote/viewer/movie.h"
 #include "yremote/viewer/termc.h"
 
 #include <stdbool.h>
@@ -106,6 +107,16 @@ void yr_viewer_sas(yr_viewer *v);
  * is said not to be or the host says why not. get: wanted; its state as the host said; why it is off */
 void yr_viewer_privacy(yr_viewer *v, bool on);
 bool yr_viewer_privacy_get(yr_viewer *v, uint8_t *state, uint8_t *why);
+/* the computer over there restarted, shut down, its person logged out (YR_PW_*, base/codec.h; YR_PERM_POWER): its screen says so for
+ * YR_POWER_WAIT_S first. YR_PW_NONE: the one asked for not done after all. get: the last one asked for and how it stands
+ * (YR_PWS_*, proto/msg.h; 0 nothing said yet), the seconds left */
+void yr_viewer_power(yr_viewer *v, int what);
+int yr_viewer_power_get(yr_viewer *v, uint8_t *state, uint8_t *secs);
+/* what comes recorded into files in folder dir, named after name (movie.h), over a broken connection too, until dir is
+ * NULL. The picture keeps its size meanwhile (yr_viewer_size) and comes though nobody looks (yr_viewer_pause). The host is
+ * told, and shows it. look: false when there was none */
+bool yr_viewer_movie(yr_viewer *v, const char *dir, const char *name);
+bool yr_viewer_movie_look(yr_viewer *v, yr_movie_looks *l);
 /* not in front: the host stops the picture, keeping this display (app.md "同时连多台") */
 void yr_viewer_pause(yr_viewer *v, bool pause);
 /* a viewer opened without a picture (cfg.no_pic) wants one from now on: the host is asked again over the same session, and

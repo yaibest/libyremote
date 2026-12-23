@@ -120,6 +120,7 @@ size_t yr_who_write(const yr_who *w, int n, char *out, size_t cap) {
         yyjson_mut_obj_add_int(d, o, "way", w[i].way);
         yyjson_mut_obj_add_bool(d, o, "mute", w[i].mute);
         yyjson_mut_obj_add_bool(d, o, "lock", w[i].lock);
+        if (w[i].rec) yyjson_mut_obj_add_bool(d, o, "rec", true);
         if (w[i].terms) yyjson_mut_obj_add_int(d, o, "terms", w[i].terms);
         yyjson_mut_obj_add_sint(d, o, "since", w[i].since);
         yyjson_mut_arr_append(a, o);
@@ -144,6 +145,7 @@ int yr_who_parse(const char *json, size_t len, int64_t now, yr_who *w, int max) 
         x->way = (int)num(o, "way", 255);
         x->mute = yyjson_get_bool(yyjson_obj_get(o, "mute"));
         x->lock = yyjson_get_bool(yyjson_obj_get(o, "lock"));
+        x->rec = yyjson_get_bool(yyjson_obj_get(o, "rec"));
         x->terms = (int)num(o, "terms", 1000);
         x->since = num(o, "since", (int64_t)1 << 40);
         x->seconds = x->since && now > x->since && now - x->since < 86400 * 365 ? (int)(now - x->since) : 0;

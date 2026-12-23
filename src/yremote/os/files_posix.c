@@ -74,6 +74,16 @@ void yr_downloads_dir(char *out, size_t cap) {
     yb_snprintf(out, cap, "%s/Downloads", h && *h ? h : "/tmp");
 }
 
+void yr_media_dir(bool videos, char *out, size_t cap) {
+    const char *h = getenv("HOME");
+#ifdef __APPLE__
+    const char *v = "Movies";
+#else
+    const char *v = "Videos";
+#endif
+    yb_snprintf(out, cap, "%s/%s", h && *h ? h : "/tmp", videos ? v : "Pictures");
+}
+
 bool yr_dir_is_system_locked(const char *path) {
     struct stat st;
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == 0 && !(st.st_mode & (S_IWGRP | S_IWOTH));

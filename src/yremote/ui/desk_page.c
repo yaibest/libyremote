@@ -41,9 +41,9 @@ static void paint_demo(cui_ctx *ui, cui_rect r, void *u) {
 }
 
 
-static cui_color tone(int t) {   /* a state's dot: 0 none, 1 good, 2 a warning, 3 off */
+static cui_color tone(int t) {   /* a state's dot: 0 none, 1 good, 2 a warning, 3 off, 4 recording */
     const kit_palette *p = kit_pal();
-    return t == 1 ? kit_c(p->git[KIT_GIT_ADDED]) : t == 2 ? kit_c(p->warning) : t == 3 ? kit_c(p->text_dim) : CUI_RGBA(0);
+    return t == 1 ? kit_c(p->git[KIT_GIT_ADDED]) : t == 2 ? kit_c(p->warning) : t == 3 ? kit_c(p->text_dim) : t == 4 ? kit_c(p->error) : CUI_RGBA(0);
 }
 
 typedef struct { int tone; } dot_paint;
@@ -541,7 +541,28 @@ static void cc_tools(cui_ctx *ui, yr_desk_conn *c) {
         if (cui_app_file_dialog(D->host.app, &(cui_file_dialog_opts){ .kind = CUI_FILE_OPEN, .title = YRD_S(YRD_choose_file) }, path, sizeof path))
             yr_viewer_send_file(c->v, path);
     }
+    if (D->host.features & YR_DESK_F_RECORD) {
+        double s = 0;
+        bool on = yr_desk_recording(c, &s);
+        char len[32] = "";
+        if (on) kit_duration_text(len, sizeof len, (int)s);
+        if (kit_menu_item(ui, YRD_S(YRD_shot), .icon = CUI_ICON_CAMERA, .disabled = c->page != YR_DTAB_PIC)) { cui_popover_close(ui, "cc"); yr_desk_shot(D, D->front); }
+        if (kit_menu_item(ui, YRD_S(on ? YRD_rec_stop : YRD_rec), .icon = CUI_ICON_VIDEO, .shortcut = on ? len : NULL, .disabled = c->vc.no_pic)) { cui_popover_close(ui, "cc"); yr_desk_record(D, D->front); }
+    }
+    if (D->host.features & YR_DESK_F_POWER) {
+        bool may = (feat & YR_FEAT_POWER) && (c->grant & YR_PERM_POWER);
+        static const struct { int what, name; const char *icon; } P[] = { { YR_PW_RESTART, YRD_pw_restart_m, CUI_ICON_ROTATE_CCW },
+            { YR_PW_SHUTDOWN, YRD_pw_shutdown_m, CUI_ICON_CIRCLE_X }, { YR_PW_LOGOUT, YRD_pw_logout_m, CUI_ICON_LOG_OUT } };
+        kit_menu_separator(ui);
+        for (int i = 0; i < 3; i++)
+            if (kit_menu_item(ui, YRD_S(P[i].name), .icon = P[i].icon, .disabled = !may, .shortcut = may || i ? NULL : YRD_S(feat & YR_FEAT_POWER ? YRD_not_granted : YRD_sec_cannot))) {
+                cui_popover_close(ui, "cc");
+                D->power_ask = P[i].what;
+                D->power_open = true;
+            }
+    }
     if (c->view.control) {
+        kit_menu_separator(ui);
         if (kit_menu_item(ui, YRD_S(YRD_view_only), .checked = c->view.view_only)) c->view.view_only = true;
         if (kit_menu_item(ui, YRD_S(YRD_control), .checked = !c->view.view_only)) c->view.view_only = false;
         static const int kn[YR_KM_PRESETS] = { YRD_km_physical, YRD_km_auto, YRD_km_ctrl_cmd, YRD_km_alt_cmd };
@@ -762,6 +783,22 @@ static void tabbar(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_stats *st, floa
                 }
             }
         }
+        double rs = 0;
+        if (yr_desk_recording(c, &rs)) {   /* (a recording goes on: how long; a click ends it) */
+            char len[32], t[64];
+            kit_duration_text(len, sizeof len, (int)rs);
+            YRD_F(t, sizeof t, YRD_rec_chip, KIT_TS("time", len));
+            cui_gap(ui, 6);
+            if (chip(ui, "rec-chip", t, 4, 140).clicked) yr_desk_record(D, D->front);
+            cui_gap(ui, 4);
+        }
+        static int test_keep;   /* (tests: YREMOTE_TEST_KEEP=shot|rec|power, once live) */
+        const char *keep = getenv("YREMOTE_TEST_KEEP");
+        if (keep && c->state == YR_VS_LIVE && ++test_keep == 60) {
+            if (strstr(keep, "shot")) yr_desk_shot(D, D->front);
+            if (strstr(keep, "rec")) yr_desk_record(D, D->front);
+            if (strstr(keep, "power")) { D->power_ask = YR_PW_RESTART; D->power_open = true; }
+        }
         /* the security card (T5): green when what that computer can do is on */
         if (c->state == YR_VS_LIVE && c->v) {
             yr_view_ask a;
@@ -871,6 +908,7 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
         sh = h - BAR_H - 1;
     }
     ports_dialog(ui, c);
+    yr_desk_keep_frame(ui, D);
     c->view.dim = c->state != YR_VS_LIVE;
     c->view.ring = kit_c(kit_pal()->accent);
     /* the keyboard's hint: a while after the picture takes the keys */
@@ -936,6 +974,7 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
         if (c->state != YR_VS_LIVE) {   /* (connecting, asking, reconnecting, ended: a card over the last picture) */
             cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
                 const char *sub = c->state == YR_VS_CONNECTING ? (c->was_live ? YRD_S(YRD_reconnect_body) : YRD_S(YRD_connecting_body)) : yr_desk_why_text(c->why);
+                if (yr_desk_power_text(c, now)) sub = yr_desk_power_text(c, now);
                 over_card(ui, yr_desk_state_text(c), sub, -1, 1);
                 if (c->state == YR_VS_CLOSED || c->state == YR_VS_REFUSED) {
                     cui_gap(ui, 10);
@@ -1035,10 +1074,10 @@ float yr_desk_banner(cui_ctx *ui, float w, const yr_desk_viewer *vs, int nv, int
                     char line[300], d[32], f[48];
                     kit_duration_text(d, sizeof d, vs[i].seconds);
                     YRD_F(f, sizeof f, YRD_banner_for, KIT_TS("time", d));
-                    yb_snprintf(line, sizeof line, "%s · %s%s%s%s%s · %s", vs[i].name[0] ? vs[i].name : vs[i].peer,
+                    yb_snprintf(line, sizeof line, "%s · %s%s%s%s%s%s%s · %s", vs[i].name[0] ? vs[i].name : vs[i].peer,
                                 vs[i].grant & YR_PERM_CONTROL ? YRD_S(YRD_banner_ctrl) : YRD_S(YRD_banner_see),
                                 vs[i].mute ? " · " : "", vs[i].mute ? YRD_S(YRD_banner_muted) : "", vs[i].lock ? " · " : "",
-                                vs[i].lock ? YRD_S(YRD_banner_lock) : "", f);
+                                vs[i].lock ? YRD_S(YRD_banner_lock) : "", vs[i].rec ? " · " : "", vs[i].rec ? YRD_S(YRD_banner_rec) : "", f);
                     cui_text(ui, line, .color = CUI_RGBA(0x1b1d22ff), .size = KIT_FONT_SMALL);
                     cui_box(ui, .width = CUI_FILL) {}
                     char id[24];

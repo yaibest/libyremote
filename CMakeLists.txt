@@ -80,7 +80,7 @@ endfunction()
 set(S ${L}/src/yremote)
 set(YR_BASE ${S}/base/ident.c ${S}/base/yrutil.c ${S}/base/ring.c ${S}/base/keys.c)
 set(YR_PROTO)
-foreach(f msg frame input caps policy platform npipe files audio recent lists keymap scroll grant access upipe limits record fs term fwd)
+foreach(f msg frame input caps policy platform npipe files audio recent lists keymap scroll grant access upipe limits record fs term fwd mp4)
     list(APPEND YR_PROTO ${S}/proto/${f}.c)
 endforeach()
 set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}/session/node_pipe.c
@@ -88,24 +88,24 @@ set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}
     ${S}/session/fsrv.c ${S}/session/records.c ${S}/session/terms.c ${S}/session/fwd.c)
 set(YR_SERVICE ${S}/service/conf.c ${S}/service/service.c ${S}/service/agent.c ${S}/service/granted.c ${S}/service/user_host.c)
 set(YR_HOST ${S}/host/host.c ${S}/host/mark.c ${S}/host/uhost.c ${S}/host/source_screen.c ${S}/host/source_test.c)
-set(YR_VIEWER ${S}/viewer/viewer.c ${S}/viewer/fsc.c ${S}/viewer/termc.c ${S}/viewer/local_fs.c)
+set(YR_VIEWER ${S}/viewer/viewer.c ${S}/viewer/fsc.c ${S}/viewer/termc.c ${S}/viewer/local_fs.c ${S}/viewer/movie.c)
 
 if(APPLE)
     set(yr_os files time_posix files_posix tree_posix tree_mac.m video_vt.m capture_sck.m desk_mac.m ask_mac.m fetch_mac.m net_posix font_mac.m
         inject_mac clipboard_mac.m cursor_mac.m ipc_posix spawn_posix person_mac.m svc_posix progdir_posix admin_posix keygrab_mac.m audio_mac.m
-        audio_ring lockscreen_none mark mark_mac.m privacy privacy_mac.m)
+        audio_ring lockscreen_none mark mark_mac.m privacy privacy_mac.m power_mac.m)
     set(YR_OS_LIBS "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework Accelerate"
         "-framework Foundation" "-framework ScreenCaptureKit" "-framework CoreGraphics" "-framework CoreText"
         "-framework Cocoa" "-framework ApplicationServices" "-framework AudioToolbox" "-framework CoreAudio"
         "-framework Security")
 elseif(WIN32)
     set(yr_os files time_win files_win tree_win net_win desk_win ask_win fetch_win inject_win clipboard_win cursor_win font_win
-        video_mf capture_dxgi ipc_win spawn_win person_win svc_win progdir_win admin_win keygrab_win audio_wasapi audio_ring lockscreen_win mark mark_win privacy privacy_win)
+        video_mf capture_dxgi ipc_win spawn_win person_win svc_win progdir_win admin_win keygrab_win audio_wasapi audio_ring lockscreen_win mark mark_win privacy privacy_win power_win)
     set(YR_OS_LIBS ws2_32 iphlpapi bcrypt user32 gdi32 ole32 oleaut32 mfplat mfuuid mf strmiids d3d11 dxgi dxguid winmm
         advapi32 wtsapi32 userenv windowscodecs shell32 winhttp)
 else()
     set(yr_os files time_posix files_posix tree_posix net_posix video_none capture_none ask_none fetch_none ipc_posix spawn_posix person_none
-        svc_posix progdir_posix admin_posix keygrab_none audio_none lockscreen_none mark mark_none privacy privacy_none)
+        svc_posix progdir_posix admin_posix keygrab_none audio_none lockscreen_none mark mark_none privacy privacy_none power_none)
     set(YR_OS_LIBS)
 endif()
 set(YR_OS)
@@ -151,7 +151,7 @@ add_library(yremote_core INTERFACE)
 target_link_libraries(yremote_core INTERFACE yr_service yr_host yr_viewer)
 if(YREMOTE_LIB_UI AND TARGET cui)
     # the picture (remote_view) and the control page (desk: its words are YKit's i18n, tools/gen-i18n.sh)
-    add_library(yremote_ui STATIC ${S}/ui/remote_view.c ${S}/ui/desk.c ${S}/ui/desk_page.c ${S}/ui/ports_card.c ${S}/ui/desk_table.c
+    add_library(yremote_ui STATIC ${S}/ui/remote_view.c ${S}/ui/desk.c ${S}/ui/desk_page.c ${S}/ui/ports_card.c ${S}/ui/keep_card.c ${S}/ui/desk_table.c
         ${S}/ui/files_page.c)
     if(TARGET ykit_term)   # (the program gave YKit libghostty-vt: else no terminal is offered)
         target_sources(yremote_ui PRIVATE ${S}/ui/term_page.c)
@@ -166,7 +166,7 @@ endif()
 if(YREMOTE_LIB_TESTS)
     set(T ${L}/tests/unit)
     set(YR_UNIT ${T}/main.c ${T}/test_base.c ${T}/test_proto.c ${T}/test_policy.c ${T}/test_auth.c ${T}/test_xfer.c ${T}/test_tasks.c ${T}/test_term.c ${T}/test_fwd.c
-        ${T}/test_relay.c ${T}/test_access.c ${T}/test_recent.c ${T}/test_grant.c ${T}/test_record.c ${L}/tests/app.c)
+        ${T}/test_relay.c ${T}/test_access.c ${T}/test_recent.c ${T}/test_grant.c ${T}/test_record.c ${T}/test_mp4.c ${L}/tests/app.c)
     if(APPLE OR WIN32)
         list(APPEND YR_UNIT ${T}/test_video.c)
     endif()

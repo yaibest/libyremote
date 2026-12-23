@@ -313,6 +313,8 @@ void yr_desk_free(yr_desk *d) {
     d->clip_in = d->clip_image = NULL;
     d->nclip_files = 0;
     uv_mutex_unlock(&d->lock);
+    if (d->shot_made) uv_thread_join(&d->shot);
+    d->shot_made = false;
     if (d->grab_tried_once) yr_keygrab_stop();
     if (THE_DESK == d) THE_DESK = NULL;
 }

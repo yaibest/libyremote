@@ -41,7 +41,9 @@ enum {
     YR_DESK_F_FILES = 8,              /* the files' tab: both computers' folders side by side (files_page.h) */
     YR_DESK_F_TERM = 16,              /* terminals on that computer, a tab each (term_page.h); yr_desk_install once. Nothing
                                        * where YKit has no terminal (no libghostty-vt for that system) */
-    YR_DESK_F_PORTS = 32              /* ports here that lead to that computer's (ports_card.h); ports_load, ports_save */
+    YR_DESK_F_PORTS = 32,             /* ports here that lead to that computer's (ports_card.h); ports_load, ports_save */
+    YR_DESK_F_RECORD = 64,            /* screenshots of the picture, recordings of it (keep_card.c) */
+    YR_DESK_F_POWER = 128             /* restart that computer, shut it down, log out (keep_card.c) */
 };
 
 /* a session's tabs (yr_desk_conn.tabs, .page): all over the one connection */
@@ -73,6 +75,9 @@ typedef struct {
     bool relayed;                     /* opened again through the relay only, this time */
     int want_display;                 /* that display once live (a tab of its own); -1 none */
     double live_since;
+    int movie_seen;                   /* the recording's state said last (YR_MV_*); the file line tells how it ended */
+    int power_seen, power_doing;      /* the restart's state seen last (YR_PWS_*); one under way (YR_PW_*), till it is back */
+    double power_t;
     unsigned tabs, page;              /* YR_DTAB_*: the ones open, the one shown; the last one closed ends the session */
     float volume;                     /* its sound here, 0..1 (0: off) */
     /* a made-up session (a program's demo: no viewer; its picture the host's paint hook, its numbers these) */
@@ -146,6 +151,10 @@ typedef struct yr_desk {
     yr_term_tabs *terms[YR_DESK_CONNS];   /* (the same) */
     yr_ports *ports[YR_DESK_CONNS];   /* the first session's of each computer */
     bool ports_open;                  /* their dialog, of the session in front */
+    int power_ask;                    /* the dialog before a restart (YR_PW_*), of the session in front */
+    bool power_open;
+    uv_thread_t shot;                 /* a screenshot being written (one at a time) */
+    bool shot_made, shot_busy;        /* (busy: d->lock) */
     int tab_key;                      /* a key the terminal would have taken: 1 the next tab, 2 close it */
     bool grab, grab_tried_once;
     double grab_tried;
@@ -183,6 +192,15 @@ void yr_desk_copy_text(yr_desk *d, const char *text);           /* onto this cli
 /* the program's other side's clipboard (YRemote: its host's viewers'), into the same mailbox: any thread */
 void yr_desk_clip_text(yr_desk *d, const char *text, size_t len);
 
+/* keep_card.c: the picture into a PNG in the person's pictures; a recording begun or ended, in their videos */
+void yr_desk_shot(yr_desk *d, int slot);
+void yr_desk_record(yr_desk *d, int slot);
+const char *yr_desk_power_text(const yr_desk_conn *c, double now);   /* why it is away: it restarts; NULL no such thing */
+bool yr_desk_recording(const yr_desk_conn *c, double *secs);
+void yr_desk_note(yr_desk *d, int slot, const char *text);   /* a line on the page's card for a while */
+/* each frame of the page: how a recording and a restart go; the dialog before one */
+void yr_desk_keep_frame(cui_ctx *ui, yr_desk *d);
+
 bool yr_desk_clip_file(yr_desk *d, const yr_xfer_ev *e);   /* true: a clipboard's (kept here) */
 
 /* the page and its parts (desk_page.c) */
@@ -199,7 +217,7 @@ void yr_desk_file_text(char *out, size_t cap, const yr_xfer_ev *e);
 
 /* the band over a host's window while someone views it: count of them (nv of them listed: who, what each may, for how
  * long); drop(u, slot) ends one, NULL when this window cannot (the "disconnect all" greyed). Its height, 0 nobody */
-typedef struct { int slot; char name[64], peer[96]; unsigned grant; bool mute, lock; int seconds; } yr_desk_viewer;
+typedef struct { int slot; char name[64], peer[96]; unsigned grant; bool mute, lock; int seconds; bool rec; } yr_desk_viewer;
 float yr_desk_banner(cui_ctx *ui, float w, const yr_desk_viewer *vs, int nv, int count, void (*drop)(void *u, int slot), void *u);
 
 #endif

@@ -20,6 +20,7 @@ void yr_remote_view_init(yr_remote_view *v) {
 void yr_remote_view_free(yr_remote_view *v, cui_ctx *ui) {
     uv_mutex_lock(&v->lock);
     yr_vdec_release(&v->pic);
+    yr_vdec_release(&v->last);
     uv_mutex_unlock(&v->lock);
     if (ui)
         for (int i = 0; i < 3; i++) if (v->tex[i]) cui_image_destroy(ui, v->tex[i]);
@@ -91,17 +92,18 @@ static void take(cui_ctx *ui, yr_remote_view *v) {
             v->soft_h = pic.h;
         } else cui_image_update(ui, v->soft, 0, 0, pic.w, pic.h, v->rgba, pic.w * 4);
         if (!v->soft) return;
+        yr_vdec_release(&v->last);
         for (int i = 0; i < 3; i++) if (v->tex[i]) { cui_image_destroy(ui, v->tex[i]); v->tex[i] = 0; }
         v->w = pic.w;
         v->h = pic.h;
         v->shown++;
         v->drawn_dec_us = m.t_decoded;
         v->drawn_take_us = yr_now_us();
-    v->drawn_take_us = yr_now_us();
         v->last_total_ms = m.t_decoded > m.t_capture_host ? (double)(m.t_decoded - m.t_capture_host) / 1000.0 : 0;
         return;
     }
-    yr_vdec_release(&pic);   /* (the texture keeps the image) */
+    yr_vdec_release(&v->last);   /* (the texture keeps the image) */
+    v->last = pic;
     v->ti = (v->ti + 1) % 3;
     if (v->tex[v->ti]) cui_image_destroy(ui, v->tex[v->ti]);   /* (two newer ones shown since) */
     v->tex[v->ti] = t;
@@ -111,6 +113,19 @@ static void take(cui_ctx *ui, yr_remote_view *v) {
     v->drawn_dec_us = m.t_decoded;
     v->drawn_take_us = yr_now_us();
     v->last_total_ms = m.t_decoded > m.t_capture_host ? (double)(m.t_decoded - m.t_capture_host) / 1000.0 : 0;
+}
+
+uint8_t *yr_remote_view_pixels(yr_remote_view *v, int *w, int *h) {
+    bool soft = !v->last.image && v->soft && v->rgba;
+    *w = soft ? v->soft_w : v->last.w;
+    *h = soft ? v->soft_h : v->last.h;
+    if ((!soft && !v->last.image) || *w <= 0 || *h <= 0) return NULL;
+    size_t n = (size_t)*w * (size_t)*h * 4;
+    uint8_t *px = yb_malloc(n);
+    if (soft) memcpy(px, v->rgba, n);
+    else if (!yr_vpic_rgba(&v->last, px, n)) { free(px); return NULL; }
+    for (size_t i = 3; i < n; i += 4) px[i] = 255;
+    return px;
 }
 
 typedef struct {

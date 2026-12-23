@@ -18,6 +18,7 @@ typedef struct {
     uint64_t replaced;        /* pictures replaced before the UI took them */
     /* the UI thread's */
     cui_texture tex[3];
+    yr_vpic last;             /* the one shown (wrapped), for a screenshot; with soft it is in rgba */
     int ti, w, h;
     /* where the renderer cannot wrap the system's image (Windows: CUI's D3D12 and a D3D11 picture): one texture
      * updated from the picture's RGBA (a copy and an upload a frame; docs/blockers.md 4 / 5) */
@@ -61,6 +62,8 @@ typedef struct {
     int cursor_kind;          /* the host's pointer (YR_CK_*; written on libnpf's thread: an int, a frame late at worst) */
 } yr_remote_view;
 
+/* the picture shown, w x h RGBA the caller frees; NULL when there is none. The UI thread */
+uint8_t *yr_remote_view_pixels(yr_remote_view *v, int *w, int *h);
 /* a key from CUI's key hook (cui_app_set_key_hook): true when it went to the other computer */
 bool yr_remote_view_key(yr_remote_view *v, int code, bool down);
 /* the HID usage of this system's key code (as yr_remote_view_key reads it), 0 none */

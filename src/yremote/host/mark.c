@@ -20,17 +20,19 @@ void yr_host_mark_view(const yr_who *w, int n, int left, int left_id, bool zh, y
         { YR_PERM_FWD, "端口映射", "Port forwarding" }, { YR_PERM_PRIVACY, "防窥", "Privacy screen" }, { YR_PERM_POWER, "重启关机", "Restart" },
     };
     memset(out, 0, sizeof *out);
-    char t[24], terms[48] = "";
+    char t[24], terms[80] = "";
     int nt = 0, longest = 0;
-    bool ctl = false;
+    bool ctl = false, rec = false;
     if (n > YR_MARK_ROWS - (left > 0)) n = YR_MARK_ROWS - (left > 0);
     for (int i = 0; i < n; i++) {
         nt += w[i].terms;
         ctl |= (w[i].grant & YR_PERM_CONTROL) != 0;
         if (w[i].seconds > longest) longest = w[i].seconds;
+        rec |= w[i].rec;
     }
     since(longest, t, sizeof t);
     if (nt) yb_snprintf(terms, sizeof terms, zh ? " · %d 个终端" : nt == 1 ? " · %d terminal" : " · %d terminals", nt);
+    if (rec) yb_snprintf(terms + strlen(terms), sizeof terms - strlen(terms), "%s", zh ? " · 对方在录像" : " · recording");
     const char *name = n && w[0].name[0] ? w[0].name : "?";
     char lt[80] = "";
     if (left) yb_snprintf(lt, sizeof lt, zh ? "还有 %d 个终端开着" : left == 1 ? "%d terminal still open" : "%d terminals still open", left);
@@ -55,4 +57,19 @@ void yr_host_mark_view(const yr_who *w, int n, int left, int left_id, bool zh, y
             out->row[i].np++;
         }
     }
+}
+
+void yr_host_mark_power(const char *name, int what, int secs, int id, bool zh, yr_mark_view *out) {
+    static const char *const Z[] = { "", "重启", "关机", "注销" }, *const E[] = { "", "restarts", "shuts down", "logs you out" };
+    memset(out, 0, sizeof *out);
+    if (what <= YR_PW_NONE || what >= YR_PW_END) return;
+    if (zh) yb_snprintf(out->line, sizeof out->line, "%s 要%s这台电脑，还有 %d 秒", name, Z[what], secs);
+    else yb_snprintf(out->line, sizeof out->line, "%s %s this computer in %d s", name, E[what], secs);
+    yb_snprintf(out->end, sizeof out->end, "%s", zh ? "取消" : "Cancel");
+    yb_snprintf(out->hint, sizeof out->hint, "%s", zh ? "没保存的东西请先保存" : "Save what is not saved");
+    out->open = true;
+    out->n = 1;
+    out->row[0].id = id;
+    if (zh) yb_snprintf(out->row[0].line, sizeof out->row[0].line, "点“取消”就不%s", Z[what]);
+    else yb_snprintf(out->row[0].line, sizeof out->row[0].line, "Cancel to stop it");
 }

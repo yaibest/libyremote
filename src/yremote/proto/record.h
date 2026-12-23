@@ -56,6 +56,7 @@ typedef struct {
     unsigned grant;                 /* YR_PERM_* */
     int way;
     bool mute, lock;                /* it asked this computer's speakers muted, its screen locked at the end */
+    bool rec;                       /* it says it records */
     int terms;                      /* its terminals open here */
     int64_t since;                  /* here since (s since 1970) */
     int seconds;                    /* how long that is */

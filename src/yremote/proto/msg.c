@@ -1,4 +1,5 @@
 #include "yremote/proto/msg.h"
+#include "yremote/base/codec.h"
 #include "yremote/base/bytes.h"
 
 #include <string.h>
@@ -27,6 +28,7 @@ static int drain(yr_msg_reader *r, int (*fn)(void *u, const yr_msg *m), void *u)
         at += 4 + (size_t)len;
         r->messages++;
         if (fn && fn(u, &m) < 0) { rc = -1; break; }
+        if (at > r->buf.len) return -1;   /* (fn emptied this reader: not to be; the stream is over, not read past) */
     }
     yr_buf_drop(&r->buf, at);
     return rc;
@@ -172,6 +174,19 @@ bool yr_privacy_state_get(const yr_msg *m, uint8_t *state, uint8_t *why) {
     if (m->type != YR_MSG_PRIVACY_STATE || m->len != 2 || m->body[0] >= YR_PV_END || m->body[1] >= YR_PVW_END) return false;
     *state = m->body[0];
     *why = m->body[1];
+    return true;
+}
+
+size_t yr_power_state_put(uint8_t *out, size_t cap, uint8_t what, uint8_t state, uint8_t secs) {
+    uint8_t b[3] = { what, state, secs };
+    return yr_msg_put(out, cap, YR_MSG_POWER_STATE, 0, b, 3);
+}
+
+bool yr_power_state_get(const yr_msg *m, uint8_t *what, uint8_t *state, uint8_t *secs) {
+    if (m->type != YR_MSG_POWER_STATE || m->len != 3 || !m->body[0] || m->body[0] >= YR_PW_END || !m->body[1] || m->body[1] >= YR_PWS_END) return false;
+    *what = m->body[0];
+    *state = m->body[1];
+    *secs = m->body[2];
     return true;
 }
 

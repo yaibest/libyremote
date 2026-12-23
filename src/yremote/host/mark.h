@@ -8,5 +8,8 @@
 
 /* left: terminals still running whose viewer went: a row of its own, left_id */
 void yr_host_mark_view(const yr_who *w, int n, int left, int left_id, bool zh, yr_mark_view *out);
+/* the last seconds before this computer is restarted (what: YR_PW_*) for that viewer: the list open, its one button stops
+ * it (id for the act hook, perms 0) */
+void yr_host_mark_power(const char *name, int what, int secs, int id, bool zh, yr_mark_view *out);
 
 #endif

@@ -53,7 +53,7 @@ bool yr_mark_scene_get(yr_mark_scene *s, float (*measure)(void *u, const char *t
     uv_mutex_lock(&M.lock);
     s->v = M.v;
     s->shown = M.shown;
-    s->open = M.open;
+    s->open = M.open || M.v.open;
     float k = M.big_until ? 1.35f : 1;
     uv_mutex_unlock(&M.lock);
     s->n = 0;

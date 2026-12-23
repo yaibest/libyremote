@@ -7,6 +7,7 @@
 #ifndef YR_HOST_H
 #define YR_HOST_H
 
+#include "yremote/os/power.h"
 #include "yremote/os/privacy.h"
 #include "yremote/proto/caps.h"
 #include "yremote/proto/grant.h"
@@ -88,6 +89,11 @@ typedef struct {                    /* (os/privacy.h's calls) */
     int (*state)(void);
     void (*alive)(void);
 } yr_privacy_ops;
+typedef struct {                    /* (os/power.h's calls) */
+    bool (*can)(void);
+    int (*allowed)(bool ask);
+    int (*run)(int what);
+} yr_power_ops;
 
 typedef struct {
     yr_node_cfg node;               /* (hooks and u are the engine's: left out) */
@@ -113,6 +119,7 @@ typedef struct {
      * agent): no owner's account, trusted peer, password or decide hook */
     bool grant_only;
     const yr_privacy_ops *privacy;  /* tests: in the place of this system's privacy screen (os/privacy.h); NULL that */
+    const yr_power_ops *power;      /* tests: in the place of restarting this computer (os/power.h); NULL that */
 } yr_host_cfg;
 
 yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap);

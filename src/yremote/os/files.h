@@ -37,6 +37,8 @@ long long yr_disk_free(const char *dir);
 bool yr_mark_foreign(const char *path);
 /* the person's downloads folder (where received files go) into out */
 void yr_downloads_dir(char *out, size_t cap);
+/* the person's folder of videos, or of pictures */
+void yr_media_dir(bool videos, char *out, size_t cap);
 #ifdef _WIN32
 /* %ProgramData%, as the system says it (not the environment: a program run as an administrator got the person's) */
 void yr_program_data_dir(char *out, size_t cap);

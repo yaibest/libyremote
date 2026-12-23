@@ -14,6 +14,9 @@ enum { YR_ENC_NORMAL = 0, YR_ENC_KEY = 1, YR_ENC_REF_LTR = 2 };
 /* the pointer's kinds (input.md "光标"): what the host shows, drawn by the viewer as its own system cursor of that kind */
 enum { YR_CK_ARROW = 1, YR_CK_HAND, YR_CK_TEXT, YR_CK_RESIZE_EW, YR_CK_RESIZE_NS, YR_CK_MOVE, YR_CK_NOT_ALLOWED, YR_CK_COUNT };
 
+/* what a viewer may ask done with the computer itself (os/power.h, proto/msg.h YR_MSG_POWER) */
+enum { YR_PW_NONE = 0, YR_PW_RESTART, YR_PW_SHUTDOWN, YR_PW_LOGOUT, YR_PW_END };
+
 typedef struct {
     uint8_t codec, chroma;    /* YR_CODEC_*, YR_CHROMA_* */
     uint16_t w, h, fps;       /* the most it does */

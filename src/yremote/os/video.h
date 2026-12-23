@@ -25,7 +25,7 @@ typedef struct {
 } yr_venc_cfg;
 
 typedef struct {
-    const uint8_t *data;       /* the access unit, Annex B (start codes), lent for the call */
+    const uint8_t *data;       /* the access unit: NAL units, each a u32 length (big endian) and its bytes; lent for the call */
     size_t len;
     const uint8_t *params;     /* parameter sets as u16 length + bytes each, when they came with this frame */
     size_t params_len;
