@@ -12,6 +12,8 @@ bool yr_venc_has_ltr(const yr_venc *e) { (void)e; return false; }
 int yr_venc_encode(yr_venc *e, void *image, uint64_t t, uint32_t s, int mode) { (void)e; (void)image; (void)t; (void)s; (void)mode; return -1; }
 void yr_venc_ack(yr_venc *e, uint32_t token) { (void)e; (void)token; }
 void yr_venc_rate(yr_venc *e, uint32_t kbps, uint32_t cap, uint16_t fps) { (void)e; (void)kbps; (void)cap; (void)fps; }
+bool yr_venc_max_qp(yr_venc *e, int max_qp) { (void)e; (void)max_qp; return false; }
+bool yr_venc_drops(void) { return false; }
 void yr_venc_flush(yr_venc *e) { (void)e; }
 void yr_venc_close(yr_venc *e) { (void)e; }
 int yr_vdec_caps(yr_codec_cap *out, int max) { (void)out; (void)max; return 0; }

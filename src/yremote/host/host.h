@@ -39,6 +39,9 @@ typedef struct yr_source {
     void (*size)(struct yr_source *s, uint16_t *w, uint16_t *h);
     /* the parts that moved into the picture being handed to fn (called inside fn): os/capture.h's; NULL never says */
     int (*moves)(struct yr_source *s, yr_move *out, int max);
+    /* the host's, set before start and asked with start's u: the still picture wanted once more soon (os/capture.h's yr_capture_more_fn);
+     * a source of pictures that never stand still need not ask */
+    bool (*more)(void *u);
     void *impl;
 } yr_source;
 

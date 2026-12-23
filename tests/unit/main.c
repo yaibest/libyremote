@@ -29,6 +29,12 @@ int unit_failures, unit_checks;
     X(proto_scroll_blank) \
     X(policy_tier)        \
     X(policy_rate)        \
+    X(policy_qp)          \
+    X(policy_fit)         \
+    X(policy_stall)       \
+    X(policy_give)        \
+    X(policy_over)        \
+    X(policy_lid)         \
     X(policy_ltr)         \
     X(policy_vstate)      \
     X(session_auth)     \

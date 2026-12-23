@@ -1,4 +1,5 @@
 #include "yremote/proto/policy.h"
+#include "yremote/proto/caps.h"
 #include "yremote/proto/frame.h"
 
 #include <string.h>
@@ -9,13 +10,13 @@ yr_tier_params yr_tier_pick(int path, int rtt_ms, uint32_t target_bytes_s) {
     uint32_t kbps = target_bytes_s / 125;   /* (bytes/s to kbit/s) */
     yr_tier_params t;
     if (path == YR_PATH_WS_RELAY || (target_bytes_s && kbps < 3000)) {
-        t = (yr_tier_params){ YR_TIER_FLOOR, 1080, 30, 3000, 0, 500 };
-        if (target_bytes_s && kbps < 500) t = (yr_tier_params){ YR_TIER_MIN, 720, 5, 500, 0, 500 };
+        t = (yr_tier_params){ YR_TIER_FLOOR, 30, 3000, 0, 500 };
+        if (target_bytes_s && kbps < 500) t = (yr_tier_params){ YR_TIER_MIN, 5, 500, 0, 500 };
         if (path != YR_PATH_WS_RELAY) t.fec_min = 20;   /* (UDP, just slow: FEC still helps) */
     } else if (path == YR_PATH_UDP_RELAY || rtt_ms >= 60) {
-        t = (yr_tier_params){ YR_TIER_RELAY, 1080, 60, 12000, 20, 500 };
+        t = (yr_tier_params){ YR_TIER_RELAY, 60, 12000, 20, 500 };
     } else {
-        t = (yr_tier_params){ YR_TIER_STANDARD, 1440, 60, 35000, 10, 300 };
+        t = (yr_tier_params){ YR_TIER_STANDARD, 60, 35000, 10, 300 };
     }
     return t;
 }
@@ -57,6 +58,123 @@ uint32_t yr_frame_cap(uint32_t kbps, uint16_t fps, int rtt_ms) {
     if (b < 16384) b = 16384;
     if (b > YR_FRAME_MAX / 2) b = YR_FRAME_MAX / 2;
     return (uint32_t)b;
+}
+
+int yr_qp_cap(uint8_t mode, uint32_t kbps, uint32_t pixels, int now, bool drops) {
+    static const struct { int qp; uint32_t need, need_kept; } caps[] = {   /* (need: 1/100 bit a pixel a second) */
+        { 30, 300, 130 }, { 36, 250, 85 }, { 42, 150, 50 } };
+    int from = mode == YR_Q_SMOOTH ? 2 : mode == YR_Q_ORIGINAL ? 0 : 1;
+    if (!pixels) return caps[from].qp;
+    uint64_t have = (uint64_t)kbps * 100000u / pixels;
+    for (int i = from; i < 3; i++) {
+        uint32_t need = drops ? caps[i].need : caps[i].need_kept;
+        if (now && caps[i].qp < now) need += need / 5;
+        if (have >= need) return caps[i].qp;
+    }
+    return YR_QP_NONE;
+}
+
+void yr_give_tick(yr_give *g, bool capped, uint64_t now_us) {
+    uint64_t dt = g->since_us && now_us > g->since_us ? now_us - g->since_us : 0;
+    if (g->since_us && dt < YR_GIVE_US) return;
+    if (dt && (uint64_t)g->in * 1000000u < dt * YR_GIVE_FPS) g->gone = false;
+    else if (dt && capped && (uint64_t)g->out * 3 < (uint64_t)g->in * 2) g->gone = true;
+    g->in = g->out = 0;
+    g->since_us = now_us;
+}
+
+void yr_over_tick(yr_over *o, uint32_t kbps, uint64_t now_us) {
+    uint64_t dt = o->since_us && now_us > o->since_us ? now_us - o->since_us : 0;
+    if (o->since_us && dt < YR_OVER_US) return;
+    uint64_t n = (uint64_t)o->in + o->out_skip, rate = dt ? o->bytes * 8000ull / dt : 0;
+    int go = 0;
+    bool low = o->step && n >= 8 && !o->out_skip && rate * 2 < kbps;
+    o->light = low ? (uint8_t)(o->light + 1) : 0;
+    if (o->step && (uint64_t)kbps * 10 >= (uint64_t)o->at_kbps * 14) go = -1;
+    else if (o->settle) o->settle = false;
+    else if (n >= 8 && (uint64_t)o->out_skip * 5 >= n && o->step < YR_OVER_STEPS) go = 1;
+    else if (o->light >= 2) go = -1;
+    if (go) {
+        o->step = (uint8_t)(o->step + go);
+        o->at_kbps = kbps;
+        o->light = 0;
+        o->settle = true;
+    }
+    o->in = o->out_skip = o->bytes = 0;
+    o->since_us = now_us;
+}
+
+bool yr_fit_tick(yr_fit *f, uint32_t full, uint32_t kbps, bool limited, uint64_t now_us) {
+    if (!full || !kbps) { f->thin_us = f->room_us = 0; return false; }
+    if (limited) f->limited_us = now_us;
+    uint32_t cur = f->px && f->px < full ? f->px : full;
+    uint64_t bits = (uint64_t)kbps * 1000u;
+    uint64_t fits = bits * 100 / YR_FIT_AIM;
+    if (fits < YR_FIT_MIN_PX) fits = YR_FIT_MIN_PX;
+    bool seen = f->limited_us && now_us - f->limited_us < YR_FIT_SEEN_US;
+    if (bits * 100 < (uint64_t)cur * YR_FIT_THIN && fits < cur && seen) {
+        f->room_us = 0;
+        if (!f->thin_us) f->thin_us = now_us;
+        if (now_us - f->thin_us < YR_FIT_THIN_US) return false;
+        f->thin_us = 0;
+        f->px = (uint32_t)fits;
+        return true;
+    }
+    f->thin_us = 0;
+    if (!f->px || fits * 2 < (uint64_t)cur * 3) { f->room_us = 0; return false; }
+    if (!f->room_us) f->room_us = now_us;
+    if (now_us - f->room_us < YR_FIT_ROOM_US) return false;
+    f->room_us = 0;
+    f->px = fits * 20 >= (uint64_t)full * 17 ? 0 : (uint32_t)fits;   /* (nearly all of it: all of it) */
+    return true;
+}
+
+void yr_lid_sign(yr_lid *l, uint32_t target_kbps, uint32_t got_kbps, uint32_t least_kbps, uint64_t now_us) {
+    if (yr_lid_draining(l, now_us)) return;   /* (the same queue's) */
+    /* (hardly anything got: the screen was still, one large frame is still on its way, or the queue was just drained) */
+    uint64_t k = (uint64_t)got_kbps * 7 / 8;
+    if (l->kbps) {
+        uint32_t less = l->kbps / 3 * 2;
+        if (less < k || got_kbps < l->kbps / 3) k = less;
+    } else if (got_kbps < target_kbps / 4) k = (uint64_t)target_kbps * 3 / 4;
+    if (k < least_kbps) k = least_kbps;
+    l->kbps = k < 150 ? 150 : k > UINT32_MAX ? UINT32_MAX : (uint32_t)k;
+    l->drain_until = l->tick_us = now_us + YR_LID_DRAIN_US;
+}
+
+void yr_lid_drained(yr_lid *l, uint64_t now_us) {
+    if (yr_lid_draining(l, now_us)) l->drain_until = l->tick_us = now_us;
+}
+
+uint32_t yr_lid_tick(yr_lid *l, uint32_t cap_kbps, bool measured, uint32_t queue_ms, uint64_t now_us) {
+    if (!l->kbps) return 0;
+    if (yr_lid_draining(l, now_us)) return l->kbps / 2;
+    uint64_t dt = now_us > l->tick_us ? now_us - l->tick_us : 0;
+    if (dt > 1000000u) dt = 1000000u;
+    l->tick_us = now_us;
+    uint64_t step = (uint64_t)l->kbps * dt / 4000000u, k = queue_ms > YR_LID_LONG_MS ? l->kbps - step : l->kbps;
+    if (queue_ms < YR_LID_SHORT_MS) k += measured ? step * 4 : step;
+    if (k < 150) k = 150;
+    l->kbps = cap_kbps && k >= cap_kbps ? 0 : k > UINT32_MAX ? UINT32_MAX : (uint32_t)k;
+    return l->kbps ? l->kbps : cap_kbps;
+}
+
+void yr_stall_in(yr_stall *s, uint64_t now_us) {
+    if (!s->given) s->given_us = now_us;
+    if (s->given < UINT32_MAX) s->given++;
+}
+
+void yr_stall_out(yr_stall *s, uint32_t bytes) {
+    s->given = 0;
+    s->bytes = bytes ? bytes : 1;
+    s->paid = 0;
+}
+
+bool yr_stall_tick(yr_stall *s, uint32_t kbps, uint64_t now_us) {
+    if (s->tick_us && now_us > s->tick_us) s->paid += (uint64_t)kbps * (now_us - s->tick_us) / 1000u;
+    s->tick_us = now_us;
+    return s->given >= YR_STALL_PICTURES && now_us - s->given_us >= (s->bytes ? YR_STALL_US : YR_STALL_FIRST_US) &&
+           s->paid >= (uint64_t)s->bytes * 12u;
 }
 
 uint8_t yr_fec_for_loss(uint32_t loss_permille, uint8_t min) {
@@ -104,8 +222,8 @@ yr_enc_plan yr_ltr_plan(yr_ltr *l, uint64_t now_us) {
 }
 
 void yr_ltr_encoded(yr_ltr *l, uint32_t frame, const yr_enc_plan *p, uint64_t now_us) {
-    if (p->mode == YR_ENC_KEY) { l->need_key = false; l->need_recover = false; l->keys++; l->recover_frame = frame; }
-    if (p->mode == YR_ENC_REF_LTR) { l->need_recover = false; l->recoveries++; l->recover_frame = frame; }
+    if (p->mode == YR_ENC_KEY) { l->need_key = false; l->need_recover = false; l->keys++; l->recover_frame = frame; l->recover_us = now_us; }
+    if (p->mode == YR_ENC_REF_LTR) { l->need_recover = false; l->recoveries++; l->recover_frame = frame; l->recover_us = now_us; }
     if (p->mark) {
         /* the slot replaced: an unused one, else the oldest that is not the newest acked */
         int keep = newest_acked(l), s = -1;
@@ -150,6 +268,10 @@ void yr_ltr_lost(yr_ltr *l, uint64_t now_us) {
     l->last_recover_us = now_us;
     if (++l->fails >= YR_RECOVER_FAILS || !l->supported) { l->need_key = true; l->fails = 0; }
     else l->need_recover = true;
+}
+
+bool yr_ltr_on_way(const yr_ltr *l, uint32_t last, uint64_t now_us, uint64_t trip_us) {
+    return l->recover_us && last < l->recover_frame && now_us < l->recover_us + trip_us;
 }
 
 void yr_ltr_key_asked(yr_ltr *l) { l->need_key = true; }

@@ -14,7 +14,6 @@ enum { YR_TIER_STANDARD = 0, YR_TIER_RELAY = 1, YR_TIER_FLOOR = 2, YR_TIER_MIN =
 
 typedef struct {
     int tier;
-    uint16_t max_h;          /* the height at most (the width follows the display's aspect) */
     uint16_t max_fps;
     uint32_t max_kbps;
     uint8_t fec_min;         /* FEC percent at least (the loss may ask for more) */
@@ -25,10 +24,11 @@ typedef struct {
 yr_tier_params yr_tier_pick(int path, int rtt_ms, uint32_t target_bytes_s);
 /* the encoder's rate (kbit/s) for libnpf's target and the tier: 85 % of the target, at most the tier's, at least 150 */
 uint32_t yr_rate_kbps(uint32_t target_bytes_s, const yr_tier_params *t);
-/* the frame rate that keeps text sharp at that rate (video.md "让步顺序": lower the rate before blurring): the first of
- * 60, 30, 15 whose bits per pixel reach YR_BPP_QUALITY (quality first) or YR_BPP_SMOOTH, else 5; at most the tier's */
-/* E2/E4 (docs/lab.md): HEVC at 1080p60 has a cliff between 4 and 8 Mbit/s (21 dB, then 45 dB), and 4 Mbit/s at 30 fps
- * is 44 dB; a QP cap or a frame cap does nothing in VideoToolbox's low-latency mode. The frame rate is the lever */
+/* the frame rate for that rate on a path that is short, for an encoder that never drops a frame (yr_venc_drops): the
+ * first of 60, 30, 15 whose bits per pixel reach YR_BPP_QUALITY (quality first) or YR_BPP_SMOOTH, else 5; at most the
+ * tier's. Intel's at 1080p puts out 2.2 Mbit/s at 60 fps and 1.1 at 30 however little it is asked for. Not for one that
+ * drops: it finds the frame rate itself, and fewer pictures make a scroll's steps too long for it to follow (3 Mbit/s,
+ * 1680 pixels a second: 60 fps and 43 dB asked for 60, 15 fps and 26 dB asked for 15; docs/lab.md, 2026-12-23) */
 #define YR_BPP_QUALITY 0.05
 #define YR_BPP_SMOOTH 0.03
 uint16_t yr_fps_for(uint32_t kbps, uint32_t pixels, const yr_tier_params *t, bool quality_first);
@@ -40,6 +40,117 @@ uint32_t yr_frame_cap(uint32_t kbps, uint16_t fps, int rtt_ms);
  * frame (50 KB, the window still small: several round trips) as too old, again and again: nothing decoded in 20 s;
  * 2000 ms: 60 fps, no freeze (2026-12-22, plans/09 M3 "far") */
 uint16_t yr_max_age_for(const yr_tier_params *t, int rtt_ms);
+/* The coarsest QP a frame may have (H.264's and HEVC's scale) for the quality asked for (YR_Q_*) at this rate and
+ * picture size; YR_QP_NONE: no cap. now: the cap in effect (0: none yet), a finer one needs a fifth more rate, so it does
+ * not swing. A cap keeps text sharp by giving up frames instead, which only works while the rate carries the capped
+ * frames: below that the encoder drops frames, the next one has more to change and costs more, and it never gets out of
+ * the debt: at 3 Mbit/s a dense 1080p page scrolled at 2 fps capped at 36, and at 60 without, sharper too. The bits a
+ * pixel a second each cap needs are the same for 1080p and 3346 x 1882, HEVC 4:2:0, 4:4:4 and H.264 (docs/lab.md,
+ * 2026-12-23): 30 fails at 1.9 and holds at 2.9, 36 fails at 1.9 and holds at 2.4, 42 fails at 1.1 and holds at 1.45.
+ * That is an encoder that drops (yr_venc_drops). One that never does (Intel's, by Media Foundation) goes over the rate
+ * instead: at 30 fps no less than 1.1 bits come out capped at 30, 0.78 at 36, 0.56 at 42; asked for less than half */
+#define YR_QP_NONE 51
+
+/* The cap let go for as long as the picture moves (all but 原画: smooth first, the user's 2026-12-23): an encoder that
+ * keeps to it by dropping pictures gave 8 fps of a page at 3600 px/s and 5.4 Mbit/s with 36, and without one 60 fps at
+ * 43 dB, for the frames that come late are the ones that cost most. Less than two of three pictures out in YR_GIVE_US:
+ * let go; back once fewer than YR_GIVE_FPS a second come (the picture stands: those handed out again to make it sharp
+ * are 20) */
+#define YR_GIVE_US 500000u
+#define YR_GIVE_FPS 25u
+typedef struct {
+    uint32_t in, out;        /* pictures given to the encoder, frames out of it, since since_us (counted by the caller) */
+    uint64_t since_us;
+    bool gone;               /* the cap is let go */
+} yr_give;
+void yr_give_tick(yr_give *g, bool capped, uint64_t now_us);   /* capped: the encoder has a cap now that may be let go */
+int yr_qp_cap(uint8_t mode, uint32_t kbps, uint32_t pixels, int now, bool drops);
+
+/* An encoder that never drops goes over the rate instead (Intel's: a 1080p page scrolled is 2.2 Mbit/s at least at 60 fps,
+ * whatever the cap, 1.1 at 30, 0.8 at 15), and its pictures are left out while the path is full (host.c path_full): half a
+ * second at a time then, the page moved on far, the next frame 70 KB. So a fifth of them left out in YR_OVER_US: half the
+ * frame rate, and half again; back up when the rate asked for is up by two fifths, or the frames take less than half of it
+ * for a second (not at a stop: the next scroll would begin too fast) */
+#define YR_OVER_US 500000u
+#define YR_OVER_STEPS 2              /* at most: 60 -> 30 -> 15 */
+typedef struct {
+    uint32_t in, out_skip, bytes;    /* pictures encoded and left out, bytes encoded, since since_us (counted by the caller) */
+    uint64_t since_us;
+    uint32_t at_kbps;                /* the rate asked for at the last step */
+    uint8_t step, light;             /* halvings of the frame rate now; windows in a row with less than half the rate */
+    bool settle;                     /* just stepped: what queued before does not count */
+} yr_over;
+void yr_over_tick(yr_over *o, uint32_t kbps, uint64_t now_us);   /* kbps: what the encoder is asked for */
+
+/* The most pixels a viewer's pictures may have on a path that cannot carry them all: under YR_FIT_THIN bit a pixel a
+ * second even an uncapped encoder drops most frames of a scroll. End to end at 3346 x 1882 (docs/lab.md, 2026-12-23): at
+ * 3 Mbit/s (0.36) 45 fps as asked and no more when smaller, at 1.5 Mbit/s (0.18) 11 fps as asked and 53 smaller. Only
+ * then: a smaller picture is soft for good, also standing still (8 Mbit/s: 52 dB at 3346 x 1882, 26 dB at 1920 x 1080),
+ * so a tier has no height of its own. Slow both ways, each change is a key frame */
+#define YR_FIT_THIN 30               /* 1/100 bit a pixel a second */
+#define YR_FIT_AIM 45                /* what the smaller pictures get */
+#define YR_FIT_THIN_US 5000000u      /* too thin this long (longer than the hold after a congestion): smaller pictures */
+#define YR_FIT_ROOM_US 10000000u     /* room for half as much again this long: larger ones */
+#define YR_FIT_SEEN_US 10000000u     /* a rate counts as the path's limit this long after it was seen to be it */
+#define YR_FIT_MIN_PX (854u * 480u)
+typedef struct {
+    uint32_t px;             /* the pictures at most this many pixels, 0 no limit */
+    uint64_t thin_us, room_us, limited_us;   /* since when; when the path last showed its limit; 0 not now */
+} yr_fit;
+/* one tick: full, the pixels the viewer's pictures would have; kbps, what the path carries for the pictures (0: not
+ * known); limited, that is the path's limit and not just what was sent. True when px changed */
+bool yr_fit_tick(yr_fit *f, uint32_t full, uint32_t kbps, bool limited, uint64_t now_us);
+
+/* A still picture handed out again and again until the encoder has made it sharp: a frame this small (bytes) for that
+ * many pixels had nothing left to add; two in a row and it is sharp (at the encoder's finest a still 1080p picture costs
+ * about 1 KB, 3346 x 1882 1 to 2 KB) */
+#define YR_SHARP_FRAMES 2
+#define YR_SHARP_BYTES(pixels) ((pixels) / 1000u)
+
+/* What the encoder may use on a path that has just turned out too narrow and is not measured again yet. libnpf's target
+ * follows what is sent and its bottleneck stays the old path's while little is: after a step from 20 to 2 Mbit/s over a
+ * real Wi-Fi the two went down together to 29 kbit/s and the picture stood 11 s, the path's queue empty after 1.5
+ * (docs/lab.md, 2026-12-23). When the first frames are dropped as too old the path has been full for a second, so what
+ * the viewer got of it in that second is what it carries: seven eighths of that, and first the queue left to drain; then
+ * a quarter more each second while the path keeps no queue, a quarter less while it keeps a long one (with the parities on
+ * top seven eighths can be too much still), until it is what the path was found to carry; a new estimate from this
+ * congestion on (measured) is come up to in steps too, twofold a second (4.7 Mbit/s for a path of 2 was one); frames
+ * dropped again: a third less, or what was got */
+#define YR_LID_DRAIN_US 2500000u     /* drained at the latest (a ping's answer says when: yr_lid_drained) */
+#define YR_LID_SHORT_MS 60u          /* the round trip over the shortest: under this no queue (a 15 KB frame at 2 Mbit/s) */
+#define YR_LID_LONG_MS 200u          /* and over this a standing one */
+typedef struct {
+    uint32_t kbps;           /* 0: none, the path is not in question */
+    uint64_t drain_until, tick_us;
+} yr_lid;
+/* frames dropped as too old, or libnpf says short: its target, and what the viewer got in the last second (kbit/s); not
+ * under least_kbps (0: nothing known) */
+void yr_lid_sign(yr_lid *l, uint32_t target_kbps, uint32_t got_kbps, uint32_t least_kbps, uint64_t now_us);
+void yr_lid_drained(yr_lid *l, uint64_t now_us);     /* what was queued at the sign has gone through */
+static inline bool yr_lid_draining(const yr_lid *l, uint64_t now_us) { return l->kbps && now_us < l->drain_until; }
+/* each tick, the path's queue (the round trip over the shortest) told: what may be used now, half while draining; grown
+ * up to cap_kbps (measured: since the congestion began), it is none again */
+uint32_t yr_lid_tick(yr_lid *l, uint32_t cap_kbps, bool measured, uint32_t queue_ms, uint64_t now_us);
+
+/* An encoder that has stopped: VideoToolbox's, made to give a key frame or two at a very low rate (a path gone from 20 to
+ * 4 Mbit/s: 230 kbit/s for a few seconds, a key frame 100 KB), then gives up every picture for 9 s and more, also when the
+ * rate is back at 3 Mbit/s; no property gets it out, one made again goes at once (docs/lab.md, 2026-12-23). Stopped:
+ * YR_STALL_PICTURES and YR_STALL_US without a frame, though the rate since the last one has paid for it one and a half
+ * times (so at the low rate itself it is let be: another key frame would not fit there) */
+#define YR_STALL_PICTURES 3
+#define YR_STALL_US 700000u
+#define YR_STALL_FIRST_US 2000000u   /* no frame from it yet at all: a slow start, longer */
+typedef struct {
+    uint32_t given;          /* pictures put in since a frame last came out, the first at given_us */
+    uint64_t given_us;
+    uint32_t bytes;          /* that last frame; 0 none yet */
+    uint64_t paid;           /* what the rate has carried since, bits; counted up to tick_us */
+    uint64_t tick_us;
+} yr_stall;
+void yr_stall_in(yr_stall *s, uint64_t now_us);      /* a picture put in */
+void yr_stall_out(yr_stall *s, uint32_t bytes);      /* a frame came out */
+bool yr_stall_tick(yr_stall *s, uint32_t kbps, uint64_t now_us);   /* stopped? (each tick: the rate until now) */
+
 /* FEC percent for the measured loss (per mille): 0-10 -> 10, 10-30 -> 20, past 30 -> 30; at least min */
 uint8_t yr_fec_for_loss(uint32_t loss_permille, uint8_t min);
 
@@ -57,7 +168,8 @@ typedef struct {
     bool need_key;           /* the next frame is a key frame (start, size change, recoveries failed) */
     bool need_recover;       /* the next frame references an acked LTR */
     uint64_t last_recover_us;
-    uint32_t recover_frame;  /* the frame that recovered last: acked means it worked */
+    uint32_t recover_frame;  /* the frame that recovered last: acked means it worked; when it was encoded */
+    uint64_t recover_us;
     int fails;
     bool supported;          /* the encoder does LTRs; false: every recovery is a key frame */
     /* counters */
@@ -82,6 +194,10 @@ void yr_ltr_seen(yr_ltr *l, uint32_t frame, uint32_t token);
 void yr_ltr_frame_acked(yr_ltr *l, uint32_t frame);                     /* the viewer got this frame */
 /* the viewer lost frames, or frames were dropped here (too old, queue full): a recovery, rate limited */
 void yr_ltr_lost(yr_ltr *l, uint64_t now_us);
+/* the viewer's loss, its last picture `last`, told before it can have got the recovery already on its way (trip_us: there
+ * and back, and the recovery's own time on the path): not a new one. Two key frames in a row, 57 KB each, on a path just
+ * found narrow, and both too old before they were through (2026-12-23) */
+bool yr_ltr_on_way(const yr_ltr *l, uint32_t last, uint64_t now_us, uint64_t trip_us);
 void yr_ltr_key_asked(yr_ltr *l);                                       /* the viewer asked for a key frame */
 
 /* ---- the viewer's side ---- */

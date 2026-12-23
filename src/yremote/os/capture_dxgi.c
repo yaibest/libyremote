@@ -85,6 +85,7 @@ struct yr_capture {
     int index;
     uint16_t fps;
     yr_capture_fn fn;
+    yr_capture_more_fn more;
     void *u;
     HANDLE thread;
     volatile LONG stop;
@@ -96,6 +97,7 @@ struct yr_capture {
     int quiet;                   /* waits in a row with nothing */
     int last;                    /* the texture handed out last (-1 none), and when */
     uint64_t last_t;
+    uint64_t changed_t;          /* when the screen last changed (last_t: when a picture was given) */
     bool refined;                /* the still picture given again once (REFINE_US) */
     /* P2: scaled to the viewers' box on the GPU (the video processor, BGRA to BGRA): the desktop copied into `full`,
      * then into img at out_w x out_h. box: the asked box packed (w << 16 | h, 0 none), set by yr_capture_resize from
@@ -375,8 +377,11 @@ static DWORD WINAPI cap_thread(LPVOID p) {
             if (++c->quiet == 5000 / (int)wait && c->fresh) cap_hr("no picture in 5 s (the display off, or locked?)", hr);
             uint64_t now = yr_now_us();
             bool refine = c->last >= 0 && !c->refined && now - c->last_t >= REFINE_US;
-            if (refine || (c->last >= 0 && now - c->last_t >= REPEAT_US)) {   /* (a still screen: the last picture again) */
-                c->refined = true;
+            uint64_t still = now - c->changed_t;
+            bool sharpen = c->last >= 0 && c->more && still >= YR_SHARPEN_FROM_US && still < YR_SHARPEN_MAX_US &&
+                           now - c->last_t >= YR_SHARPEN_EVERY_US && c->more(c->u);
+            if (refine || sharpen || (c->last >= 0 && now - c->last_t >= REPEAT_US)) {   /* (a still screen: the last picture again) */
+                c->refined = c->refined || refine;
                 c->last_t = now;
                 c->nmoves = 0;   /* (the same picture again: nothing moved) */
                 c->fn(c->u, &c->img[c->last], now);
@@ -400,7 +405,7 @@ static DWORD WINAPI cap_thread(LPVOID p) {
                 }
                 yr_win_image *im = &c->img[c->next];
                 c->last = c->next;
-                c->last_t = t;
+                c->last_t = c->changed_t = t;
                 c->refined = false;
                 c->next = (c->next + 1) % CAP_TEX;
                 yr_win_lock();
@@ -427,8 +432,8 @@ static DWORD WINAPI cap_thread(LPVOID p) {
     return 0;
 }
 
-yr_capture *yr_capture_start(int index, uint16_t max_w, uint16_t max_h, uint16_t fps, yr_capture_fn fn, void *u, uint16_t *w, uint16_t *h,
-                             char *err, size_t errcap) {
+yr_capture *yr_capture_start(int index, uint16_t max_w, uint16_t max_h, uint16_t fps, yr_capture_fn fn,
+                             yr_capture_more_fn more, void *u, uint16_t *w, uint16_t *h, char *err, size_t errcap) {
     if (!yr_win_device()) { yb_snprintf(err, errcap, "no D3D11 device"); return NULL; }
     yr_win_follow_input_desktop();
     yr_capture *c = yb_calloc(1, sizeof *c);
@@ -437,6 +442,7 @@ yr_capture *yr_capture_start(int index, uint16_t max_w, uint16_t max_h, uint16_t
     c->last = -1;
     c->fps = fps;
     c->fn = fn;
+    c->more = more;
     c->u = u;
     c->box = c->box_applied = ((LONG)max_w << 16) | (LONG)max_h;
     if (!dup_open(c)) { yb_snprintf(err, errcap, "DuplicateOutput failed for display %d", index); free(c); return NULL; }

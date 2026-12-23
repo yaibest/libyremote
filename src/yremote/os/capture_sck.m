@@ -18,14 +18,16 @@
 /* the picture once more this soon after the screen stood still (P1): the frame a scroll stopped on was encoded in a
  * hurry; given again at once, the encoder spends the rate on making it sharp (then every REPEAT_NS as before) */
 #define REFINE_NS 300000000ull
-#define TICK_NS 100000000ull
+#define TICK_NS (YR_SHARPEN_EVERY_US * 1000ull)
 
 @interface YRCapture : NSObject <SCStreamOutput, SCStreamDelegate>
 @property(nonatomic) yr_capture_fn fn;
+@property(nonatomic) yr_capture_more_fn more;
 @property(nonatomic) void *u;
 @property(nonatomic, strong) SCStream *stream;
 @property(nonatomic) CVPixelBufferRef last;          /* retained; the capture queue's */
 @property(nonatomic) uint64_t last_t;
+@property(nonatomic) uint64_t changed_t;              /* when the screen last changed (last_t: when a picture was given) */
 @property(nonatomic) BOOL refined;                    /* the still picture given again once (REFINE_NS) */
 @property(nonatomic, strong) dispatch_source_t repeat;
 @property(nonatomic, strong) dispatch_queue_t q;      /* the capture's queue: frames and the repeat run there */
@@ -51,13 +53,16 @@
     }
     if (self.last) CVPixelBufferRelease(self.last);
     self.last = CVPixelBufferRetain(pb);
-    self.last_t = yr_now_us();
+    self.last_t = self.changed_t = yr_now_us();
     self.refined = NO;
     self.fn(self.u, pb, t);
 }
 - (void)repeatTick {
-    uint64_t now = yr_now_us();
-    if (self.last && !self.refined && now - self.last_t >= REFINE_NS / 1000) {
+    uint64_t now = yr_now_us(), still = now - self.changed_t;
+    if (self.last && self.more && still >= YR_SHARPEN_FROM_US && still < YR_SHARPEN_MAX_US && self.more(self.u)) {
+        self.last_t = now;
+        self.fn(self.u, self.last, now);
+    } else if (self.last && !self.refined && now - self.last_t >= REFINE_NS / 1000) {
         self.refined = YES;
         self.last_t = now;
         self.fn(self.u, self.last, now);
@@ -230,8 +235,8 @@ int yr_capture_displays(yr_capture_display *out, int max) {
     return n;
 }
 
-yr_capture *yr_capture_start(int index, uint16_t max_w, uint16_t max_h, uint16_t fps, yr_capture_fn fn, void *u, uint16_t *w,
-                             uint16_t *h, char *err, size_t errcap) {
+yr_capture *yr_capture_start(int index, uint16_t max_w, uint16_t max_h, uint16_t fps, yr_capture_fn fn, yr_capture_more_fn more,
+                             void *u, uint16_t *w, uint16_t *h, char *err, size_t errcap) {
     @autoreleasepool {
         NSError *e = nil;
         SCShareableContent *c = content_now(&e);
@@ -251,6 +256,7 @@ yr_capture *yr_capture_start(int index, uint16_t max_w, uint16_t max_h, uint16_t
         SCStreamConfiguration *cfg = config_for(pw, ph, fps);
         YRCapture *obj = [YRCapture new];
         obj.fn = fn;
+        obj.more = more;
         obj.u = u;
         obj.display = d.displayID;
         obj.stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:obj];

@@ -1,4 +1,5 @@
 #include "unit.h"
+#include "yremote/proto/caps.h"
 #include "yremote/proto/frame.h"
 #include "yremote/proto/policy.h"
 #include "yremote/session/scene.h"
@@ -46,6 +47,187 @@ void test_policy_rate(void) {
     CHECK_EQ(yr_fec_for_loss(25, 0), 20);
     CHECK_EQ(yr_fec_for_loss(60, 0), 30);
     CHECK_EQ(yr_fec_for_loss(0, 20), 20);
+}
+
+/* the QP cap follows what the rate carries (docs/lab.md, 2026-12-23: the rates where each cap broke and held) */
+void test_policy_qp(void) {
+    uint32_t p1 = 1920 * 1080, p3 = 3346 * 1882;
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 6000, p1, 0, true), 36);
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 4000, p1, 0, true), 42);            /* (36 broke here) */
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 2250, p1, 0, true), YR_QP_NONE);    /* (42 did) */
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 12000, p3, 0, true), 42);           /* a large window over the relay */
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 16000, p3, 0, true), 36);
+    CHECK_EQ(yr_qp_cap(YR_Q_SMOOTH, 35000, p1, 0, true), 42);
+    CHECK_EQ(yr_qp_cap(YR_Q_ORIGINAL, 35000, p1, 0, true), 30);
+    CHECK_EQ(yr_qp_cap(YR_Q_ORIGINAL, 6000, p1, 0, true), 36);
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 0, p1, 0, true), YR_QP_NONE);
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 8000, 0, 0, true), 36);             /* no size yet: the mode's own */
+    /* a rate on the edge does not swing the cap: finer only with a fifth more than it needs, coarser at once */
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 5300, p1, 36, true), 36);
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 5300, p1, 42, true), 42);
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 6300, p1, 42, true), 36);
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 5100, p1, 36, true), 42);
+    /* an encoder that never drops: only where it would go over the rate */
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 2250, p1, 0, false), 36);
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 1500, p1, 0, false), 42);
+    CHECK_EQ(yr_qp_cap(YR_Q_SHARP, 800, p1, 0, false), YR_QP_NONE);
+    CHECK_EQ(yr_qp_cap(YR_Q_ORIGINAL, 3000, p1, 0, false), 30);
+}
+
+/* the pictures shrink only on a path that cannot carry them, after a while, and come back after a longer one */
+void test_policy_fit(void) {
+    uint32_t full = 3346 * 1882;
+    uint64_t s = 1000000u, t = 100 * s;
+    yr_fit f = { 0 };
+    for (int i = 0; i < 60; i++) CHECK(!yr_fit_tick(&f, full, 8000, true, t += s / 4));      /* 1.3 bits: as asked */
+    CHECK_EQ(f.px, 0);
+    for (int i = 0; i < 60; i++) CHECK(!yr_fit_tick(&f, full, 2250, true, t += s / 4));      /* 0.36: still flows, and sharper */
+    for (int i = 0; i < 16; i++) CHECK(!yr_fit_tick(&f, full, 1127, true, t += s / 4));      /* thin for 4 s: a congestion's hold */
+    CHECK(!yr_fit_tick(&f, full, 8000, true, t += s / 4));
+    for (int i = 0; i < 20; i++) CHECK(!yr_fit_tick(&f, full, 1127, true, t += s / 4));
+    CHECK(yr_fit_tick(&f, full, 1127, true, t += s / 4));                                     /* thin for 5 s */
+    CHECK_EQ(f.px, 2504444u);
+    for (int i = 0; i < 80; i++) CHECK(!yr_fit_tick(&f, full, 1300, true, t += s / 4));      /* settled: no swing */
+    for (int i = 0; i < 40; i++) CHECK(!yr_fit_tick(&f, full, 12000, false, t += s / 4));    /* room, not long enough */
+    CHECK(yr_fit_tick(&f, full, 12000, false, t += s / 4));
+    CHECK_EQ(f.px, 0);
+    /* a low number that is only what was sent (a still screen) shrinks nothing */
+    yr_fit g = { 0 };
+    for (int i = 0; i < 80; i++) CHECK(!yr_fit_tick(&g, full, 300, false, t += s / 4));
+    CHECK(!yr_fit_tick(&g, full, 0, true, t += s / 4));                                       /* not known */
+    /* a very poor path: not under YR_FIT_MIN_PX, and a small window left alone */
+    yr_fit m = { 0 };
+    bool moved = false;
+    for (int i = 0; i < 30; i++) moved |= yr_fit_tick(&m, full, 100, true, t += s / 4);
+    CHECK(moved && m.px == YR_FIT_MIN_PX);
+    yr_fit w = { 0 };
+    for (int i = 0; i < 30; i++) CHECK(!yr_fit_tick(&w, 640 * 360, 100, true, t += s / 4));
+}
+
+void test_policy_stall(void) {
+    uint64_t ms = 1000u, t = 5000 * ms;
+    yr_stall s = { 0 };
+    CHECK(!yr_stall_tick(&s, 3000, t));
+    for (int i = 0; i < 100; i++) {                              /* a picture in, a frame out: never */
+        yr_stall_in(&s, t += 16 * ms);
+        yr_stall_out(&s, 6000);
+        CHECK(!yr_stall_tick(&s, 3000, t));
+    }
+    t += 60000 * ms;                                             /* a still screen: nothing put in, not stopped */
+    CHECK(!yr_stall_tick(&s, 3000, t));
+    /* a 100 KB key frame at 230 kbit/s: 3 s of nothing is what it costs there */
+    yr_stall_out(&s, 100000);
+    for (int i = 0; i < 12; i++) {
+        yr_stall_in(&s, t += 250 * ms);
+        CHECK(!yr_stall_tick(&s, 230, t));
+    }
+    /* the rate back at 3 Mbit/s: paid for in 170 ms */
+    yr_stall_in(&s, t += 100 * ms);
+    CHECK(!yr_stall_tick(&s, 3000, t));
+    yr_stall_in(&s, t += 100 * ms);
+    CHECK(yr_stall_tick(&s, 3000, t));
+    /* a new one: a slow first frame is let be for 2 s; paid for long ago but only two pictures: not yet */
+    s = (yr_stall){ 0 };
+    for (int i = 0; i < 20; i++) { yr_stall_in(&s, t += 100 * ms); CHECK(!yr_stall_tick(&s, 3000, t)); }
+    yr_stall_in(&s, t += 100 * ms);
+    CHECK(yr_stall_tick(&s, 3000, t));
+    yr_stall_out(&s, 100);
+    yr_stall_in(&s, t += 100 * ms);
+    yr_stall_in(&s, t += 2000 * ms);
+    CHECK(!yr_stall_tick(&s, 3000, t));
+}
+
+void test_policy_give(void) {
+    uint64_t ms = 1000u, t = 5000 * ms;
+    yr_give g = { 0 };
+    yr_give_tick(&g, true, t);
+    CHECK(!g.gone);
+    g.in = 30; g.out = 28;
+    yr_give_tick(&g, true, t += 500 * ms);                        /* nearly every picture: the cap kept */
+    CHECK(!g.gone && g.in == 0);
+    g.in = 30; g.out = 5;
+    yr_give_tick(&g, true, t += 250 * ms);                        /* (half a second at a time) */
+    CHECK(!g.gone && g.in == 30);
+    yr_give_tick(&g, false, t + 250 * ms);                        /* no cap: nothing to let go */
+    CHECK(!g.gone);
+    g.in = 30; g.out = 5;
+    yr_give_tick(&g, true, t += 750 * ms);
+    CHECK(g.gone);
+    g.in = 30; g.out = 30;
+    yr_give_tick(&g, false, t += 500 * ms);                       /* smooth without it: still moving, still gone */
+    CHECK(g.gone);
+    g.in = 10; g.out = 10;
+    yr_give_tick(&g, false, t += 500 * ms);                       /* 20 a second: it stands, made sharp */
+    CHECK(!g.gone);
+}
+
+static void over_window(yr_over *o, uint32_t in, uint32_t skip, uint32_t bytes, uint32_t kbps, uint64_t *t) {
+    o->in = in; o->out_skip = skip; o->bytes = bytes;
+    yr_over_tick(o, kbps, *t += YR_OVER_US);
+}
+
+void test_policy_over(void) {
+    uint64_t t = 5000000u;
+    yr_over o = { 0 };
+    yr_over_tick(&o, 2200, t);
+    over_window(&o, 28, 2, 160000, 2200, &t);                     /* a few left out: let be */
+    CHECK_EQ(o.step, 0);
+    over_window(&o, 20, 10, 160000, 2200, &t);                    /* a third: 30 fps */
+    CHECK_EQ(o.step, 1);
+    over_window(&o, 8, 7, 90000, 2200, &t);                       /* what had queued before */
+    CHECK_EQ(o.step, 1);
+    for (int i = 0; i < 10; i++) over_window(&o, 15, 0, 120000, 2200, &t);   /* the rate filled: kept */
+    CHECK_EQ(o.step, 1);
+    for (int i = 0; i < 10; i++) over_window(&o, 0, 0, 0, 2200, &t);         /* at a stop too */
+    CHECK_EQ(o.step, 1);
+    over_window(&o, 10, 5, 90000, 1100, &t);                      /* a narrower path: 15 */
+    CHECK_EQ(o.step, 2);
+    for (int i = 0; i < 4; i++) over_window(&o, 2, 6, 90000, 1100, &t);      /* no further */
+    CHECK_EQ(o.step, 2);
+    over_window(&o, 8, 0, 60000, 1600, &t);                       /* two fifths more: 30 again */
+    CHECK_EQ(o.step, 1);
+    over_window(&o, 15, 0, 9000, 1600, &t);                       /* less than half of it, for a second */
+    CHECK_EQ(o.step, 1);
+    over_window(&o, 15, 0, 9000, 1600, &t);
+    CHECK_EQ(o.step, 0);
+}
+
+void test_policy_lid(void) {
+    uint64_t ms = 1000u, t = 5000 * ms;
+    yr_lid l = { 0 };
+    CHECK_EQ(yr_lid_tick(&l, 13000, false, 0, t), 0);                       /* no congestion: nothing */
+    yr_lid_sign(&l, 365, 1600, 0, t);                                /* 20 -> 2 Mbit/s, the first frames dropped */
+    CHECK_EQ(l.kbps, 1400u);
+    yr_lid_sign(&l, 100, 1000, 0, t += 250 * ms);                    /* the same queue's */
+    CHECK_EQ(l.kbps, 1400u);
+    CHECK_EQ(yr_lid_tick(&l, 13000, false, 0, t += 1000 * ms), 700u);       /* draining: half */
+    CHECK(yr_lid_draining(&l, t));
+    yr_lid_drained(&l, t);                                        /* the ping's answer */
+    CHECK(!yr_lid_draining(&l, t));
+    CHECK_EQ(yr_lid_tick(&l, 13000, false, 0, t), 1400u);
+    uint32_t k = 0;
+    for (int i = 0; i < 8; i++) k = yr_lid_tick(&l, 13000, false, 0, t += 250 * ms);
+    CHECK(k > 2200 && k < 2300);                                  /* a quarter more a second */
+    CHECK_EQ(yr_lid_tick(&l, 13000, false, 120, t += 250 * ms), k);   /* some queue: neither */
+    for (int i = 0; i < 4; i++) k = yr_lid_tick(&l, 13000, true, 400, t += 250 * ms);
+    CHECK(k > 1700 && k < 1760);                                  /* a standing one: a quarter less, whatever was measured */
+    for (int i = 0; i < 2; i++) k = yr_lid_tick(&l, 13000, true, 0, t += 250 * ms);
+    CHECK(k > 2650 && k < 2740);                                  /* measured: twofold a second and a bit */
+    l.kbps = 2250;
+    yr_lid_sign(&l, 2000, 1900, 0, t);                                   /* too much: a third less, and drained again */
+    CHECK(l.kbps > 1480 && l.kbps < 1530);
+    CHECK(yr_lid_draining(&l, t += 2400 * ms) && !yr_lid_draining(&l, t += 200 * ms));   /* no answer: at the latest */
+    uint32_t had = l.kbps;
+    yr_lid_sign(&l, 100, 20, 0, t);                                  /* hardly anything got, the queue just drained: a third less */
+    CHECK_EQ(l.kbps, had / 3 * 2);
+    yr_lid_sign(&l, 100, 400, 0, t += 3000 * ms);                    /* narrower still */
+    CHECK_EQ(l.kbps, 350u);
+    yr_lid_sign(&l, 100, 20, 700, t += 3000 * ms);                /* the path known to carry more than that */
+    CHECK_EQ(l.kbps, 700u);
+    for (int i = 0; i < 4; i++) yr_lid_sign(&l, 10, 5, 0, t += 3000 * ms);
+    CHECK_EQ(l.kbps, 150u);                                       /* never under */
+    for (int i = 0; i < 100; i++) k = yr_lid_tick(&l, 4000, false, 0, t += 250 * ms);
+    CHECK(l.kbps == 0 && k == 0);                                 /* up to the path's own: none again */
 }
 
 void test_policy_ltr(void) {

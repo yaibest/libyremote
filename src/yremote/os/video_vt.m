@@ -37,10 +37,11 @@ struct yr_venc {
     size_t cap;
 };
 
-static void set_num(VTCompressionSessionRef s, CFStringRef key, double v) {
+static bool set_num(VTCompressionSessionRef s, CFStringRef key, double v) {
     CFNumberRef n = CFNumberCreate(NULL, kCFNumberDoubleType, &v);
-    VTSessionSetProperty(s, key, n);
+    bool ok = VTSessionSetProperty(s, key, n) == noErr;
     CFRelease(n);
+    return ok;
 }
 
 /* parameter sets of a format description as u16 length + bytes each into out: the length, 0 when none fit */
@@ -236,6 +237,14 @@ void yr_venc_rate(yr_venc *e, uint32_t kbps, uint32_t frame_cap, uint16_t fps) {
     e->cfg.frame_cap = frame_cap;
     e->cfg.fps = fps;
 }
+
+bool yr_venc_max_qp(yr_venc *e, int max_qp) {   /* (taken in the session, no key frame: docs/lab.md, 2026-12-23) */
+    if (!set_num(e->s, kVTCompressionPropertyKey_MaxAllowedFrameQP, max_qp)) return false;
+    e->cfg.max_qp = max_qp;
+    return true;
+}
+
+bool yr_venc_drops(void) { return true; }
 
 void yr_venc_ack(yr_venc *e, uint32_t token) {
     pthread_mutex_lock(&e->lock);

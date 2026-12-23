@@ -14,7 +14,7 @@ typedef struct {
 static int s_start(yr_source *s, int display, uint16_t max_w, uint16_t max_h, uint16_t fps, yr_source_fn fn, void *u, char *err,
                    size_t cap) {
     screen *x = s->impl;
-    x->cap = yr_capture_start(display, max_w, max_h, fps, (yr_capture_fn)fn, u, &x->w, &x->h, err, cap);
+    x->cap = yr_capture_start(display, max_w, max_h, fps, (yr_capture_fn)fn, s->more, u, &x->w, &x->h, err, cap);
     return x->cap ? 0 : -1;
 }
 

@@ -565,6 +565,15 @@ void yr_venc_rate(yr_venc *e, uint32_t kbps, uint32_t frame_cap, uint16_t fps) {
     e->cfg.kbps = kbps;
 }
 
+bool yr_venc_max_qp(yr_venc *e, int max_qp) {   /* (S_OK: may change while streaming; not every encoder takes it) */
+    if (!e->api || ICodecAPI_IsModifiable(e->api, &CODECAPI_AVEncVideoMaxQP) != S_OK) return false;
+    if (!set_ui4(e->api, &CODECAPI_AVEncVideoMaxQP, (ULONG)max_qp)) return false;
+    e->cfg.max_qp = max_qp;
+    return true;
+}
+
+bool yr_venc_drops(void) { return false; }
+
 void yr_venc_ack(yr_venc *e, uint32_t token) { (void)e; (void)token; }
 
 bool yr_venc_thumbnail(yr_venc *e, void *image, uint8_t *out) {
