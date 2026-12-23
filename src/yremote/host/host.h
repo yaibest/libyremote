@@ -93,6 +93,7 @@ typedef struct {                    /* (os/power.h's calls) */
     bool (*can)(void);
     int (*allowed)(bool ask);
     int (*run)(int what);
+    int (*wake)(const uint8_t mac[6]);   /* (os/wol.h) */
 } yr_power_ops;
 
 typedef struct {

@@ -1,4 +1,5 @@
 #include "yremote/proto/recent.h"
+#include "yremote/proto/lans.h"
 #include "yremote/base/yrutil.h"
 
 #include <stdlib.h>
@@ -41,6 +42,7 @@ bool yr_recent_parse(const char *json, size_t len, yr_recent_list *l) {
         yyjson_val *p = yyjson_obj_get(o, "path");
         int64_t pv = yyjson_is_int(p) ? yyjson_get_sint(p) : 0;
         e->path = pv >= 0 && pv < 16 ? (int)pv : 0;
+        e->nlan = yr_lans_get(yyjson_obj_get(o, "lan"), e->lan);
         bool dup = false;   /* (a target listed twice: the first kept) */
         for (int k = 0; k < l->n && !dup; k++) dup = !strcmp(l->e[k].target, e->target);
         if (dup) memset(e, 0, sizeof *e);
@@ -59,6 +61,7 @@ size_t yr_recent_json(const yr_recent_list *l, char *out, size_t cap) {
         yyjson_mut_obj_add_str(d, o, "target", l->e[i].target);
         yyjson_mut_obj_add_int(d, o, "last", l->e[i].last);
         yyjson_mut_obj_add_int(d, o, "path", l->e[i].path);
+        yr_lans_put(d, o, l->e[i].lan, l->e[i].nlan);
         yyjson_mut_arr_append(a, o);
     }
     yyjson_mut_doc_set_root(d, a);
@@ -76,15 +79,24 @@ void yr_recent_touch(yr_recent_list *l, const char *name, const char *target, in
     if (!target || !target[0]) return;
     int at = -1;
     for (int i = 0; i < l->n && at < 0; i++) if (!strcmp(l->e[i].target, target)) at = i;
-    if (at < 0) at = l->n < YR_RECENT_MAX ? l->n++ : YR_RECENT_MAX - 1;   /* (full: the oldest, at the end, goes) */
     yr_recent e;
     memset(&e, 0, sizeof e);
+    if (at >= 0) { memcpy(e.lan, l->e[at].lan, sizeof e.lan); e.nlan = l->e[at].nlan; }
+    if (at < 0) at = l->n < YR_RECENT_MAX ? l->n++ : YR_RECENT_MAX - 1;   /* (full: the oldest, at the end, goes) */
     yb_snprintf(e.name, sizeof e.name, "%s", name && name[0] ? name : target);
     yb_snprintf(e.target, sizeof e.target, "%s", target);
     e.last = when;
     e.path = path;
     memmove(&l->e[1], &l->e[0], (size_t)at * sizeof l->e[0]);
     l->e[0] = e;
+}
+
+void yr_recent_lans(yr_recent_list *l, const char *target, const yr_lan *lan, int n) {
+    for (int i = 0; i < l->n && n > 0; i++)
+        if (!strcmp(l->e[i].target, target)) {
+            l->e[i].nlan = n < YR_LANS_MAX ? n : YR_LANS_MAX;
+            memcpy(l->e[i].lan, lan, (size_t)l->e[i].nlan * sizeof lan[0]);
+        }
 }
 
 void yr_recent_forget(yr_recent_list *l, int i) {

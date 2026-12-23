@@ -30,6 +30,18 @@ void test_proto_recent(void) {
     yr_recent_forget(&m, 0);
     CHECK(m.n == YR_RECENT_MAX - 1 && !strcmp(m.e[0].target, "10.0.0.19:7300"));
 
+    /* where a computer said it is: kept when it is touched again, both ways through the file; bad ones left out */
+    static const yr_lan lan[2] = { { { 2, 0, 0, 0, 0, 0xab }, { 1, 2, 3, 4, 5, 6, 7, 8 }, true }, { { 2, 0, 0, 0, 0, 2 }, { 8 }, false } };
+    yr_recent_lans(&l, "10.0.0.20:7300", lan, 2);
+    yr_recent_lans(&l, "10.0.0.20:7300", lan, 0);
+    yr_recent_touch(&l, "n", "10.0.0.19:7300", 5000, 0);
+    yr_recent_touch(&l, "n", "10.0.0.20:7300", 5001, 0);
+    CHECK((k = yr_recent_json(&l, out, sizeof out)) > 0 && strstr(out, "0200000000ab") && yr_recent_parse(out, k, &m));
+    CHECK(m.e[0].nlan == 2 && !memcmp(m.e[0].lan, lan, sizeof lan) && m.e[1].nlan == 0);
+    const char *bl = "[{\"target\":\"a:1\",\"lan\":[7,{\"mac\":\"0200000000\",\"net\":\"0102030405060708\"},{\"mac\":\"02000000000g\",\"net\":\"0102030405060708\"},"
+                     "{\"mac\":\"020000000001\",\"net\":\"0102030405060708\"}]}]";
+    CHECK(yr_recent_parse(bl, strlen(bl), &m) && m.e[0].nlan == 1 && m.e[0].lan[0].mac[5] == 1 && !m.e[0].lan[0].wired);
+
     /* the outside: not a list, no target, a duplicate, not UTF-8, a negative time */
     CHECK(!yr_recent_parse("{}", 2, &m) && m.n == 0);
     const char *j = "[{\"name\":\"a\"},{\"target\":\"x:1\",\"last\":-5},{\"target\":\"x:1\",\"name\":\"dup\"},"

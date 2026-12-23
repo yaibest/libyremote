@@ -81,6 +81,10 @@ void test_proto_msg_bodies(void) {
     CHECK(!yr_power_state_get(&m, &ps, &pw, &pn));
     CHECK(one(buf, yr_power_state_put(buf, sizeof buf, YR_PW_END, YR_PWS_COUNTING, 9), &m) && !yr_power_state_get(&m, &ps, &pw, &pn));
     CHECK(one(buf, yr_power_state_put(buf, sizeof buf, YR_PW_LOGOUT, YR_PWS_END, 0), &m) && !yr_power_state_get(&m, &ps, &pw, &pn));
+    uint8_t mac[6] = { 2, 0, 0, 0, 0, 9 }, mac2[6] = { 0 };
+    CHECK(one(buf, yr_wake_put(buf, sizeof buf, mac), &m) && yr_wake_get(&m, mac2) && !memcmp(mac, mac2, 6));
+    m.len -= 1;
+    CHECK(!yr_wake_get(&m, mac2));
     static yr_frame_acks fa, fb;
     fa.stream = 1; fa.n = 3;
     for (int i = 0; i < 3; i++) { fa.a[i].frame = (uint32_t)(10 + i); fa.a[i].ms = (uint32_t)(1000 + i); }
@@ -224,7 +228,10 @@ void test_proto_caps(void) {
     w.ndisplays = 2;
     CHECK(yr_welcome_json(&w, js, sizeof js) > 0 && yr_welcome_parse(js, strlen(js), &w2));
     CHECK(w2.ndisplays == 2 && w2.displays[1].x == 2560 && w2.displays[0].main && w2.codec == YR_CODEC_HEVC);
-    CHECK(w2.os == w.os);
+    CHECK(w2.os == w.os && !w2.nlan && !strstr(js, "lan"));
+    w.lan[0] = (yr_lan){ { 2, 1, 0, 0, 0, 3 }, { 9 }, true };
+    w.nlan = 1;
+    CHECK(yr_welcome_json(&w, js, sizeof js) > 0 && yr_welcome_parse(js, strlen(js), &w2) && w2.nlan == 1 && !memcmp(&w2.lan[0], &w.lan[0], sizeof w.lan[0]));
     yr_view v = { 1, 1280, 720, YR_Q_ORIGINAL, true, true }, v2;
     CHECK(yr_view_json(&v, js, sizeof js) > 0 && yr_view_parse(js, strlen(js), &v2));
     CHECK(v2.display == 1 && v2.w == 1280 && v2.pause && v2.quality && v2.mode == YR_Q_ORIGINAL);

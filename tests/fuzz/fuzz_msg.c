@@ -12,7 +12,8 @@ static int each(void *u, const yr_msg *m) {
     yr_u8_get(m, &b); yr_u32_get(m, &w); yr_input_get(m, &e);
     uint8_t ps, pw;
     if (yr_privacy_state_get(m, &ps, &pw) && (ps >= YR_PV_END || pw >= YR_PVW_END)) __builtin_trap();
-    uint8_t pn;
+    uint8_t pn, mac[6];
+    if (yr_wake_get(m, mac) && m->len != 6) __builtin_trap();
     if (yr_power_state_get(m, &ps, &pw, &pn) && (ps >= YR_PW_END || pw >= YR_PWS_END)) __builtin_trap();
     yr_scroll_hint sh;
     if (yr_scroll_hint_get(m, &sh) && ((uint32_t)sh.x + sh.w > 65536u || !sh.h)) __builtin_trap();

@@ -190,6 +190,14 @@ bool yr_power_state_get(const yr_msg *m, uint8_t *what, uint8_t *state, uint8_t 
     return true;
 }
 
+size_t yr_wake_put(uint8_t *out, size_t cap, const uint8_t mac[6]) { return yr_msg_put(out, cap, YR_MSG_WAKE, 0, mac, 6); }
+
+bool yr_wake_get(const yr_msg *m, uint8_t mac[6]) {
+    if (m->type != YR_MSG_WAKE || m->len != 6) return false;
+    memcpy(mac, m->body, 6);
+    return true;
+}
+
 bool yr_tool_answer_get(const yr_msg *m, uint8_t *tag, uint8_t *why) {
     if (m->type != YR_MSG_TOOL_ANSWER || m->len != 2) return false;
     *tag = m->body[0];

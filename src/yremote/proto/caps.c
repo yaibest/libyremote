@@ -1,4 +1,5 @@
 #include "yremote/proto/caps.h"
+#include "yremote/proto/lans.h"
 #include "yremote/proto/frame.h"
 #include "yremote/base/yrutil.h"
 
@@ -292,6 +293,7 @@ size_t yr_welcome_json(const yr_welcome *w, char *out, size_t cap) {
     static const char *const os_names[] = { "", "mac", "windows", "linux" };
     if (w->proof[0]) yyjson_mut_obj_add_str(d, o, "proof", w->proof);
     if (w->os > 0 && w->os < YR_COUNT(os_names)) yyjson_mut_obj_add_str(d, o, "os", os_names[w->os]);
+    yr_lans_put(d, o, w->lan, w->nlan);
     return finish(d, o, out, cap);
 }
 
@@ -316,6 +318,7 @@ bool yr_welcome_parse(const char *json, size_t len, yr_welcome *w) {
         w->chroma = ch == 444 ? YR_CHROMA_444 : YR_CHROMA_420;
         w->ndisplays = displays_get(yyjson_obj_get(o, "displays"), w->displays);
         w->no_pic = yyjson_is_false(yyjson_obj_get(o, "pic"));
+        w->nlan = yr_lans_get(yyjson_obj_get(o, "lan"), w->lan);
         ok = w->v >= 1 && (w->codec || w->no_pic) && (ch == 420 || ch == 444);
     }
     yyjson_doc_free(doc);

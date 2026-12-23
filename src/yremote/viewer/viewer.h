@@ -112,6 +112,11 @@ bool yr_viewer_privacy_get(yr_viewer *v, uint8_t *state, uint8_t *why);
  * (YR_PWS_*, proto/msg.h; 0 nothing said yet), the seconds left */
 void yr_viewer_power(yr_viewer *v, int what);
 int yr_viewer_power_get(yr_viewer *v, uint8_t *state, uint8_t *secs);
+/* where the computer over there is, as its welcome said (only to one who may restart it): how many. And another
+ * computer's card there started from it: the last one's state (YR_WK_*, proto/msg.h), -1 none asked */
+int yr_viewer_lans(yr_viewer *v, yr_lan l[YR_LANS_MAX]);
+void yr_viewer_wake(yr_viewer *v, const uint8_t mac[6]);
+int yr_viewer_wake_get(yr_viewer *v);
 /* what comes recorded into files in folder dir, named after name (movie.h), over a broken connection too, until dir is
  * NULL. The picture keeps its size meanwhile (yr_viewer_size) and comes though nobody looks (yr_viewer_pause). The host is
  * told, and shows it. look: false when there was none */

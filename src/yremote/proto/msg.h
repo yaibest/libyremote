@@ -66,9 +66,13 @@ enum {
                               * screen; 0: no more */
     YR_MSG_POWER_STATE = 85, /* host -> viewer: u8 which, u8 YR_PWS_*, u8 seconds left */
     YR_MSG_RECORDING = 86,   /* viewer -> host: u8 it records what it sees (its word only: shown there, not relied on) */
+    YR_MSG_WAKE = 87,        /* viewer -> host: 6 bytes, another computer's card: a magic packet into the host's networks
+                              * (tools.md "远程开机"; YR_PERM_POWER) */
+    YR_MSG_WAKE_STATE = 88,  /* host -> viewer: u8 YR_WK_* */
     YR_MSG_TYPES_END = 96
 };
 
+enum { YR_WK_ASKED = 0, YR_WK_SENT, YR_WK_DENIED, YR_WK_FAILED, YR_WK_END };
 #define YR_PV_BEAT_MS 500
 #define YR_PV_GONE_MS 2300
 enum { YR_PV_OFF = 0, YR_PV_STARTING, YR_PV_ON, YR_PV_HOLE /* on, and that system shows something it does not cover */, YR_PV_END };
@@ -132,6 +136,8 @@ size_t yr_privacy_state_put(uint8_t *out, size_t cap, uint8_t state, uint8_t why
 bool yr_privacy_state_get(const yr_msg *m, uint8_t *state, uint8_t *why);
 size_t yr_power_state_put(uint8_t *out, size_t cap, uint8_t what, uint8_t state, uint8_t secs);
 bool yr_power_state_get(const yr_msg *m, uint8_t *what, uint8_t *state, uint8_t *secs);
+size_t yr_wake_put(uint8_t *out, size_t cap, const uint8_t mac[6]);
+bool yr_wake_get(const yr_msg *m, uint8_t mac[6]);
 size_t yr_u32_put(uint8_t *out, size_t cap, uint16_t type, uint32_t v);    /* CLIP_GET */
 bool yr_u32_get(const yr_msg *m, uint32_t *v);
 

@@ -1,4 +1,5 @@
 #include "yremote/host/host.h"
+#include "yremote/os/wol.h"
 #include "yremote/host/mark.h"
 #include "yremote/host/uhost.h"
 #include "yremote/base/ident.h"
@@ -73,6 +74,9 @@ typedef struct conn {
     uint64_t want_pv;               /* it wants the privacy screen: said then (YR_MSG_PRIVACY); 0 not */
     bool pv_over;                   /* the person here ended it: not again for this viewer's connection */
     uint8_t pv_told[2], pv_why;     /* the state said last; why not */
+    bool ask_wake;                  /* YR_MSG_WAKE's, for the tick: that card */
+    uint8_t wake_mac[6];
+    uint64_t wake_at;               /* the last one sent: one a second at most */
     int ask_pw;                     /* YR_MSG_POWER's, and one more, for the tick; 0 none */
     bool recs;                      /* it says it records */
     bool can_444;                   /* this viewer decodes the codec in 4:4:4 and an encoder here makes it */
@@ -176,6 +180,9 @@ struct yr_host {
     uint64_t pv_since;              /* it was up then */
     uint16_t pv_uid;                /* for this viewer */
     const yr_power_ops *power;
+    yr_lan lan[YR_LANS_MAX];        /* where this computer is (under the lock; lan_at: the tick's) */
+    int nlan;
+    uint64_t lan_at;
     int pw_what, pw_told, pw_stop;  /* a restart ... under way (lock): which; the seconds said; 1 stopped by the person here, 2 by its viewer */
     uint16_t pw_uid;
     uint64_t pw_at;
@@ -686,6 +693,7 @@ static int on_main(void *u, const yr_msg *m) {
         if (yr_u8_get(m, &w) && w < YR_PW_END) c->ask_pw = w + 1;
         break;
     }
+    case YR_MSG_WAKE: c->ask_wake |= yr_wake_get(m, c->wake_mac); break;   /* (wake_apply) */
     case YR_MSG_RECORDING: {
         uint8_t on;
         if (yr_u8_get(m, &on)) c->recs = on != 0;
@@ -1247,6 +1255,7 @@ static void decide_run(void *arg) {
     if (h->uh) wl.feat |= YR_FEAT_FS | YR_FEAT_TERM | YR_FEAT_FWD;
     if (h->pv->can()) wl.feat |= YR_FEAT_PRIVACY;
     if (h->power->can()) wl.feat |= YR_FEAT_POWER;
+    if (grant & YR_PERM_POWER) { uv_mutex_lock(&h->lock); memcpy(wl.lan, h->lan, sizeof wl.lan); wl.nlan = h->nlan; uv_mutex_unlock(&h->lock); }
     yb_snprintf(wl.proof, sizeof wl.proof, "%s", confirm);
     wl.chroma = c->chroma;
     wl.ndisplays = h->src->displays(h->src, wl.displays, YR_DISPLAYS_MAX);
@@ -1827,7 +1836,7 @@ static void privacy_apply(yr_host *h, uint64_t now, bool off) {
 
 /* this computer restarted, shut down, its person logged out (tools.md "电源"): asked by a viewer that may, said on the mark
  * for YR_POWER_WAIT_S, where the person stops it with one click; then the system's */
-static const yr_power_ops SYSTEM_POWER = { yr_power_can, yr_power_allowed, yr_power_do };
+static const yr_power_ops SYSTEM_POWER = { yr_power_can, yr_power_allowed, yr_power_do, yr_wake_send };
 static void power_apply(yr_host *h, uint64_t now) {
     struct { uint32_t chan; uint8_t what, st, secs; } say[YR_HOST_CONNS + 1];
     int n = 0, run = 0;
@@ -1897,6 +1906,43 @@ static void power_apply(yr_host *h, uint64_t now) {
     }
 }
 
+/* another computer of this one's networks started (tools.md "远程开机"): asked by a viewer that may restart this one */
+#define LANS_US 60000000u           /* where this computer is, looked at again this often */
+static void wake_apply(yr_host *h, uint64_t now) {
+    if (!h->lan_at || now - h->lan_at > LANS_US) {
+        yr_lan l[YR_LANS_MAX];
+        int n = yr_lans_here(l, YR_LANS_MAX);
+        uv_mutex_lock(&h->lock);
+        memcpy(h->lan, l, (size_t)n * sizeof l[0]);
+        h->nlan = n;
+        uv_mutex_unlock(&h->lock);
+        h->lan_at = now;
+    }
+    for (int i = 0; i < YR_HOST_CONNS; i++) {
+        conn *c = &h->conns[i];
+        uint8_t mac[6], b[16], st;
+        uv_mutex_lock(&h->lock);
+        bool ask = c->ask_wake && c->live && !c->dead && c->chan, may = (c->grant & YR_PERM_POWER) != 0;
+        if (ask && may && now - c->wake_at < 1000000u) ask = false;   /* (the next one waits for its second) */
+        else c->ask_wake = false;
+        memcpy(mac, c->wake_mac, 6);
+        uint32_t chan = c->chan;
+        uint16_t uid = c->uid;
+        if (ask && may) c->wake_at = now;
+        uv_mutex_unlock(&h->lock);
+        if (!ask) continue;
+        st = !may ? YR_WK_DENIED : h->power->wake(mac) ? YR_WK_FAILED : YR_WK_SENT;
+        if (may) {
+            yr_rec e = { .kind = YR_REC_POWER };
+            yb_snprintf(e.what, sizeof e.what, "wake");
+            yb_snprintf(e.name2, sizeof e.name2, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+            if (st == YR_WK_FAILED) yb_snprintf(e.why, sizeof e.why, "failed");
+            record_of(h, uid, &e);
+        }
+        yr_node_send(h->node, chan, b, yr_u8_put(b, sizeof b, YR_MSG_WAKE_STATE, st));
+    }
+}
+
 /* who is here, told when it changes and on the screen; every second (off: hidden, the host closes) */
 #define MARK_POWER (-8)             /* the mark's button that stops a restart */
 #define MARK_LEFT (-7)              /* the mark's row of the terminals left (no viewer's handle is below 0) */
@@ -1952,6 +1998,7 @@ static void tick_run(void *arg) {
         audio_apply(h);
         mute_apply(h, false);
         power_apply(h, now);
+        wake_apply(h, now);
         privacy_apply(h, now, false);
         who_apply(h, now, false);
         for (int i = 0; i < YR_HOST_CONNS; i++) {

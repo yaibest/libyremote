@@ -83,6 +83,8 @@ typedef struct {
     uint8_t os;               /* the host's system (YR_OS_*): the key mapping's "auto" (Ctrl and Command across systems) */
     unsigned feat;            /* YR_FEAT_* */
     bool no_pic;              /* "pic": false: as the hello asked: no codec is said */
+    yr_lan lan[YR_LANS_MAX];  /* where it is, to start it later or others from it: only to one who may restart it (YR_PERM_POWER) */
+    int nlan;
 } yr_welcome;
 
 enum { YR_OS_UNKNOWN = 0, YR_OS_MAC = 1, YR_OS_WINDOWS = 2, YR_OS_LINUX = 3 };

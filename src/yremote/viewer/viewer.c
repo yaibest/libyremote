@@ -119,6 +119,8 @@ struct yr_viewer {
     uint64_t pv_at;
     uint8_t pv_state, pv_why;        /* as the host said last (lock) */
     /* a restart asked for (lock): which, as the host said last */
+    yr_lan lan[YR_LANS_MAX];         /* the welcome's */
+    int nlan, wake;                  /* wake: YR_WK_* and one more; 0 none asked */
     int pw_what;
     uint8_t pw_state, pw_secs;
     uv_mutex_t mv_lock;              /* movie: held by a frame's handing over, a start, a look (taken with no other lock) */
@@ -388,6 +390,8 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
         uv_mutex_lock(&v->lock);
         v->host_feat = w.feat;
         v->grant_now = w.grant;
+        memcpy(v->lan, w.lan, sizeof v->lan);
+        v->nlan = w.nlan;
         bool asked = v->ask.cap_kbps || v->ask.fps || v->ask.chroma || v->ask.mute || v->ask.lock;
         uv_mutex_unlock(&v->lock);
         if (asked) view_send(v);   /* (asked before the channel was there, or a new service after a reconnect) */
@@ -464,6 +468,8 @@ static int on_main(void *u, const yr_msg *m) {
         if (pst == YR_PV_OFF && pwhy) v->pv_want = false;   /* (it said why not: a new click asks again) */
         v->perms_tell = true;   /* (the interface looks again) */
     }
+    uint8_t wk;
+    if (m->type == YR_MSG_WAKE_STATE && yr_u8_get(m, &wk) && wk < YR_WK_END) { v->wake = wk + 1; v->perms_tell = true; }
     uint8_t pwt, pws, pwl;
     if (yr_power_state_get(m, &pwt, &pws, &pwl)) {
         v->pw_what = pwt;
@@ -1211,6 +1217,28 @@ int yr_viewer_power_get(yr_viewer *v, uint8_t *state, uint8_t *secs) {
     int w = v->pw_what;
     *state = v->pw_state;
     *secs = v->pw_secs;
+    uv_mutex_unlock(&v->lock);
+    return w;
+}
+
+int yr_viewer_lans(yr_viewer *v, yr_lan l[YR_LANS_MAX]) {
+    uv_mutex_lock(&v->lock);
+    int n = v->nlan;
+    memcpy(l, v->lan, sizeof v->lan);
+    uv_mutex_unlock(&v->lock);
+    return n;
+}
+void yr_viewer_wake(yr_viewer *v, const uint8_t mac[6]) {
+    uint8_t buf[16];
+    uv_mutex_lock(&v->lock);
+    uint32_t ch = v->state == YR_VS_LIVE ? v->chan : 0;
+    v->wake = (ch ? YR_WK_ASKED : YR_WK_FAILED) + 1;
+    uv_mutex_unlock(&v->lock);
+    if (ch) yr_node_send(v->node, ch, buf, yr_wake_put(buf, sizeof buf, mac));
+}
+int yr_viewer_wake_get(yr_viewer *v) {
+    uv_mutex_lock(&v->lock);
+    int w = v->wake - 1;
     uv_mutex_unlock(&v->lock);
     return w;
 }
