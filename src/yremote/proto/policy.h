@@ -40,6 +40,15 @@ uint32_t yr_frame_cap(uint32_t kbps, uint16_t fps, int rtt_ms);
  * frame (50 KB, the window still small: several round trips) as too old, again and again: nothing decoded in 20 s;
  * 2000 ms: 60 fps, no freeze (2026-12-22, plans/09 M3 "far") */
 uint16_t yr_max_age_for(const yr_tier_params *t, int rtt_ms);
+/* The video stream's FEC and max_age_ms are fixed when it opens, and it opens within the first round trips: over the
+ * relay before the punch, or with a first round trip read as 200 ms on a path of 1 (2026-12-23), so a direct path kept
+ * the relay's 20 % for the whole session. True: what the path wants now (fec, age: set either way) is far enough from
+ * what it was opened with (path_was, fec_was, age_was) for a stream of its own: another FEC, or on another path an age
+ * half as long again, either way. More FEC only on another path (a round trip that grows on the same one is a queue's,
+ * FEC would feed it); less only once the path is seen to lose nothing (clean) and the round trip is clear of the tiers'
+ * 60 ms */
+bool yr_stream_stale(int path_was, uint8_t fec_was, uint16_t age_was, int path, int rtt_ms, bool clean, uint8_t *fec,
+                     uint16_t *age);
 /* The coarsest QP a frame may have (H.264's and HEVC's scale) for the quality asked for (YR_Q_*) at this rate and
  * picture size; YR_QP_NONE: no cap. now: the cap in effect (0: none yet), a finer one needs a fifth more rate, so it does
  * not swing. A cap keeps text sharp by giving up frames instead, which only works while the rate carries the capped

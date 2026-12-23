@@ -6,7 +6,7 @@
 
 void test_policy_tier(void) {
     yr_tier_params t = yr_tier_pick(YR_PATH_P2P, 20, 5000000);
-    CHECK(t.tier == YR_TIER_STANDARD && t.max_fps == 60 && t.max_age_ms == 300);
+    CHECK(t.tier == YR_TIER_STANDARD && t.max_fps == 60 && t.max_age_ms == 500);
     t = yr_tier_pick(YR_PATH_P2P, 80, 5000000);                 /* far away: the relay tier */
     CHECK(t.tier == YR_TIER_RELAY && t.fec_min == 20);
     t = yr_tier_pick(YR_PATH_UDP_RELAY, 20, 5000000);
@@ -21,11 +21,39 @@ void test_policy_tier(void) {
     CHECK(t.tier == YR_TIER_STANDARD);
     /* the frames' age limit grows with the round trip (a key frame takes several on a far path) */
     yr_tier_params s20 = yr_tier_pick(YR_PATH_P2P, 20, 0), r240 = yr_tier_pick(YR_PATH_P2P, 240, 0);
-    CHECK_EQ(yr_max_age_for(&s20, 20), 300);                    /* near: the tier's */
-    CHECK_EQ(yr_max_age_for(&s20, 0), 300);                     /* not known: the tier's */
+    CHECK_EQ(yr_max_age_for(&s20, 20), 500);                    /* near: the tier's */
+    CHECK_EQ(yr_max_age_for(&s20, 0), 500);                     /* not known: the tier's */
     CHECK_EQ(yr_max_age_for(&r240, 80), 520);
     CHECK_EQ(yr_max_age_for(&r240, 240), 1160);
     CHECK_EQ(yr_max_age_for(&r240, 900), 2000);                 /* at most 2 s */
+
+    /* a stream opened for another path, or with a first round trip read too long, is opened again */
+    static const struct { int path_was, fec_was, age_was, path, rtt; bool clean, again; int fec, age; } st[] = {
+        { YR_PATH_UDP_RELAY, 20, 500, YR_PATH_P2P, 10, false, false, 20, 500 },       /* the punch after the relay: as it is */
+        { YR_PATH_UDP_RELAY, 20, 500, YR_PATH_P2P, 10, true, true, 10, 500 },         /* ... until nothing is seen lost */
+        { YR_PATH_UDP_RELAY, 20, 1000, YR_PATH_P2P, 10, false, true, 20, 500 },       /* from a far relay: its age */
+        { YR_PATH_P2P, 20, 1088, YR_PATH_P2P, 1, true, true, 10, 500 },               /* 222 ms at first, 1 in truth */
+        { YR_PATH_P2P, 20, 1088, YR_PATH_P2P, 1, false, false, 20, 500 },
+        { YR_PATH_UDP_RELAY, 20, 1088, YR_PATH_UDP_RELAY, 40, true, false, 20, 500 },
+        { YR_PATH_P2P, 10, 500, YR_PATH_UDP_RELAY, 40, true, true, 20, 500 },         /* back to the relay */
+        { YR_PATH_UDP_RELAY, 20, 500, YR_PATH_WS_RELAY, 40, false, true, 0, 500 },    /* no FEC over TCP */
+        { YR_PATH_WS_RELAY, 0, 500, YR_PATH_UDP_RELAY, 40, false, true, 20, 500 },
+        { YR_PATH_P2P, 10, 500, YR_PATH_P2P, 10, true, false, 10, 500 },
+        { YR_PATH_UDP_RELAY, 20, 500, YR_PATH_P2P, 80, true, false, 20, 520 },        /* far: as over the relay */
+        { YR_PATH_P2P, 10, 500, YR_PATH_P2P, 240, true, false, 10, 1160 },            /* a queue grew: not on the same path */
+        { YR_PATH_P2P, 20, 520, YR_PATH_P2P, 55, true, false, 20, 500 },              /* near the tiers' edge: as it is */
+        { YR_PATH_P2P, 20, 1088, YR_PATH_NONE, 10, true, false, 20, 1088 },           /* no path now */
+        { YR_PATH_P2P, 20, 1088, YR_PATH_P2P, 0, true, false, 20, 1088 },             /* no round trip known */
+    };
+    for (unsigned i = 0; i < sizeof st / sizeof st[0]; i++) {
+        uint8_t fec;
+        uint16_t age;
+        bool again = yr_stream_stale(st[i].path_was, (uint8_t)st[i].fec_was, (uint16_t)st[i].age_was, st[i].path, st[i].rtt,
+                                     st[i].clean, &fec, &age);
+        CHECK_EQ(again, st[i].again);
+        CHECK_EQ(fec, st[i].fec);
+        CHECK_EQ(age, st[i].age);
+    }
 }
 
 void test_policy_rate(void) {

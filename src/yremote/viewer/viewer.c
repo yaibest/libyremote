@@ -35,6 +35,8 @@ struct yr_viewer {
     int state;
     char why[200];                  /* (a host's reason: "capture: <the system's words>" can be long) */
     uint32_t session, service, chan, input, video, cursor;
+    uint32_t video_was;             /* the picture's stream before it (the host opens another for another path): its last
+                                     * frames still count */
     yr_vstate vs;
     yr_ring queue;
     yr_msg_reader main_rd;
@@ -231,7 +233,7 @@ static void service_reset(yr_viewer *v) {
     v->fs_ask_at = 0;
     yr_msg_reader_free(&v->files_rd);
     yr_msg_reader_init(&v->files_rd);
-    v->service = v->chan = v->input = v->video = v->cursor = v->audio = v->moves = 0;
+    v->service = v->chan = v->input = v->video = v->video_was = v->cursor = v->audio = v->moves = 0;
     memset(&v->hint, 0, sizeof v->hint);
     v->moves_want = false;
     yr_vstate_init(&v->vs);
@@ -784,7 +786,7 @@ static void hook_media_open(void *u, uint32_t session, uint32_t service, uint32_
     yr_viewer *v = u;
     uv_mutex_lock(&v->lock);
     if (service == v->service) {
-        if (tag == YR_TAG_VIDEO) v->video = media;
+        if (tag == YR_TAG_VIDEO) { v->video_was = v->video; v->video = media; }
         if (tag == YR_TAG_CURSOR) v->cursor = media;
         if (tag == YR_TAG_AUDIO) { v->audio = media; v->aseq_known = false; }
     }
@@ -845,11 +847,13 @@ static void hook_media_frame(void *u, uint32_t media, const void *buf, size_t le
         audio_frame(v, buf, len, now);
         return;
     }
-    if (media != v->video) { uv_mutex_unlock(&v->lock); return; }
+    if (media != v->video && (media != v->video_was || !media)) { uv_mutex_unlock(&v->lock); return; }
     v->frames_in++;
     v->bytes_in += len;
     yr_frame f;
     if (!yr_frame_parse(buf, len, &f)) { uv_mutex_unlock(&v->lock); return; }   /* (a bad frame: as if lost) */
+    /* (one of the stream before, after a newer one on this: it was told as lost, nothing waits for it) */
+    if (media != v->video && v->vs.started && f.frame < v->vs.expect) { uv_mutex_unlock(&v->lock); return; }
     yr_vdecision d = yr_vstate_frame(&v->vs, f.frame, f.flags, lost_before, now);
     if (getenv("YREMOTE_DEBUG") && (d.send_loss || lost_before || !d.decode))
         fprintf(stderr, "viewer: frame %u flags %#x lost_before %u: %s%s\n", f.frame, f.flags, lost_before,

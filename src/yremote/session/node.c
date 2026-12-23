@@ -237,7 +237,10 @@ yr_node *yr_node_open(const yr_node_cfg *c, char *err, size_t errcap) {
      * YREMOTE_MEDIA_PACE=N the lab's (0 off) */
     char ov[96];   /* (read by npf_create: engine_config.c copies the overrides into its conf) */
     const char *mp = getenv("YREMOTE_MEDIA_PACE");
-    yb_snprintf(ov, sizeof ov, "%smedia_pace = %d\n", platform ? "remote_admin = off\n" : "", mp ? atoi(mp) : 250);
+    /* login_nat_wait (0009): a node just started calls at once, over the relay, and the punch follows once its NAT is
+     * measured (0.7 to 1.6 s before: the picture waited for it at every connect); the host's streams follow the path
+     * (host.c stream_follow) */
+    yb_snprintf(ov, sizeof ov, "%smedia_pace = %d\n", platform ? "remote_admin = off\nlogin_nat_wait = 0\n" : "", mp ? atoi(mp) : 250);
     o.overrides = ov;
     o.log_level = getenv("YREMOTE_NPF_DEBUG") ? NPF_LEVEL_DEBUG : NPF_LEVEL_WARN;
     o.cb = &cb;

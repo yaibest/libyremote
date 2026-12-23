@@ -16,7 +16,9 @@ yr_tier_params yr_tier_pick(int path, int rtt_ms, uint32_t target_bytes_s) {
     } else if (path == YR_PATH_UDP_RELAY || rtt_ms >= 60) {
         t = (yr_tier_params){ YR_TIER_RELAY, 60, 12000, 20, 500 };
     } else {
-        t = (yr_tier_params){ YR_TIER_STANDARD, 60, 35000, 10, 300 };
+        /* (500 as the relay's: at 5 % loss and 24 ms 300 dropped 13 frames in one run of three, a stop of 0.6 s, and 500
+         * none; a path that narrows is met as soon with either, docs/lab.md) */
+        t = (yr_tier_params){ YR_TIER_STANDARD, 60, 35000, 10, 500 };
     }
     return t;
 }
@@ -28,6 +30,18 @@ uint16_t yr_max_age_for(const yr_tier_params *t, int rtt_ms) {
         if (r > a) a = r;
     }
     return (uint16_t)(a > 2000 ? (t->max_age_ms > 2000 ? t->max_age_ms : 2000) : a);
+}
+
+bool yr_stream_stale(int path_was, uint8_t fec_was, uint16_t age_was, int path, int rtt_ms, bool clean, uint8_t *fec,
+                     uint16_t *age) {
+    *fec = fec_was;
+    *age = age_was;
+    if (path == YR_PATH_NONE || rtt_ms <= 0) return false;
+    yr_tier_params t = yr_tier_pick(path, rtt_ms, 0);
+    *age = yr_max_age_for(&t, rtt_ms);
+    if (path == YR_PATH_WS_RELAY || (t.fec_min < fec_was && clean && rtt_ms <= 50) || (t.fec_min > fec_was && path != path_was))
+        *fec = t.fec_min;
+    return *fec != fec_was || (path != path_was && (*age * 3u <= age_was * 2u || *age * 2u >= age_was * 3u));
 }
 
 uint32_t yr_rate_kbps(uint32_t target_bytes_s, const yr_tier_params *t) {

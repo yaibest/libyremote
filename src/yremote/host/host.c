@@ -45,6 +45,11 @@
 #define FULL_FOR_MS 1500u    /* no pictures for it this long at most (no answers at all: the frames go, and get too old) */
 #define DRAIN_SLACK_MS 60u   /* a ping back within 1.5 round trips and this: the path's queue is out */
 #define PW_TRIES 8                  /* sessions with an access password exchange open (the oldest replaced: it asks again) */
+#define STREAM_STEADY_US 1000000u    /* another path this long: the picture's colour and stream follow it (stream_follow) */
+#define STREAM_EVERY_US 10000000u    /* ... a stream this often at most, after the first time */
+#define CLEAN_FRAMES 100u
+#define CLEAN_ONE_IN 50u
+#define STREAM_KEEP_US 2000000u      /* the one before closed this long after: what it had under way still comes */
 #define PW_TRY_US 60000000ull       /* an exchange is good for a minute, and for one answer */
 #define TAKEN_N 16
 #define TAKEN_US 600000000ull
@@ -87,7 +92,17 @@ typedef struct conn {
     int ask_pw;                     /* YR_MSG_POWER's, and one more, for the tick; 0 none */
     bool recs;                      /* it says it records */
     bool can_444;                   /* this viewer decodes the codec in 4:4:4 and an encoder here makes it */
-    uint8_t neg_chroma, enc_chroma; /* the chroma negotiated at its start, and its encoder's */
+    uint8_t neg_direct, neg_relay;  /* the chroma negotiated at its start, for a direct path and for a relay */
+    int ch_path;                    /* the path that goes for (chroma_for), and since when it is another now (0: it is not) */
+    uint64_t ch_since;
+    uint8_t enc_chroma;             /* its encoder's */
+    uint32_t media_was;             /* the picture's stream before this one, until STREAM_KEEP_US (stream_follow) */
+    int so_path;                    /* what this one was opened for (yr_stream_stale) */
+    uint8_t so_fec;
+    uint16_t so_age;
+    bool so_again;                  /* opened again once already */
+    uint64_t so_at, so_since;       /* when; and since when the path wants another (0: it does not) */
+    uint64_t so_frames;             /* the frames sent before it */
     uint64_t since_us;              /* (the banner's) live since */
     yr_scenes scenes;               /* under the engine lock, cleared at each key frame */
     uint32_t move_seq;              /* the newest input that placed the pointer (a move, a button with where): an older
@@ -373,6 +388,14 @@ static void enc_out(void *u, const yr_venc_out *o) {
 }
 
 static bool disp_same(const yr_display *a, int na, const yr_display *b, int nb);
+
+/* the picture's colour: what the viewer asked for, or as negotiated for the path (stream_follow): 4:4:4 keeps coloured
+ * text sharp but costs more bits, so by itself only on a direct one (P2) */
+static uint8_t chroma_for(const conn *c) {
+    uint8_t ch = c->want_ch == YR_VIEW_CH_444 ? YR_CHROMA_444 : c->want_ch == YR_VIEW_CH_420 ? YR_CHROMA_420
+                 : c->ch_path == YR_PATH_P2P ? c->neg_direct : c->neg_relay;
+    return ch == YR_CHROMA_444 && !c->can_444 ? YR_CHROMA_420 : ch;
+}
 
 /* ---- the source's pictures ---- */
 
@@ -772,9 +795,7 @@ static int on_main(void *u, const yr_msg *m) {
             c->want_ch = v.chroma;
             c->want_mute = v.mute && (c->grant & YR_PERM_CONTROL);   /* (only one who may control may quiet this computer) */
             c->want_lock = v.lock && (c->grant & YR_PERM_CONTROL);
-            uint8_t ch = v.chroma == YR_VIEW_CH_444 && c->can_444 ? YR_CHROMA_444 : v.chroma == YR_VIEW_CH_420 ? YR_CHROMA_420 : c->neg_chroma;
-            if (ch == YR_CHROMA_444 && !c->can_444) ch = YR_CHROMA_420;
-            c->chroma = ch;
+            c->chroma = chroma_for(c);
             if (v.display < h->ndisp && v.display != c->display) {   /* (another display: a refresh at its first picture) */
                 c->display = v.display;
                 c->display_id = h->disp[v.display].id;
@@ -1258,6 +1279,35 @@ static unsigned ask_person(yr_host *h, const yr_hello *hello, const yr_caller *w
     return grant & YR_DECIDE_NOBODY ? 0 : grant;
 }
 
+/* a stream for the picture, for the path as it is now (so_*: what for), with this FEC (percent) and age (ms). The
+ * caller's thread is the only one that touches so_* then: decide_run before the connection is set, the tick after it */
+static int picture_stream(yr_host *h, conn *c, uint8_t fec, uint16_t age, uint32_t *media) {
+    uv_mutex_lock(&h->lock);
+    int path = c->path, rtt = c->rtt_ms;
+    uv_mutex_unlock(&h->lock);
+    yr_stream_opt vo = { 0, age, h->cfg.fec, h->cfg.fec > 0 ? fec : 0, false };
+    int rc = yr_node_open_media(h->node, c->session, c->service, YR_TAG_VIDEO, &vo, media);
+    uv_mutex_lock(&h->lock);
+    c->so_at = yr_now_us();
+    c->so_since = 0;
+    if (rc == NPF_OK) {   /* (not opened: what the one before is for, so it is tried again) */
+        c->so_path = path;
+        c->so_fec = fec;
+        c->so_age = age;
+        c->so_frames = c->frames;
+    }
+    bool full = chroma_for(c) == YR_CHROMA_444;
+    uv_mutex_unlock(&h->lock);
+    if (rc != NPF_OK) {
+        fprintf(stderr, "yremote host: no stream for the picture: %d\n", rc);
+        return rc;
+    }
+    fprintf(stderr, "yremote host: the picture's stream: %s, rtt %d ms, frames dropped after %d ms, FEC %d %%%s\n",
+            path == YR_PATH_P2P || path == YR_PATH_DIRECT ? "direct" : path == YR_PATH_NONE ? "no path yet" : "relayed", rtt,
+            vo.max_age_ms, vo.fec_ratio, full ? ", 4:4:4" : "");
+    return rc;
+}
+
 static void decide_run(void *arg) {
     decide_job *j = arg;
     yr_host *h = j->h;
@@ -1311,13 +1361,13 @@ static void decide_run(void *arg) {
     uv_mutex_unlock(&h->lock);
     /* the codec: both sides' best */
     uint16_t w = 0, hh = 0, fps = 0;
-    /* (P2: 4:4:4 keeps coloured text sharp but costs more bits: offered only on a direct path, not through a relay) */
+    /* (4:4:4 by itself only on a direct path: chroma_for. The path may be the relay now and direct in a second) */
     yr_session_info si;
     bool have_si = yr_node_session(h->node, c->session, &si);   /* (before the lock: node.h) */
     yr_codec_cap ec[YR_COUNT(h->enc_caps)];
     int ne = 0;
     for (int i = 0; i < h->nenc; i++)
-        if (h->enc_caps[i].chroma != YR_CHROMA_444 || (have_si && si.path == YR_PATH_P2P)) ec[ne++] = h->enc_caps[i];
+        if (h->enc_caps[i].chroma != YR_CHROMA_444) ec[ne++] = h->enc_caps[i];
     int pick = ok && !hello.no_pic ? yr_codec_pick(ec, ne, hello.decode, hello.ndecode, &w, &hh, &fps) : -1;
     bool tools = ok && hello.no_pic;   /* (no picture: no codec to agree on, no right to the screen needed) */
     if (tools) grant &= ~(unsigned)(YR_PERM_CONTROL | YR_PERM_AUDIO | YR_PERM_LOGIN | YR_PERM_PRIVACY);   /* (nobody works a screen they do not see) */
@@ -1347,12 +1397,17 @@ static void decide_run(void *arg) {
     c->grant = grant;
     c->no_pic = tools;
     c->codec = tools ? 0 : ec[pick].codec;
-    c->chroma = c->neg_chroma = tools ? 0 : ec[pick].chroma;
+    c->neg_relay = c->neg_direct = tools ? 0 : ec[pick].chroma;
+    uint16_t dw = 0, dh = 0, dfps = 0;   /* (with 4:4:4 too: the same codec, and not a smaller or slower picture for it) */
+    int dp = tools ? -1 : yr_codec_pick(h->enc_caps, h->nenc, hello.decode, hello.ndecode, &dw, &dh, &dfps);
+    if (dp >= 0 && h->enc_caps[dp].codec == c->codec && dw >= w && dh >= hh && dfps >= fps) c->neg_direct = h->enc_caps[dp].chroma;
     c->can_444 = false;   /* (the control center's 真彩: an encoder here and the viewer's decoder, that codec in 4:4:4) */
     for (int i = 0; i < h->nenc && !tools; i++)
         if (h->enc_caps[i].codec == c->codec && h->enc_caps[i].chroma == YR_CHROMA_444)
             for (int k = 0; k < hello.ndecode; k++)
                 c->can_444 |= hello.decode[k].codec == c->codec && hello.decode[k].chroma == YR_CHROMA_444;
+    if (have_si) c->ch_path = si.path;
+    c->chroma = tools ? 0 : chroma_for(c);
     c->since_us = yr_now_us();
     c->since = (int64_t)time(NULL);
     c->display = 0;   /* (the main one: see the welcome below) */
@@ -1397,11 +1452,8 @@ static void decide_run(void *arg) {
                   : -1;
     uint32_t media = 0, cursor = 0, input = 0;
     if (rc == NPF_OK && !tools) {
-        yr_stream_opt vo = { 0, yr_max_age_for(&c->tier, c->rtt_ms), h->cfg.fec, c->tier.fec_min, false };
-        fprintf(stderr, "yremote host: the picture's stream: rtt %d ms, frames dropped after %d ms\n", c->rtt_ms, vo.max_age_ms);
-        if (vo.fec <= 0) vo.fec_ratio = 0;
         yr_stream_opt co = { 0, 200, 0, 0 };
-        yr_node_open_media(h->node, c->session, c->service, YR_TAG_VIDEO, &vo, &media);
+        picture_stream(h, c, c->tier.fec_min, yr_max_age_for(&c->tier, c->rtt_ms), &media);
         yr_node_open_media(h->node, c->session, c->service, YR_TAG_CURSOR, &co, &cursor);
         yr_node_open_channel(h->node, c->session, c->service, YR_TAG_INPUT, 0, &input);
         if (grant & YR_PERM_AUDIO) {   /* (prio 1: behind the picture and the input, before files) */
@@ -1651,6 +1703,7 @@ static void conn_free(yr_host *h, conn *c) {
     if (h->uh && told) { yr_uhost_forget(h->uh, uid, 0); yr_uhost_put(h->uh, YR_UP_GONE, 0, uid, NULL, 0); }
     for (int t = 0; t < TOOLS; t++) if (tools[t]) yr_node_close_channel(h->node, tools[t]);
     if (c->media) yr_node_close_media(h->node, c->media);
+    if (c->media_was) yr_node_close_media(h->node, c->media_was);
     if (c->cursor) yr_node_close_media(h->node, c->cursor);
     if (c->audio) yr_node_close_media(h->node, c->audio);
     if (c->moves) yr_node_close_media(h->node, c->moves);
@@ -2188,6 +2241,48 @@ static void who_apply(yr_host *h, uint64_t now, bool off) {
     }
 }
 
+/* The picture follows the path (the punch comes a second or more after the relay carried the first frames; a direct path
+ * may be lost). Another one for STREAM_STEADY_US: its colour (chroma_for). What its stream was opened with no longer right
+ * for as long (yr_stream_stale): another stream. The one before is closed a little later: what it had under way still
+ * comes, and the viewer takes both. The tick's thread, no lock held */
+static void stream_follow(yr_host *h, conn *c, uint64_t now) {
+    uv_mutex_lock(&h->lock);
+    uint32_t was = 0;
+    if (c->media_was && now - c->so_at >= STREAM_KEEP_US) { was = c->media_was; c->media_was = 0; }
+    if (c->path == c->ch_path || c->path == YR_PATH_NONE) c->ch_since = 0;
+    else if (!c->ch_since) c->ch_since = now;
+    else if (now - c->ch_since >= STREAM_STEADY_US) {
+        c->ch_path = c->path;
+        c->ch_since = 0;
+        if (!c->no_pic) c->chroma = chroma_for(c);   /* (another: a new encoder at the next tick, encoder_fit) */
+    }
+    /* clean: STREAM_EVERY_US of this stream, CLEAN_FRAMES frames, and at most one packet brought back by its FEC in
+     * CLEAN_ONE_IN of them (the viewer tells every few seconds, so not known sooner). A path that loses packets keeps
+     * the FEC it has: that is what it is for */
+    uint64_t sent = c->frames - c->so_frames;
+    bool old = c->so_at < now && now - c->so_at >= STREAM_EVERY_US;
+    bool clean = old && sent >= CLEAN_FRAMES && (uint64_t)c->fec_recovered * CLEAN_ONE_IN <= sent;
+    uint8_t fec;
+    uint16_t age;
+    bool stale = c->set && c->media && yr_stream_stale(c->so_path, c->so_fec, c->so_age, c->path, c->rtt_ms, clean, &fec, &age);
+    if (!stale) c->so_since = 0;
+    else if (!c->so_since) c->so_since = now;
+    bool go = stale && !c->media_was && now - c->so_since >= STREAM_STEADY_US && (!c->so_again || old);
+    uv_mutex_unlock(&h->lock);
+    if (was) yr_node_close_media(h->node, was);
+    if (!go) return;
+    uint32_t media = 0;
+    int rc = picture_stream(h, c, fec, age, &media);
+    uv_mutex_lock(&h->lock);
+    c->so_again = true;
+    if (rc == NPF_OK && media) {   /* (refused: the one before goes on, tried again in STREAM_EVERY_US) */
+        c->media_was = c->media;
+        c->media = media;
+        c->libnpf_dropped = c->libnpf_dropped_seen = c->fec_recovered = 0;   /* (libnpf counts them by stream) */
+    }
+    uv_mutex_unlock(&h->lock);
+}
+
 static void tick_run(void *arg) {
     yr_host *h = arg;
     for (;;) {
@@ -2242,6 +2337,7 @@ static void tick_run(void *arg) {
                 uv_mutex_unlock(&c->enc_lock);
             }
             if (live) qp_follow(h, c);
+            if (live) stream_follow(h, c, now);
             if (dead) conn_free(h, c);
             else if (live) tools_answer(h, c, now);
         }
