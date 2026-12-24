@@ -151,6 +151,7 @@ enum {
     YRD_km_physical_d,
     YRD_km_text,
     YRD_km_text_d,
+    YRD_leave_page,
     YRD_nav_all,
     YRD_not_granted,
     YRD_p_audio,

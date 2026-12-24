@@ -6,6 +6,7 @@
 #include "yremote/os/keygrab.h"
 #include "yremote/ui/desk.h"
 #include "yremote/ui/desk_words.h"
+#include "yremote/base/ident.h"
 #include "yremote/base/yrutil.h"
 #include "yremote/os/time.h"
 #include "yremote/proto/caps.h"
@@ -140,12 +141,20 @@ const char *yr_desk_state_text(const yr_desk_conn *c) {
 }
 
 /* a refusal's reason as the host gave it ({"why": ...}), in words; libnpf's own text as it is */
+/* a text that names the program ({ $app }: yr_ident's title); its buffer the next one's too */
+static const char *with_app(int id) {
+    static char t[300];
+    YRD_F(t, sizeof t, id, KIT_TS("app", yr_ident_get()->title));
+    return t;
+}
+
 const char *yr_desk_why_text(const char *why) {
-    static const struct { const char *k; int s; } m[] = { { "screen", YRD_why_screen }, { "password", YRD_why_password },
+    static const struct { const char *k; int s; } m[] = { { "password", YRD_why_password },
         { "locked", YRD_why_locked }, { "update", YRD_why_update }, { "impostor", YRD_why_impostor },
         { "codec", YRD_why_codec }, { "encoder", YRD_why_encoder }, { "hello", YRD_why_hello },
         { "the host ended it", YRD_why_host_ended }, { "bad messages", YRD_why_bad } };
     if (!strcmp(why, "refused")) return YRD_S(YRD_why_refused);
+    if (!strcmp(why, "screen")) return with_app(YRD_why_screen);
     if (!strncmp(why, "capture: ", 9)) {   /* (allowed, but the capture failed: the system's words) */
         static char t[300];
         YRD_F(t, sizeof t, YRD_why_capture, KIT_TS("why", why + 9));
@@ -229,7 +238,8 @@ static bool nav_count(cui_ctx *ui, const char *id, const char *label, const char
 }
 
 /* the sessions open now: each a row (its name and display, the path and delay); a click puts it in front, its x
- * (on hover) disconnects only it. Shared by the sidebar and the fullscreen edge's */
+ * (on hover) disconnects only it. Shared by the sidebar and the fullscreen edge's. Their count over them, not over the
+ * only one a program that opens no others by itself can have */
 bool yr_desk_rows(cui_ctx *ui, yr_desk *d, const char *prefix, bool page_shown) {
     D = d;
     bool chose = false;
@@ -237,7 +247,7 @@ bool yr_desk_rows(cui_ctx *ui, yr_desk *d, const char *prefix, bool page_shown) 
     for (int i = 0; i < YR_DESK_CONNS; i++) n += D->conns[i].used;
     char h[64], id[32];
     YRD_F(h, sizeof h, YRD_sessions_n, KIT_TN("n", n), KIT_TN("max", YR_DESK_CONNS));
-    cui_row(ui, .width = CUI_FILL, .pad_left = 10, .pad_top = 12, .pad_bottom = 2, .align = CUI_ALIGN_CENTER) {
+    if (n > 1 || D->host.new_device) cui_row(ui, .width = CUI_FILL, .pad_left = 10, .pad_top = 12, .pad_bottom = 2, .align = CUI_ALIGN_CENTER) {
         cui_box(ui, .width = CUI_FILL) kit_text(ui, h, .tone = KIT_TONE_DIM, .small = true);
         if (D->host.new_device && kit_icon_button(ui, CUI_ICON_PLUS, YRD_S(YRD_tab_add_device))) {
             D->host.new_device(D->host.u);
@@ -406,7 +416,7 @@ static void security_items(cui_ctx *ui, yr_desk_conn *c) {
     int say = !can ? YRD_sec_cannot : !may ? YRD_sec_pv_denied : ps == YR_PV_HOLE ? YRD_sec_pv_hole : pv && ps != YR_PV_ON ? YRD_sec_pv_wait : ps == YR_PV_ON ? YRD_sec_pv_on
             : pw == YR_PVW_ENDED ? YRD_sec_pv_ended : pw == YR_PVW_NOT_HERE ? YRD_sec_pv_not_here : pw == YR_PVW_NOT_ALLOWED ? YRD_sec_pv_not_allowed
             : pw == YR_PVW_DENIED ? YRD_sec_pv_denied : YRD_sec_privacy_d;
-    kit_setting_begin_ex(ui, "sec-privacy", YRD_S(YRD_sec_privacy), &(kit_setting_opts){ .description = YRD_S(say) });
+    kit_setting_begin_ex(ui, "sec-privacy", YRD_S(YRD_sec_privacy), &(kit_setting_opts){ .description = say == YRD_sec_pv_not_allowed ? with_app(say) : YRD_S(say) });
     if (can && may && (pv || pw != YR_PVW_ENDED)) { if (kit_switch(ui, "sec-privacy-sw", pv)) yr_viewer_privacy(c->v, !pv); }
     kit_setting_end(ui);
     if (memcmp(&a, &was, sizeof a)) yr_viewer_ask(c->v, &a);
@@ -960,7 +970,8 @@ static void tabbar(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_stats *st, floa
     if (sec) yr_viewer_ask_get(c->v, &a, &feat);
     bool ok = sec && secure_now(&a, feat, c->v);
     const char *sect = ok ? YRD_S(YRD_sec_ok) : YRD_S(YRD_sec_attn), *bye = YRD_S(over ? YRD_close_session : YRD_disconnect);
-    float right = 18 + 6 + small_width(ui, line) + (rec ? 150 : 0) + (sec ? small_width(ui, sect) + 31 : 0) + 30 + small_width(ui, bye) + 32 + 16;
+    bool leave = !immersive && D->host.version >= 2 && D->host.leave;
+    float right = (leave ? 32 : 0) + 18 + 6 + small_width(ui, line) + (rec ? 150 : 0) + (sec ? small_width(ui, sect) + 31 : 0) + 30 + small_width(ui, bye) + 32 + 16;
     float left = 8 + 14 + 8 + (immersive || (D->host.sidebar && !*D->host.sidebar) ? 28 : 0) + 30;
 #ifdef __APPLE__
     if (!immersive && D->host.sidebar && !*D->host.sidebar) left += 68;
@@ -1047,6 +1058,10 @@ static void tabbar(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_stats *st, floa
         control_center(ui, D->front, ccr);
         cui_gap(ui, 4);
         if (kit_button(ui, "bar-disconnect", bye, over ? KIT_BUTTON_NEUTRAL : KIT_BUTTON_DANGER, true)) yr_desk_close_later(D, D->front);
+        if (leave) {   /* (last, where a page's x is) */
+            cui_gap(ui, 4);
+            if (kit_icon_button(ui, CUI_ICON_X, YRD_S(YRD_leave_page))) D->host.leave(D->host.u);
+        }
         static int test_live;   /* (tests: YREMOTE_TEST_DISCONNECT: the bar's Disconnect a while after live) */
         if (getenv("YREMOTE_TEST_DISCONNECT") && live && ++test_live == 60) yr_desk_close_later(D, D->front);
     }
@@ -1108,7 +1123,7 @@ static void state_card(cui_ctx *ui, yr_desk_conn *c, double now) {
     int secs = (int)(now - c->state_at);
     const char *power = yr_desk_power_text(c, now);
     const char *sub = power ? power : over ? yr_desk_why_text(c->why) : c->state == YR_VS_ASKING ? YRD_S(YRD_asking_body)
-                    : secs >= STATE_LONG ? YRD_S(YRD_st_long) : c->was_live && !picture ? YRD_S(YRD_reconnect_body) : YRD_S(YRD_connecting_body);
+                    : secs >= STATE_LONG ? with_app(YRD_st_long) : c->was_live && !picture ? YRD_S(YRD_reconnect_body) : YRD_S(YRD_connecting_body);
     cui_column(ui, .width = CUI_PX(STATE_W), .pad = 28, .gap = 6, .align = CUI_ALIGN_CENTER, .radius = 14, .bg = kit_c(p->popup_bg), .border = 1,
                .border_color = kit_c(p->popup_border), .elevation = CUI_ELEVATION_FLOATING) {
         link_paint l = { over, refused, now };
@@ -1208,7 +1223,7 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
     if (getenv("YREMOTE_TEST_TAB") && c->state == YR_VS_LIVE && test_tab++ == 30) yr_desk_tab(D, D->front, (unsigned)atoi(getenv("YREMOTE_TEST_TAB")));
     if (!immersive) {
         tabbar(ui, c, &st, w, false);
-        kit_separator(ui);
+        cui_box(ui, .width = CUI_FILL, .height = CUI_PX(1), .bg = kit_c(kit_pal()->border)) {}   /* (kit_separator is 9 high: a gap over the picture, and its foot past the page) */
         sh = h - BAR_H - 1;
     }
     yr_desk_keep_frame(ui, D);

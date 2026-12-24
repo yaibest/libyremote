@@ -205,7 +205,7 @@ static void put_ctl(yr_tasks *t, const uint8_t *b, size_t n) {
     memcpy(t->ctl + t->nctl, b, n);
     t->nctl += n;
 }
-static void tell(yr_tasks *t, uint16_t type, uint32_t id, uint8_t b, uint32_t n, uint64_t bytes) {
+static void tell_task(yr_tasks *t, uint16_t type, uint32_t id, uint8_t b, uint32_t n, uint64_t bytes) {
     uint8_t m[YR_MSG_HEAD + 16];
     yr_tf_ctl c = { type, id, n, bytes, b };
     put_ctl(t, m, yr_tf_ctl_put(m, sizeof m, &c));
@@ -495,11 +495,11 @@ static int step(yr_tasks *t, task *k) {
     if (k->cf_at < k->ncf) {   /* (all else is over: the person is asked, once) */
         k->i.conflicts = (uint32_t)(k->ncf - k->cf_at);
         k->i.state = YR_TK_ASK;
-        tell(t, YR_MSG_TF_END, k->i.id, 0, k->i.conflicts, 0);
+        tell_task(t, YR_MSG_TF_END, k->i.id, 0, k->i.conflicts, 0);
         show(t, true);
         return ST_AGAIN;
     }
-    tell(t, YR_MSG_TF_END, k->i.id, 0, 0, 0);
+    tell_task(t, YR_MSG_TF_END, k->i.id, 0, 0, 0);
     finish(t, k, YR_TK_DONE, 0);
     return ST_AGAIN;
 }
@@ -542,7 +542,7 @@ static void counting(yr_tasks *t) {
         if (k && !ended(k) && files) {
             k->i.files_all = (uint32_t)files;
             k->i.bytes_all = bytes;
-            tell(t, YR_MSG_TF_TOTAL, id, 0, (uint32_t)files, bytes);
+            tell_task(t, YR_MSG_TF_TOTAL, id, 0, (uint32_t)files, bytes);
             show(t, false);
         }
     }
@@ -805,7 +805,7 @@ static void on_ctl(yr_tasks *t, const yr_tf_ctl *c) {
         if (!c->n) { finish(t, k, YR_TK_DONE, 0); break; }
         if (!t->cfg.boss) break;     /* (the sender's person answers) */
         k->i.conflicts = c->n;
-        if (k->mode) tell(t, YR_MSG_TF_ANSWER, k->i.id, k->mode, 0, 0);
+        if (k->mode) tell_task(t, YR_MSG_TF_ANSWER, k->i.id, k->mode, 0, 0);
         else { k->i.state = YR_TK_ASK; show(t, true); }
         break;
     case YR_MSG_TF_ANSWER:
@@ -907,7 +907,7 @@ static void do_cmd(yr_tasks *t, cmd *c) {
     switch (c->op) {
     case C_SEND: case C_RECV: {
         k = task_new(t, c->id);
-        if (!k) { if (!by_id(t, c->id)) tell(t, YR_MSG_TF_STOP, c->id, YR_TW_MANY, 0, 0); break; }
+        if (!k) { if (!by_id(t, c->id)) tell_task(t, YR_MSG_TF_STOP, c->id, YR_TW_MANY, 0, 0); break; }
         k->i.out = c->op == C_SEND;
         if (k->i.out) {
             k->src = c->v;
@@ -928,23 +928,23 @@ static void do_cmd(yr_tasks *t, cmd *c) {
             k->i.sources = (uint32_t)k->ntops;
             if (k->ntops) yb_snprintf(k->i.name, sizeof k->i.name, "%s", k->tops[0]);
             k->into = yr_tinto_open(c->dir, &e);
-            if (!k->into) { tell(t, YR_MSG_TF_STOP, c->id, tw_of(e), 0, 0); finish(t, k, YR_TK_FAILED, tw_of(e)); break; }
+            if (!k->into) { tell_task(t, YR_MSG_TF_STOP, c->id, tw_of(e), 0, 0); finish(t, k, YR_TK_FAILED, tw_of(e)); break; }
         }
         if (t->cfg.boss) { k->i.state = YR_TK_LOST; show(t, true); break; }   /* (until the host knows it: yr_tasks_resume) */
-        if (k->held_here) tell(t, YR_MSG_TF_PAUSE, k->i.id, (uint8_t)k->held_here, 0, 0);
+        if (k->held_here) tell_task(t, YR_MSG_TF_PAUSE, k->i.id, (uint8_t)k->held_here, 0, 0);
         state_now(t, k);
         break;
     }
     case C_ANSWER:
         if (!k || ended(k) || !t->cfg.boss) break;
         k->mode = c->b;
-        if (!k->i.out) { tell(t, YR_MSG_TF_ANSWER, k->i.id, c->b, 0, 0); if (c->b == YR_TA_SKIP) k->i.skipped += k->i.conflicts; k->i.conflicts = 0; }
+        if (!k->i.out) { tell_task(t, YR_MSG_TF_ANSWER, k->i.id, c->b, 0, 0); if (c->b == YR_TA_SKIP) k->i.skipped += k->i.conflicts; k->i.conflicts = 0; }
         if (k->i.state == YR_TK_ASK) { k->i.state = YR_TK_RUNNING; state_now(t, k); }
         break;
     case C_PAUSE:
         if (!k || ended(k)) break;
         k->held_here = c->on ? k->held_here | YR_TP_USER : k->held_here & ~(unsigned)YR_TP_USER;
-        if (k->i.state != YR_TK_LOST) tell(t, YR_MSG_TF_PAUSE, k->i.id, (uint8_t)k->held_here, 0, 0);
+        if (k->i.state != YR_TK_LOST) tell_task(t, YR_MSG_TF_PAUSE, k->i.id, (uint8_t)k->held_here, 0, 0);
         else k->i.held = k->held_here;
         state_now(t, k);
         break;
@@ -954,7 +954,7 @@ static void do_cmd(yr_tasks *t, cmd *c) {
             k = t->t[i];
             if (ended(k)) continue;
             k->held_here = c->on ? k->held_here | YR_TP_LOCKED : k->held_here & ~(unsigned)YR_TP_LOCKED;
-            tell(t, YR_MSG_TF_PAUSE, k->i.id, (uint8_t)k->held_here, 0, 0);
+            tell_task(t, YR_MSG_TF_PAUSE, k->i.id, (uint8_t)k->held_here, 0, 0);
             state_now(t, k);
         }
         break;
@@ -962,7 +962,7 @@ static void do_cmd(yr_tasks *t, cmd *c) {
         for (int i = t->nt - 1; i >= 0; i--) {
             k = t->t[i];
             if (ended(k) || (c->id && k->i.id != c->id)) continue;
-            tell(t, YR_MSG_TF_STOP, k->i.id, c->b, 0, 0);
+            tell_task(t, YR_MSG_TF_STOP, k->i.id, c->b, 0, 0);
             finish(t, k, c->b ? YR_TK_FAILED : YR_TK_STOPPED, c->b);
         }
         break;
@@ -976,8 +976,8 @@ static void do_cmd(yr_tasks *t, cmd *c) {
             k->i.files = k->i.same = k->i.skipped = k->i.failed = k->i.conflicts = 0;
             k->nfails = 0;
             k->i.bytes = 0;
-        } else if (k->i.files_all) tell(t, YR_MSG_TF_TOTAL, k->i.id, 0, k->i.files_all, k->i.bytes_all);
-        if (k->held_here) tell(t, YR_MSG_TF_PAUSE, k->i.id, (uint8_t)k->held_here, 0, 0);
+        } else if (k->i.files_all) tell_task(t, YR_MSG_TF_TOTAL, k->i.id, 0, k->i.files_all, k->i.bytes_all);
+        if (k->held_here) tell_task(t, YR_MSG_TF_PAUSE, k->i.id, (uint8_t)k->held_here, 0, 0);
         state_now(t, k);
         break;
     default: break;

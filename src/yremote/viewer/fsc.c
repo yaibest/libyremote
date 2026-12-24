@@ -78,7 +78,7 @@ static uint32_t ask(yr_fsc *f, yr_fs_req *q) {
 }
 
 /* a task told to the host: its folder, or the paths wanted, in as many messages as they take */
-static void tell(yr_fsc *f, told *t) {
+static void tell_one(yr_fsc *f, told *t) {
     if (t->known || !f->fs_up || !f->files_up || f->nw >= YR_FSC_WAIT) return;
     t->known = true;
     if (t->out) {
@@ -160,7 +160,7 @@ static uint32_t task(yr_fsc *f, bool out, const char *const *paths, int n, const
     uv_mutex_lock(&f->lock);
     t->next = f->tasks;
     f->tasks = t;
-    tell(f, t);
+    tell_one(f, t);
     uv_mutex_unlock(&f->lock);
     f->cfg.wake(f->cfg.u);
     return id;
@@ -177,7 +177,7 @@ void yr_fsc_ended(yr_fsc *f, uint32_t id) {
 
 /* ---- the channels ---- */
 
-static void tell_all(yr_fsc *f) { for (told *t = f->tasks; t; t = t->next) tell(f, t); }
+static void tell_all(yr_fsc *f) { for (told *t = f->tasks; t; t = t->next) tell_one(f, t); }
 
 /* every request without an answer ends with this (called without the lock) */
 static void fail_all(yr_fsc *f, uint8_t status, bool sent_only) {

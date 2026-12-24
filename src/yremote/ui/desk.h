@@ -29,7 +29,7 @@
 #include <uv.h>
 
 #define YR_DESK_CONNS 8               /* computers connected to at once (architecture.md "上限"); one more: not opened */
-#define YR_DESK_HOST_VERSION 1        /* yr_desk_host's version: a hook added later is used only by a program that says
+#define YR_DESK_HOST_VERSION 2        /* yr_desk_host's version: a hook added later is used only by a program that says
                                        * a version that has it (yr_desk_host.version) */
 
 /* what the program lets the page do beyond its hooks (yr_desk_host.features; YR_DESK_F_ALL every one) */
@@ -131,6 +131,9 @@ typedef struct {
      * and kept (n 0: none any more). NULL: they last as long as the session */
     void (*ports_load)(void *u, yr_ports_kept *k);
     void (*ports_save)(void *u, const yr_ports_kept *k);
+    /* (version 2) the bar's x at its right end, after Disconnect: the page put away, the sessions kept (a program
+     * whose page covers another of its own); NULL: not shown */
+    void (*leave)(void *u);
 } yr_desk_host;
 
 typedef struct yr_desk {
@@ -208,7 +211,7 @@ bool yr_desk_clip_file(yr_desk *d, const yr_xfer_ev *e);   /* true: a clipboard'
 
 /* the page and its parts (desk_page.c) */
 void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive);
-bool yr_desk_rows(cui_ctx *ui, yr_desk *d, const char *prefix, bool page_shown);
+bool yr_desk_rows(cui_ctx *ui, yr_desk *d, const char *prefix, bool page_shown);   /* (their count over them: with new_device, or two and more) */
 void yr_desk_stats(const yr_desk_conn *c, yr_viewer_stats *st);  /* a session's numbers (a demo's made-up ones) */
 const char *yr_desk_state_text(const yr_desk_conn *c);
 const char *yr_desk_why_text(const char *why);
