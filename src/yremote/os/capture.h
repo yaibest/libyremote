@@ -27,6 +27,11 @@ bool yr_capture_allowed(bool ask);
 /* a display's place by its index in yr_capture_displays' list (the injection's map: inject_win.c) */
 bool yr_capture_display_rect(int index, int32_t *x, int32_t *y, uint16_t *w, uint16_t *h);
 #endif
+#ifdef __APPLE__
+/* the system's ids (CGDirectDisplayID) of the displays in yr_capture_displays' order, mirrors left out: -1 when the
+ * system gives none. The list, the capture and the injection (inject_mac.c) all count by it */
+int yr_mac_displays(uint32_t *ids, int max);
+#endif
 
 typedef void (*yr_capture_fn)(void *u, void *image, uint64_t t_capture);   /* image lent for the call */
 typedef struct yr_capture yr_capture;

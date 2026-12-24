@@ -195,29 +195,39 @@ static SCShareableContent *content_now(NSError **err) {
     return content;
 }
 
-/* the displays in CGGetActiveDisplayList's order: the one the injection counts by (inject_mac.c display_point), so a
- * viewer's display index means the same display for the picture and for the input */
+/* (os/capture.h) CGGetActiveDisplayList's order without the mirrors (their main's picture), so a viewer's display index
+ * means the same display for the picture and for the input */
+int yr_mac_displays(uint32_t *ids, int max) {
+    CGDirectDisplayID all[16];
+    uint32_t cnt = 0;
+    if (CGGetActiveDisplayList(16, all, &cnt) != kCGErrorSuccess) return -1;
+    int n = 0;
+    for (uint32_t i = 0; i < cnt && n < max; i++)
+        if (!CGDisplayIsInMirrorSet(all[i]) || CGDisplayMirrorsDisplay(all[i]) == kCGNullDirectDisplay) ids[n++] = all[i];
+    return n;
+}
+
+/* the system's displays in yr_mac_displays' order */
 static NSArray<SCDisplay *> *in_order(SCShareableContent *c) {
     CGDirectDisplayID ids[16];
-    uint32_t n = 0;
-    if (CGGetActiveDisplayList(16, ids, &n) != kCGErrorSuccess) return c.displays;
+    int n = yr_mac_displays(ids, 16);
+    if (n < 0) return c.displays;
     NSMutableArray<SCDisplay *> *out = [NSMutableArray array];
-    for (uint32_t i = 0; i < n; i++)
+    for (int i = 0; i < n; i++)
         for (SCDisplay *d in c.displays) if (d.displayID == ids[i]) [out addObject:d];
     for (SCDisplay *d in c.displays) if (![out containsObject:d]) [out addObject:d];   /* (one CG did not list: last) */
     return out;
 }
 
 /* the displays from CoreGraphics (at once, no permission needed; ScreenCaptureKit's list takes seconds and the host asks
- * every few seconds): CGGetActiveDisplayList's order, the one the injection and in_order count by */
+ * every few seconds): yr_mac_displays' order */
 int yr_capture_displays(yr_capture_display *out, int max) {
     CGDirectDisplayID ids[16];
-    uint32_t cnt = 0;
-    if (CGGetActiveDisplayList(16, ids, &cnt) != kCGErrorSuccess) return -1;
+    int cnt = yr_mac_displays(ids, 16);
+    if (cnt < 0) return -1;
     CGDirectDisplayID mainid = CGMainDisplayID();
     int n = 0;
-    for (uint32_t i = 0; i < cnt && n < max; i++) {
-        if (CGDisplayIsInMirrorSet(ids[i]) && CGDisplayMirrorsDisplay(ids[i]) != kCGNullDirectDisplay) continue;   /* (a mirror: its main's picture) */
+    for (int i = 0; i < cnt && n < max; i++) {
         CGRect b = CGDisplayBounds(ids[i]);
         CGDisplayModeRef mode = CGDisplayCopyDisplayMode(ids[i]);
         int pw = mode ? (int)CGDisplayModeGetPixelWidth(mode) : (int)b.size.width;

@@ -67,7 +67,7 @@ int unit_failures, unit_checks;
     VIDEO(X)
 
 #ifdef YR_HAVE_VIDEO
-#define VIDEO(X) X(video_codec)
+#define VIDEO(X) X(video_codec) X(video_displays)
 #else
 #define VIDEO(X)
 #endif

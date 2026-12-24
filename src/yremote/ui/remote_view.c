@@ -256,15 +256,17 @@ void yr_remote_view_build(cui_ctx *ui, yr_remote_view *v, float width, float hei
         fx = fx < 0 ? 0 : fx > 1 ? 1 : fx;
         fy = fy < 0 ? 0 : fy > 1 ? 1 : fy;
         uint16_t x = (uint16_t)(fx * 65535.0), y = (uint16_t)(fy * 65535.0);
-        if (x != v->last_x || y != v->last_y) {
+        int shown = 0;
+        yr_viewer_displays(v->v, NULL, 0, &shown);
+        if (x != v->last_x || y != v->last_y || shown != v->last_display) {   /* (another display under a pointer at rest: a wheel must find it there) */
             yr_input e = { 0 };
             e.type = YR_IN_MOVE;
-            e.display = v->display;
             e.x = x;
             e.y = y;
             yr_viewer_input(v->v, &e);
             v->last_x = x;
             v->last_y = y;
+            v->last_display = shown;
         }
         for (int i = 0; i < 3; i++) {
             bool d = cui_mouse_down(ui, btn[i]);

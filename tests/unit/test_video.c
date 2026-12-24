@@ -3,6 +3,7 @@
  * frame. Runs where there is a hardware encoder (macOS). */
 #include "unit.h"
 #include "yremote/base/yrutil.h"
+#include "yremote/os/capture.h"
 #include "yremote/os/time.h"
 #include "yremote/os/video.h"
 #include "yremote/proto/policy.h"
@@ -116,4 +117,15 @@ void test_video_codec(void) {
     run(YR_CODEC_HEVC, "HEVC");
     for (int i = 0; i < nouts; i++) free(outs[i].data);
     nouts = 0;
+}
+
+/* the list a viewer is given and the one the injection counts by: the same displays, in the same order */
+void test_video_displays(void) {
+#ifdef __APPLE__
+    yr_capture_display d[YR_CAPTURE_DISPLAYS];
+    uint32_t ids[YR_CAPTURE_DISPLAYS];
+    int n = yr_capture_displays(d, YR_CAPTURE_DISPLAYS), k = yr_mac_displays(ids, YR_CAPTURE_DISPLAYS);
+    CHECK(n == k);
+    for (int i = 0; i < n && i < k; i++) CHECK(d[i].id == ids[i]);
+#endif
 }

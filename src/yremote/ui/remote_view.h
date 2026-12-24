@@ -65,7 +65,7 @@ typedef struct {
     float ime_x, ime_y;       /* (keymap->text) the last click: where the input method's window goes */
     uint8_t host_os;          /* proto/caps.h's YR_OS_*, from the welcome (the key mapping's "auto") */
     cui_rect last_rect;       /* where the picture was drawn last frame (window coordinates; w 0 none) */
-    uint8_t display;
+    int last_display;         /* the last move sent: the display shown then, and where on it */
     uint16_t last_x, last_y;
     bool buttons[4];          /* (left, right, middle) as sent */
     int cursor_kind;          /* the host's pointer (YR_CK_*; written on libnpf's thread: an int, a frame late at worst) */

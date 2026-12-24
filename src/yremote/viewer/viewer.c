@@ -93,7 +93,7 @@ struct yr_viewer {
     yr_scroll_hint hint;             /* how far a wheel scrolls there (the host's, plans/10 X1); per120 0: none */
     float volume;                    /* (libnpf's thread reads it; a float, torn reads harmless) the sound's gain here */
     bool moved;                      /* a move went: buttons carry where it was (the host moves there first) */
-    uint16_t mv_display, mv_x, mv_y;
+    uint16_t mv_x, mv_y;
     /* sound (media tag 12): decoded on libnpf's thread as it comes (Opus is cheap), played when cfg.play_audio */
     uint32_t audio;
     OpusDecoder *opus;               /* libnpf's thread's */
@@ -1161,12 +1161,12 @@ bool yr_viewer_input(yr_viewer *v, yr_input *e) {
     if (e->type == YR_IN_MOVE) {
         mv = v->moves;
         v->moved = true;
-        v->mv_display = e->display;
+        e->display = (uint16_t)v->disp_cur;
         v->mv_x = e->x;
         v->mv_y = e->y;
     } else if (e->type == YR_IN_BUTTON && v->moved && !e->at) {   /* (where: a lost move must not move the click) */
         e->at = true;
-        e->display = v->mv_display;
+        e->display = (uint16_t)v->disp_cur;   /* (not the last move's: another may be shown since) */
         e->x = v->mv_x;
         e->y = v->mv_y;
     }

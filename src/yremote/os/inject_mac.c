@@ -1,5 +1,6 @@
 #include "yremote/os/inject.h"
 #include "yremote/base/keys.h"
+#include "yremote/os/capture.h"
 
 #include <ApplicationServices/ApplicationServices.h>
 #include <IOKit/hidsystem/IOHIDLib.h>
@@ -70,8 +71,7 @@ bool yr_inject_allowed(bool ask) {
 
 static bool display_point(int index, uint16_t x, uint16_t y, CGPoint *out) {
     CGDirectDisplayID ids[16];
-    uint32_t n = 0;
-    if (CGGetActiveDisplayList(16, ids, &n) != kCGErrorSuccess || index < 0 || (uint32_t)index >= n) return false;
+    if (index < 0 || index >= yr_mac_displays(ids, 16)) return false;
     CGRect b = CGDisplayBounds(ids[index]);   /* (points, the global space CGEvent uses) */
     out->x = b.origin.x + (double)x * (b.size.width - 1) / 65535.0;
     out->y = b.origin.y + (double)y * (b.size.height - 1) / 65535.0;

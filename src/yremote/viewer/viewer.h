@@ -90,11 +90,12 @@ yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap);
 void yr_viewer_close(yr_viewer *v);
 int yr_viewer_state(yr_viewer *v);
 unsigned yr_viewer_grant(yr_viewer *v);   /* what the host grants now (YR_PERM_*), 0 before the welcome */
-/* input (any thread): seq and ms are filled in here */
+/* input (any thread): seq, ms and a position's display (the one shown: what the person points at) are filled in here */
 /* false: it did not go (no channel yet, or its window full): what the host holds is not known then (a key's release may be lost) */
 bool yr_viewer_input(yr_viewer *v, yr_input *e);
 void yr_viewer_view(yr_viewer *v, const yr_view *view);
-/* the host's displays as last told (at most max), the one shown in *current: their count (0 before the welcome) */
+/* the host's displays as last told (at most max), the one shown in *current: their count (0 before the welcome).
+ * max 0 (out may be NULL): only *current */
 int yr_viewer_displays(yr_viewer *v, yr_display *out, int max, int *current);
 /* show another of them (an index of that list); the host restarts its capture there */
 void yr_viewer_display(yr_viewer *v, int index);
