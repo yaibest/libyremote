@@ -21,6 +21,7 @@ size_t yr_input_put(uint8_t *out, size_t cap, const yr_input *e) {
         if (!e->usage) return 0;
         yr_wr_u16(&w, e->usage);
         yr_wr_u8(&w, e->down ? 1 : 0);
+        if (e->state) { yr_wr_u8(&w, e->mods); yr_wr_u8(&w, e->locks & YR_LOCK_ALL); }
         break;
     case YR_IN_TEXT:
         if (!e->text_len || e->text_len > YR_TEXT_MAX || !yb_utf8_valid(e->text, e->text_len)) return 0;
@@ -58,6 +59,7 @@ bool yr_input_get(const yr_msg *m, yr_input *e) {
         e->usage = yr_rd_u16(&r);
         e->down = yr_rd_u8(&r);
         if (!e->usage || e->down > 1) return false;
+        if (r.ok && yr_rd_left(&r) == 2) { e->state = true; e->mods = yr_rd_u8(&r); e->locks = yr_rd_u8(&r) & YR_LOCK_ALL; }
         break;
     case YR_IN_TEXT:
         e->text_len = yr_rd_left(&r);

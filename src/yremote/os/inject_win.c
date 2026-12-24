@@ -59,6 +59,17 @@ static bool to_abs(int display, uint16_t x, uint16_t y, LONG *ax, LONG *ay) {
 
 static int send1(INPUT *in) { return SendInput(1, in, sizeof *in) == 1 ? 0 : -1; }
 
+/* a lock made what the viewer's is: its key pressed when it is not (nothing sets it) */
+static void lock_set(int vk, WORD scan, bool on) {
+    if ((GetKeyState(vk) & 1) == (on ? 1 : 0)) return;
+    INPUT k[2];
+    memset(k, 0, sizeof k);
+    k[0].type = k[1].type = INPUT_KEYBOARD;
+    k[0].ki.wVk = k[1].ki.wVk = (WORD)vk;
+    k[0].ki.wScan = k[1].ki.wScan = scan;
+    k[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, k, sizeof k[0]);
+}
 
 int yr_inject(const yr_inj *e) {
     yr_win_follow_input_desktop();   /* (the logon screen, UAC: the input goes where the person would type) */
@@ -96,8 +107,19 @@ int yr_inject(const yr_inj *e) {
     case YR_INJ_KEY: {
         int sc = yr_win_from_hid(e->usage);
         if (sc < 0) return -1;
+        bool keypad = e->usage >= 0x59 && e->usage <= 0x63;
+        if (e->locked && e->usage == 0x39 && e->caps >= 0) { if (e->down) lock_set(VK_CAPITAL, 0x3a, e->caps != 0); return 0; }
+        if (e->locked && e->usage == 0x53 && e->num >= 0) { if (e->down) lock_set(VK_NUMLOCK, 0x45, e->num != 0); return 0; }
+        if (e->locked && e->down && e->caps >= 0 && !YR_HID_MOD(e->usage)) lock_set(VK_CAPITAL, 0x3a, e->caps != 0);
+        if (e->locked && e->down && e->num >= 0 && keypad) lock_set(VK_NUMLOCK, 0x45, e->num != 0);
         keys_down[e->usage & 255] = e->down;
         in.type = INPUT_KEYBOARD;
+        if (sc == YR_WIN_PAUSE) {   /* (its scan code alone is Num Lock's) */
+            in.ki.wVk = VK_PAUSE;
+            in.ki.wScan = 0x45;
+            in.ki.dwFlags = e->down ? 0 : KEYEVENTF_KEYUP;
+            return send1(&in);
+        }
         in.ki.wScan = (WORD)(sc & 0xff);
         in.ki.dwFlags = KEYEVENTF_SCANCODE | (sc > 0xff ? KEYEVENTF_EXTENDEDKEY : 0) | (e->down ? 0 : KEYEVENTF_KEYUP);
         return send1(&in);
@@ -122,9 +144,9 @@ int yr_inject(const yr_inj *e) {
 
 void yr_inject_release_all(void) {
     for (int u = 0; u < 256; u++)
-        if (keys_down[u]) { yr_inj e = { YR_INJ_KEY, 0, 0, 0, 0, false, 0, 0, false, (uint16_t)u, NULL, 0 }; yr_inject(&e); }
+        if (keys_down[u]) { yr_inj e = { .kind = YR_INJ_KEY, .usage = (uint16_t)u }; yr_inject(&e); }
     for (int b = 1; b <= 5; b++)
-        if (buttons_down[b]) { yr_inj e = { YR_INJ_BUTTON, 0, 0, 0, b, false, 0, 0, false, 0, NULL, 0 }; yr_inject(&e); }
+        if (buttons_down[b]) { yr_inj e = { .kind = YR_INJ_BUTTON, .button = b }; yr_inject(&e); }
 }
 
 /* (a SYSTEM process: the service's session process) */

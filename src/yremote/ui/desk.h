@@ -100,7 +100,7 @@ typedef struct {
     cui_app *app;                     /* the window (fullscreen, file dialogs, its native window for the keys' grab) */
     unsigned features;                /* YR_DESK_F_* */
     yr_keymap *keymap;                /* what a key here is sent as (the program's, kept by it); NULL as it is */
-    void (*keymap_changed)(void *u);  /* the control center changed *keymap's preset: the program saves it */
+    void (*keymap_changed)(void *u);  /* the control center changed *keymap: the program saves it */
     bool *sidebar;                    /* the program's sidebar shown; NULL: none (no "show the sidebar" button) */
     /* a tab's name for the computer (the program's note for it); NULL: c->name */
     void (*title)(void *u, const yr_desk_conn *c, char *out, size_t cap);

@@ -6,4 +6,9 @@ bool yr_keygrab_start(void *native_window, yr_keygrab_fn fn, void *u) { (void)na
 void yr_keygrab_set(bool on) { (void)on; }
 bool yr_keygrab_ready(void) { return false; }
 void yr_keygrab_stop(void) {}
+void yr_keygrab_text(bool on) { (void)on; }
+bool yr_keygrab_window_key(int code, bool down) { (void)code; (void)down; return false; }
+unsigned yr_keygrab_mods(void) { return 0; }
+unsigned yr_keygrab_locks(void) { return 0; }
+bool yr_keygrab_secure(void) { return false; }
 #endif

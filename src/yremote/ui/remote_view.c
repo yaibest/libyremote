@@ -2,11 +2,13 @@
 #include "yremote/os/time.h"
 #include "yremote/base/keys.h"
 #include "yremote/os/desk.h"
+#include "yremote/os/keygrab.h"
 
 #include "yremote/base/yrutil.h"
 #include "yremote/base/codec.h"
 #include "yremote/proto/caps.h"
 
+#include <cui/cui_app.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -147,6 +149,19 @@ static void paint_pic(cui_ctx *ui, cui_rect rect, void *user) {
         cui_draw_rect_border(ui, rect, CUI_CORNERS(0), CUI_RGBA(0x00000000), p->ring, 2);
 }
 
+#define PRE_SIZE 14.0f
+typedef struct { char text[256]; float x, y; } pre_paint;   /* (CUI keeps 255 bytes of a composition) */
+
+static void paint_pre(cui_ctx *ui, cui_rect r, void *user) {
+    (void)r;
+    const pre_paint *p = user;
+    int n = (int)strlen(p->text);
+    float w = cui_measure_text(ui, CUI_FONT_BODY, PRE_SIZE, p->text, n).width;
+    cui_rect b = { p->x - 4, p->y, w + 8, PRE_SIZE + 6 };
+    cui_draw_rect(ui, b, CUI_CORNERS(3), CUI_RGBA(0x16181df0));
+    cui_draw_text(ui, CUI_FONT_BODY, PRE_SIZE, (cui_vec2){ p->x, p->y + 2 }, CUI_RGBA(0xe6e8ecff), p->text, n);
+}
+
 #define AREA_SETTLE_S 0.4   /* a window being resized: its size told once it stood this long */
 
 /* the picture area in this screen's pixels, told to the host when it settled and moved enough (the host fits its
@@ -170,6 +185,8 @@ static void area_tell(cui_ctx *ui, yr_remote_view *v, float width, float height)
     v->sent_h = h;
     yr_viewer_size(v->v, w, h);
 }
+
+static void mods_sync(yr_remote_view *v);
 
 void yr_remote_view_build(cui_ctx *ui, yr_remote_view *v, float width, float height) {
     take(ui, v);
@@ -202,6 +219,20 @@ void yr_remote_view_build(cui_ctx *ui, yr_remote_view *v, float width, float hei
         over = cr.hovered || cr.pressed;
     }
     v->last_rect = r;
+    if (yr_remote_view_typing(v)) {   /* (the input method's window, and what it composes: at the last click, where the caret most likely is) */
+        cui_set_text_input_rect(ui, (cui_rect){ v->ime_x, v->ime_y, 1, PRE_SIZE + 6 });
+        pre_paint pt;
+        memset(&pt, 0, sizeof pt);
+        const char *pre = cui_preedit_text(ui, NULL);
+        size_t n = pre ? strlen(pre) : 0;
+        if (n > sizeof pt.text - 1) n = yb_utf8_cut(pre, n, sizeof pt.text - 1);
+        if (n) {
+            memcpy(pt.text, pre, n);
+            pt.x = v->ime_x;
+            pt.y = v->ime_y;
+            cui_paint_overlay(ui, paint_pre, &pt, sizeof pt);
+        }
+    }
     if (!v->v || !v->control || v->view_only || r.w <= 0 || r.h <= 0) return;
     /* the pointer over the picture: 0..65535 over the other display; moves once a frame */
     cui_vec2 m = cui_mouse_pos(ui);
@@ -217,7 +248,7 @@ void yr_remote_view_build(cui_ctx *ui, yr_remote_view *v, float width, float hei
     bool any_down = false;
     for (int i = 0; i < 3; i++) any_down |= cui_mouse_down(ui, btn[i]);
     if (cui_mouse_clicked(ui, CUI_MOUSE_LEFT) || (any_down && !v->focused)) {
-        if (inside) v->focused = true;
+        if (inside) { if (!v->focused) v->sync_due = true; v->focused = true; }
         else if (v->focused) { v->focused = false; yr_remote_view_release(v); }
     }
     if (inside || v->buttons[0] || v->buttons[1] || v->buttons[2]) {
@@ -239,6 +270,8 @@ void yr_remote_view_build(cui_ctx *ui, yr_remote_view *v, float width, float hei
             bool d = cui_mouse_down(ui, btn[i]);
             if (d == v->buttons[i] || (d && !inside)) continue;
             yr_input e = { 0 };
+            if (d && (v->sync_due || (v->keymap && v->keymap->text))) mods_sync(v);   /* (a Shift or Command held: the click has it) */
+            if (d) { v->ime_x = m.x; v->ime_y = m.y; }
             e.type = YR_IN_BUTTON;
             e.button = (uint8_t)(i + 1);
             e.down = d;
@@ -250,6 +283,7 @@ void yr_remote_view_build(cui_ctx *ui, yr_remote_view *v, float width, float hei
     cui_wheel_region(ui, wid, r);
     cui_vec2 wheel;
     if (cui_wheel_take(ui, wid, &wheel) && over) {   /* (lines, +y up) */
+        if (v->focused && v->sync_due) mods_sync(v);
         yr_input e = { 0 };
         e.type = YR_IN_WHEEL;
         e.dx = (int32_t)(wheel.x * 120);
@@ -289,23 +323,104 @@ uint16_t yr_remote_view_usage(int code) {
 #endif
 }
 
-bool yr_remote_view_key(yr_remote_view *v, int code, bool down) {
-    if (!v->v || !v->control || v->view_only || !v->focused) return false;
-    uint16_t usage = yr_remote_view_usage(code);
-    if (!usage) return false;
-    if (v->keymap) usage = yr_keymap_apply(v->keymap, usage, YR_OS_HERE, v->host_os);   /* (the person's key mapping) */
-    yr_input e = { 0 };
-    e.type = YR_IN_KEY;
-    e.usage = usage;
-    e.down = down;
-    yr_viewer_input(v->v, &e);
+/* what keystate.h made, sent */
+static void keys_send(yr_remote_view *v, yr_input *e, int n) {
+    for (int i = 0; i < n; i++) if (!yr_viewer_input(v->v, &e[i])) v->keys_unsure = true;
+}
+
+static void mods_sync(yr_remote_view *v) {
+    v->sync_due = false;
+    yr_input e[8];
+    keys_send(v, e, yr_keys_sync(&v->keys, v->keymap, YR_OS_HERE, v->host_os, yr_keygrab_mods(), e));
+}
+
+static bool takes_keys(const yr_remote_view *v) { return v->v && v->control && !v->view_only && v->focused; }
+
+bool yr_remote_view_typing(const yr_remote_view *v) { return takes_keys(v) && v->keymap && v->keymap->text; }
+
+/* (keymap->text) whether this key is this computer's: what types, Shift, the locks; all of them while its input method
+ * composes. Not with Ctrl, Alt or GUI down: those are shortcuts, the other computer's */
+static bool stays_here(cui_ctx *ui, yr_remote_view *v, uint16_t u, bool down, int mods) {
+    int caret;
+    const char *pre = ui ? cui_preedit_text(ui, &caret) : NULL;
+#ifdef _WIN32
+    if (u == 0xe6 && (down ? (mods & CUI_MOD_CTRL) != 0 : v->altgr)) {   /* (AltGr: the system says Ctrl first) */
+        v->altgr = down;
+        yr_input e[YR_KEYS_OUT];
+        if (down) keys_send(v, e, yr_keys_key(&v->keys, v->keymap, YR_OS_HERE, v->host_os, 0xe0, false, false, e));
+        return true;
+    }
+#else
+    (void)mods; (void)down;
+#endif
+    if (pre && pre[0]) return true;
+    if (u == 0xe1 || u == 0xe5 || u == 0x39 || u == 0x53) return true;
+    if (!yr_hid_types(u)) return false;
+    for (int i = 0; i < 8; i++) if (v->keys.sent[0xe0 + i] && !(YR_HID_MODS_SHIFT >> i & 1)) return false;
     return true;
 }
 
+bool yr_remote_view_key(yr_remote_view *v, int code, bool down, int mods) {
+    if (!takes_keys(v)) return false;
+    uint16_t usage = yr_remote_view_usage(code);
+    if (!usage || usage > 255) return false;
+    yr_input e[YR_KEYS_OUT];
+    bool text = v->keymap && v->keymap->text;
+    if (text && stays_here(cui_app_ui(NULL), v, usage, down, mods)) {
+        /* (gone with a shortcut, or before this was turned on: its release goes too) */
+        if (!down) keys_send(v, e, yr_keys_key(&v->keys, v->keymap, YR_OS_HERE, v->host_os, usage, false, false, e));
+        return false;
+    }
+    if (v->keys_unsure) {
+        yr_remote_view_release(v);
+        v->sync_due = true;
+    }
+    if (down && !YR_HID_MOD(usage) && (v->sync_due || text)) mods_sync(v);   /* (text: Shift goes only with a key that needs it) */
+    bool press = false;
+    if (usage == 0x39 || usage == 0x53) v->lock_t = (double)yr_now_us() / 1e6;
+#ifdef __APPLE__
+    if (usage == 0x39) {   /* (macOS says only that its light turned: down with it on, up with it off. A press each) */
+        press = true;
+        v->keys.locks = (uint8_t)((v->keys.locks & ~YR_LOCK_CAPS) | (down ? YR_LOCK_CAPS : 0));
+    }
+#endif
+    int n = yr_keys_key(&v->keys, v->keymap, YR_OS_HERE, v->host_os, usage, down, press, e);
+    keys_send(v, e, n);
+    return n > 0 || down;
+}
+
+void yr_remote_view_text(yr_remote_view *v, const char *s) {
+    if (!yr_remote_view_typing(v) || !s) return;
+    for (size_t len = strlen(s); len;) {
+        size_t n = len > YR_TEXT_MAX ? yb_utf8_cut(s, len, YR_TEXT_MAX) : len;
+        if (!n) return;
+        yr_input e = { 0 };
+        e.type = YR_IN_TEXT;
+        e.text = s;
+        e.text_len = n;
+        yr_viewer_input(v->v, &e);
+        s += n;
+        len -= n;
+    }
+}
+
+#define LOCKS_AGAIN_S 1.0   /* this keyboard's locks read again so long after one was pressed: the system turns it after the grab saw the key */
+
+void yr_remote_view_follow(yr_remote_view *v, bool now_on) {
+    now_on = now_on && takes_keys(v);
+    double t = (double)yr_now_us() / 1e6;
+    if (v->keys_on && !now_on) yr_remote_view_release(v);
+    if (now_on && !v->keys_on) v->sync_due = true;
+    if (now_on && (!v->keys_on || t - v->lock_t > LOCKS_AGAIN_S)) v->keys.locks = (uint8_t)(yr_keygrab_locks() & YR_LOCK_ALL);
+    v->keys_on = now_on;
+}
+
 void yr_remote_view_release(yr_remote_view *v) {
+    yr_keys_clear(&v->keys);
+    v->keys_unsure = v->altgr = false;
+    memset(v->buttons, 0, sizeof v->buttons);
     if (!v->v) return;
     yr_input e = { 0 };
     e.type = YR_IN_RELEASE_ALL;
-    yr_viewer_input(v->v, &e);
-    memset(v->buttons, 0, sizeof v->buttons);
+    if (!yr_viewer_input(v->v, &e)) v->keys_unsure = true;
 }

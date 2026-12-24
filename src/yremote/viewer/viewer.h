@@ -91,7 +91,8 @@ void yr_viewer_close(yr_viewer *v);
 int yr_viewer_state(yr_viewer *v);
 unsigned yr_viewer_grant(yr_viewer *v);   /* what the host grants now (YR_PERM_*), 0 before the welcome */
 /* input (any thread): seq and ms are filled in here */
-void yr_viewer_input(yr_viewer *v, yr_input *e);
+/* false: it did not go (no channel yet, or its window full): what the host holds is not known then (a key's release may be lost) */
+bool yr_viewer_input(yr_viewer *v, yr_input *e);
 void yr_viewer_view(yr_viewer *v, const yr_view *view);
 /* the host's displays as last told (at most max), the one shown in *current: their count (0 before the welcome) */
 int yr_viewer_displays(yr_viewer *v, yr_display *out, int max, int *current);

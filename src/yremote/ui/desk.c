@@ -392,11 +392,15 @@ bool yr_desk_term_new(yr_desk *d, int i, int shell) {
     return false;
 }
 
+#ifndef YR_HAVE_TERM
+static bool term_key_hook(cui_ctx *ui, const cui_input_event *e, void *u) { (void)u; return yr_desk_term_key(ui, e); }
+#endif
+
 void yr_desk_install(cui_ctx *ui) {
 #ifdef YR_HAVE_TERM
     yr_term_install(ui, yr_desk_term_key);
 #else
-    (void)ui;
+    cui_set_input_hook(ui, term_key_hook, NULL);
 #endif
 }
 
@@ -405,7 +409,12 @@ void yr_desk_install(cui_ctx *ui) {
 bool yr_desk_term_key(cui_ctx *ui, const cui_input_event *e) {
     (void)ui;
     yr_desk *d = THE_DESK;
-    if (!d || d->front < 0 || !d->conns[d->front].used || !(d->conns[d->front].page & YR_DTAB_TERMS)) return false;
+    if (!d || d->front < 0 || !d->conns[d->front].used) return false;
+    if (yr_remote_view_typing(&d->conns[d->front].view) && (e->kind == CUI_INPUT_KEY || e->kind == CUI_INPUT_TEXT)) {   /* (input.md "按文字") */
+        if (e->kind == CUI_INPUT_TEXT) yr_remote_view_text(&d->conns[d->front].view, e->text);
+        return true;
+    }
+    if (!(d->conns[d->front].page & YR_DTAB_TERMS)) return false;
     if (e->kind != CUI_INPUT_KEY || !e->down || (e->mods & (CUI_MOD_ALT | CUI_MOD_SUPER)) || !(e->mods & CUI_MOD_CTRL)) return false;
     if (e->key == CUI_KEY_TAB) { d->tab_key = 1; return true; }
 #ifndef __APPLE__
@@ -616,7 +625,7 @@ void yr_desk_close_later(yr_desk *d, int i) {
 
 /* ---- keys ---- */
 
-bool yr_desk_key(yr_desk *d, int code, bool down, int mods) {
+static bool key_in(yr_desk *d, int code, bool down, int mods) {
     if (d->host.key_first && d->host.key_first(d->host.u, code, down, mods)) return true;
     /* (Control-Option-Command, all three down: the keys come back here; input.md "快捷键直通") */
     if ((mods & (CUI_MOD_CTRL | CUI_MOD_ALT | CUI_MOD_SUPER)) == (CUI_MOD_CTRL | CUI_MOD_ALT | CUI_MOD_SUPER) && down) {
@@ -627,14 +636,25 @@ bool yr_desk_key(yr_desk *d, int code, bool down, int mods) {
         }
     }
     if (d->front < 0 || !d->conns[d->front].used) return false;
-    return yr_remote_view_key(&d->conns[d->front].view, code, down);
+    return yr_remote_view_key(&d->conns[d->front].view, code, down, mods);
 }
 
-static bool on_grab(void *u, int code, bool down, int mods) { (void)u; return THE_DESK && yr_desk_key(THE_DESK, code, down, mods); }
+bool yr_desk_key(yr_desk *d, int code, bool down, int mods) {   /* (the window's) */
+    return yr_keygrab_window_key(code, down) || key_in(d, code, down, mods);
+}
+
+static bool on_grab(void *u, int code, bool down, int mods) {
+    (void)u;
+    yr_desk *d = THE_DESK;
+    if (!d) return false;
+    if (code != YR_KEYGRAB_LOST) return key_in(d, code, down, mods);
+    if (d->front >= 0 && d->conns[d->front].used && d->conns[d->front].view.focused) yr_remote_view_release(&d->conns[d->front].view);
+    return false;
+}
 
 /* each frame: the grab on while the front computer's picture has the keys (or the program wants it); macOS: started
  * once Accessibility is there (asked by the program) */
-static void keygrab_follow(yr_desk *d) {
+static void keygrab_follow(cui_ctx *ui, yr_desk *d) {
     double now = (double)yr_now_us() / 1e6;
     /* (started only once there is a session or the program wants it: Windows' grab is a low-level keyboard hook, not one
      * a program shows remote computers only now and then should carry from its start) */
@@ -645,11 +665,18 @@ static void keygrab_follow(yr_desk *d) {
         d->grab = yr_keygrab_start(cui_app_native_window(d->host.app), on_grab, NULL);
     }
     bool want = d->host.grab_wanted && d->host.grab_wanted(d->host.u);
+    bool front = cui_window_focused(ui), text = false;   /* (this window has the keyboard) */
     if (d->front >= 0 && d->conns[d->front].used) {
         const yr_remote_view *v = &d->conns[d->front].view;
+        text = !want && yr_remote_view_typing(v);
         want = want || (v->focused && v->control && !v->view_only);
     }
-    yr_keygrab_set(want);
+    yr_keygrab_text(text);
+    yr_keygrab_set(want && front);
+    for (int i = 0; i < YR_DESK_CONNS; i++) {   /* (another window in front, the session gone: what is held there is let go) */
+        yr_desk_conn *c = &d->conns[i];
+        if (c->used && !c->demo) yr_remote_view_follow(&c->view, front && i == d->front && c->state == YR_VS_LIVE);
+    }
 }
 
 /* the ports: read with the first session of a computer (another one of it has them when that one closed), listened on
@@ -684,12 +711,11 @@ int yr_desk_ports_of(const yr_desk *d, int slot) {
 }
 
 void yr_desk_frame(cui_ctx *ui, yr_desk *d) {
-    (void)ui;
     for (int i = 0; i < YR_DESK_CONNS; i++) if (d->conns[i].used && d->conns[i].closing) yr_desk_close(d, i);   /* (after the frame that drew it) */
 #ifdef YR_HAVE_TERM
     for (int i = 0; i < YR_DESK_CONNS; i++) if (d->terms[i]) yr_term_tabs_frame(d->terms[i]);
 #endif
     ports_run(d);
     clip_apply(d);
-    keygrab_follow(d);
+    keygrab_follow(ui, d);
 }

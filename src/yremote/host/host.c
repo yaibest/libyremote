@@ -14,6 +14,7 @@
 #include "yremote/os/desk.h"
 #include "yremote/os/lockscreen.h"
 #include "yremote/os/inject.h"
+#include "yremote/proto/keystate.h"
 #include "yremote/proto/access.h"
 #include "yremote/proto/audio.h"
 #include "yremote/proto/frame.h"
@@ -109,6 +110,7 @@ typedef struct conn {
     uint64_t so_frames;             /* the frames sent before it */
     uint64_t since_us;              /* (the banner's) live since */
     yr_scenes scenes;               /* under the engine lock, cleared at each key frame */
+    yr_held held;                   /* the keys and buttons this viewer holds down here */
     uint32_t move_seq;              /* the newest input that placed the pointer (a move, a button with where): an older
                                      * move from the stream is stale and dropped */
     unsigned grant;
@@ -897,6 +899,38 @@ static int on_main(void *u, const yr_msg *m) {
     return 0;
 }
 
+int yr_host_inject(const yr_input *e) {
+    yr_inj j;
+    memset(&j, 0, sizeof j);
+    j.display = e->display;
+    switch (e->type) {
+    case YR_IN_MOVE: j.kind = YR_INJ_MOVE; j.x = e->x; j.y = e->y; break;
+    case YR_IN_BUTTON: j.kind = YR_INJ_BUTTON; j.button = e->button; j.down = e->down; break;
+    case YR_IN_WHEEL: j.kind = YR_INJ_WHEEL; j.dx = e->dx; j.dy = e->dy; j.precise = e->precise; break;
+    case YR_IN_KEY:
+        j.kind = YR_INJ_KEY;
+        j.usage = e->usage;
+        j.down = e->down;
+        j.locked = e->state;
+        j.caps = e->locks & YR_LOCK_CAPS_KNOWN ? (e->locks & YR_LOCK_CAPS) != 0 : -1;
+        j.num = e->locks & YR_LOCK_NUM_KNOWN ? (e->locks & YR_LOCK_NUM) != 0 : -1;
+        break;
+    case YR_IN_TEXT: j.kind = YR_INJ_TEXT; j.text = e->text; j.len = (int)e->text_len; break;
+    case YR_IN_RELEASE_ALL: yr_inject_release_all(); return 0;
+    default: return -1;
+    }
+    return yr_inject(&j);
+}
+
+/* what this viewer holds down here comes up, and nothing another viewer holds (the engine's lock held) */
+static void held_release(yr_host *h, conn *c) {
+    yr_held others;
+    memset(&others, 0, sizeof others);
+    for (int i = 0; i < YR_HOST_CONNS; i++) if (h->conns[i].used && &h->conns[i] != c) yr_held_add(&others, &h->conns[i].held);
+    yr_input up;
+    while (yr_held_next(&c->held, &others, &up)) if (h->cfg.hooks.inject) h->cfg.hooks.inject(h->cfg.hooks.u, &up);
+}
+
 /* one input to inject (the engine's lock held: the hook's): a move older than the newest that placed the pointer is
  * dropped (it came on the unreliable stream after a later one); a button with where moves there first */
 static void input_one(yr_host *h, conn *c, const yr_input *e) {
@@ -910,7 +944,10 @@ static void input_one(yr_host *h, conn *c, const yr_input *e) {
             mv.type = YR_IN_MOVE;
             h->cfg.hooks.inject(h->cfg.hooks.u, &mv);
         }
-        h->cfg.hooks.inject(h->cfg.hooks.u, e);
+        if (e->type == YR_IN_RELEASE_ALL) held_release(h, c);
+        yr_input in[YR_HELD_OUT];
+        int n = e->type == YR_IN_RELEASE_ALL ? 0 : yr_held_input(&c->held, e, in);
+        for (int i = 0; i < n; i++) h->cfg.hooks.inject(h->cfg.hooks.u, &in[i]);
     }
     h->input_seq = e->seq;   /* (under the engine's lock: the hook holds it) */
 }
@@ -1471,6 +1508,7 @@ static void decide_run(void *arg) {
     if (yr_lock_screen_can()) wl.feat |= YR_FEAT_LOCK;
     if (c->can_444) wl.feat |= YR_FEAT_444;
     if (yr_inject_sas_can()) wl.feat |= YR_FEAT_SAS;
+    wl.feat |= YR_FEAT_KEYS;
     if (h->uh) wl.feat |= YR_FEAT_FS | YR_FEAT_TERM | YR_FEAT_FWD;
     if (h->pv->can()) wl.feat |= YR_FEAT_PRIVACY;
     if (h->power->can()) wl.feat |= YR_FEAT_POWER;
@@ -1730,6 +1768,7 @@ static void conn_free(yr_host *h, conn *c) {
     if (e) yr_venc_close(e);
     if (c->decider_running) uv_thread_join(&c->decider);
     uv_mutex_lock(&h->lock);   /* (out of the hooks' reach first: they find it by its channel, under the lock) */
+    held_release(h, c);   /* (another viewer may stay: hooks.viewers' release of everything is for the last one) */
     if (c->live && taken_from(h, c->dev, yr_now_us())) taken_note(h, c->dev, 0, yr_now_us());
     uint32_t tools[TOOLS];
     memcpy(tools, c->tool, sizeof tools);
@@ -2718,8 +2757,7 @@ void yr_host_revoke(yr_host *h, int slot, unsigned perms) {
             c->want_mute = false;
             moves = c->moves;
             c->moves = 0;
-            yr_input up = { .type = YR_IN_RELEASE_ALL };   /* (what it held down) */
-            if (h->cfg.hooks.inject) h->cfg.hooks.inject(h->cfg.hooks.u, &up);
+            held_release(h, c);   /* (what it held down) */
         }
         if (gone & YR_PERM_AUDIO) { audio = c->audio; c->audio = 0; }
         for (int t = 0; t < TOOLS; t++) if (c->tool[t] && !(now & tool_perm[t])) { tools[t] = c->tool[t]; c->tool[t] = 0; }

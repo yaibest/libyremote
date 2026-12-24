@@ -25,6 +25,7 @@ static const struct { int16_t mac; uint16_t hid; } map[] = {
     { 65, 0x63 }, { 81, 0x67 },                                                      /* the keypad */
     { 10, 0x64 },                                                                    /* ISO's key by the left shift */
     { 110, 0x65 },                                                                   /* menu (application) */
+    { 94, 0x87 }, { 93, 0x89 }, { 95, 0x85 }, { 104, 0x90 }, { 102, 0x91 },          /* JIS: _ yen keypad-, kana eisu */
     { 59, 0xe0 }, { 56, 0xe1 }, { 58, 0xe2 }, { 55, 0xe3 }, { 62, 0xe4 }, { 60, 0xe5 }, { 61, 0xe6 }, { 54, 0xe7 },
     /* left ctrl shift alt(option) gui(command), right ctrl shift alt gui */
 };
@@ -36,6 +37,10 @@ uint16_t yr_hid_from_mac(int code) {
 
 int yr_mac_from_hid(uint16_t usage) {
     for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++) if (map[i].hid == usage) return map[i].mac;
+    /* (a PC's keys a Mac has none of: F13..F15, where they sit and what macOS reads from a PC's keyboard) */
+    if (usage == 0x46) return 105;   /* Print Screen */
+    if (usage == 0x47) return 107;   /* Scroll Lock */
+    if (usage == 0x48) return 113;   /* Pause */
     return -1;
 }
 
@@ -57,7 +62,11 @@ int yr_win_from_hid(uint16_t u) {
         { 0x4f, 0xe04d }, { 0x50, 0xe04b }, { 0x51, 0xe050 }, { 0x52, 0xe048 },
         { 0x53, 0x45 }, { 0x54, 0xe035 }, { 0x55, 0x37 }, { 0x56, 0x4a }, { 0x57, 0x4e }, { 0x58, 0xe01c }, { 0x59, 0x4f },
         { 0x5a, 0x50 }, { 0x5b, 0x51 }, { 0x5c, 0x4b }, { 0x5d, 0x4c }, { 0x5e, 0x4d }, { 0x5f, 0x47 }, { 0x60, 0x48 },
-        { 0x61, 0x49 }, { 0x62, 0x52 }, { 0x63, 0x53 }, { 0x64, 0x56 }, { 0x65, 0xe05d },
+        { 0x61, 0x49 }, { 0x62, 0x52 }, { 0x63, 0x53 }, { 0x64, 0x56 }, { 0x65, 0xe05d }, { 0x67, 0x59 },
+        { 0x46, 0xe037 }, { 0x47, 0x46 }, { 0x48, YR_WIN_PAUSE },                 /* print screen, scroll lock, pause */
+        { 0x68, 0x64 }, { 0x69, 0x65 }, { 0x6a, 0x66 }, { 0x6b, 0x67 }, { 0x6c, 0x68 }, { 0x6d, 0x69 }, { 0x6e, 0x6a },
+        { 0x6f, 0x6b }, { 0x70, 0x6c }, { 0x71, 0x6d }, { 0x72, 0x6e }, { 0x73, 0x76 },   /* F13 .. F24 */
+        { 0x85, 0x7e }, { 0x87, 0x73 }, { 0x88, 0x70 }, { 0x89, 0x7d }, { 0x8a, 0x79 }, { 0x8b, 0x7b },   /* the Japanese keys */
         { 0xe0, 0x1d }, { 0xe1, 0x2a }, { 0xe2, 0x38 }, { 0xe3, 0xe05b }, { 0xe4, 0xe01d }, { 0xe5, 0x36 }, { 0xe6, 0xe038 },
         { 0xe7, 0xe05c },
     };
@@ -67,9 +76,19 @@ int yr_win_from_hid(uint16_t u) {
 
 uint16_t yr_hid_from_win(int sc) {
     if (sc <= 0) return 0;
+    /* (Windows says these two are extended: the right Shift in a low-level hook, Num Lock in a window's messages) */
+    if (sc == 0xe036) sc = 0x36;
+    if (sc == 0xe045) sc = 0x45;
     for (uint16_t u = 0x04; u <= 0xe7; u++)   /* (the inverse of yr_win_from_hid: 228 usages, a key at a time) */
         if (yr_win_from_hid(u) == sc) return u;
     return 0;
+}
+
+/* ---- which keys make text ---- */
+
+bool yr_hid_types(uint16_t u) {
+    return (u >= 0x04 && u <= 0x27) || (u >= 0x2c && u <= 0x38) || (u >= 0x54 && u <= 0x57) || (u >= 0x59 && u <= 0x64) ||
+           u == 0x67 || u == 0x85 || (u >= 0x87 && u <= 0x8b) || u == 0x90 || u == 0x91;
 }
 
 /* ---- names ---- */

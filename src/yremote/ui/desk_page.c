@@ -3,6 +3,7 @@
  * the host's band. Moved from YRemote's src/app/window.c
  * (plan 12 E4 / ycode plan 19 D4a). */
 #include <ykit/kit.h>   /* (before uv.h: the kit's own include of kit.h sees no macro) */
+#include "yremote/os/keygrab.h"
 #include "yremote/ui/desk.h"
 #include "yremote/ui/desk_words.h"
 #include "yremote/base/yrutil.h"
@@ -627,6 +628,12 @@ static void cc_control(cui_ctx *ui, yr_desk_conn *c) {
             if (D->host.keymap_changed) D->host.keymap_changed(D->host.u);
         }
         cui_gap(ui, 4);
+        kit_setting_begin_ex(ui, "cc-km-text", YRD_S(YRD_km_text), &(kit_setting_opts){ .description = YRD_S(YRD_km_text_d) });
+        if (kit_switch(ui, "cc-km-text-sw", D->host.keymap->text)) {
+            D->host.keymap->text = !D->host.keymap->text;
+            if (D->host.keymap_changed) D->host.keymap_changed(D->host.u);
+        }
+        kit_setting_end(ui);
     }
 }
 
@@ -1290,12 +1297,12 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
 #else
                 const char *keys = "Ctrl+Alt+Win";
 #endif
-                char t[200];
+                char t[320];
                 char nm[128];
                 uv_mutex_lock(&D->lock);
                 yb_snprintf(nm, sizeof nm, "%s", c->name);
                 uv_mutex_unlock(&D->lock);
-                YRD_F(t, sizeof t, YRD_keys_remote, KIT_TS("name", nm), KIT_TS("keys", keys));
+                YRD_F(t, sizeof t, yr_keygrab_secure() ? YRD_keys_remote_secure : YRD_keys_remote, KIT_TS("name", nm), KIT_TS("keys", keys));
                 cui_row(ui, .pad_x = 12, .pad_y = 6, .radius = 14, .bg = CUI_RGBA(0x16181dd8), .opacity = hint_k)
                     cui_text(ui, t, .color = CUI_RGBA(0xe6e8ecff), .size = KIT_FONT_SMALL);
             }

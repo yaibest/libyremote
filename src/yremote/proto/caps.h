@@ -44,7 +44,8 @@ enum {
     YR_FEAT_FWD = 128,
     YR_FEAT_PRIVACY = 256,
     YR_FEAT_POWER = 512,
-    YR_FEAT_ALL = 1023
+    YR_FEAT_KEYS = 1024,      /* takes the keyboard's state with a key (input.h yr_input.state) */
+    YR_FEAT_ALL = 2047
 };
 
 typedef struct {

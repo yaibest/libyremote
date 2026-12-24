@@ -187,22 +187,7 @@ static void say(const char *line, size_t n) {   /* (the loop's thread) a line ou
 
 /* ---- the host's hooks (as the session process's, agent.c) ---- */
 
-static void g_inject(void *u, const yr_input *e) {
-    (void)u;
-    yr_inj j;
-    memset(&j, 0, sizeof j);
-    j.display = e->display;
-    switch (e->type) {
-    case YR_IN_MOVE: j.kind = YR_INJ_MOVE; j.x = e->x; j.y = e->y; break;
-    case YR_IN_BUTTON: j.kind = YR_INJ_BUTTON; j.button = e->button; j.down = e->down; break;
-    case YR_IN_WHEEL: j.kind = YR_INJ_WHEEL; j.dx = e->dx; j.dy = e->dy; j.precise = e->precise; break;
-    case YR_IN_KEY: j.kind = YR_INJ_KEY; j.usage = e->usage; j.down = e->down; break;
-    case YR_IN_TEXT: j.kind = YR_INJ_TEXT; j.text = e->text; j.len = (int)e->text_len; break;
-    case YR_IN_RELEASE_ALL: yr_inject_release_all(); return;
-    default: return;
-    }
-    yr_inject(&j);
-}
+static void g_inject(void *u, const yr_input *e) { (void)u; yr_host_inject(e); }
 
 static void g_viewers(void *u, int n) { (void)u; if (!n) yr_inject_release_all(); }
 

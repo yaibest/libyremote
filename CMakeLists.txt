@@ -80,7 +80,7 @@ endfunction()
 set(S ${L}/src/yremote)
 set(YR_BASE ${S}/base/ident.c ${S}/base/yrutil.c ${S}/base/ring.c ${S}/base/keys.c)
 set(YR_PROTO)
-foreach(f msg frame input caps policy platform npipe files audio recent lists keymap scroll grant access upipe limits record fs term fwd mp4 lans)
+foreach(f msg frame input caps policy platform npipe files audio recent lists keymap keystate scroll grant access upipe limits record fs term fwd mp4 lans)
     list(APPEND YR_PROTO ${S}/proto/${f}.c)
 endforeach()
 set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}/session/node_pipe.c
@@ -97,7 +97,7 @@ if(APPLE)
     set(YR_OS_LIBS "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework Accelerate"
         "-framework Foundation" "-framework ScreenCaptureKit" "-framework CoreGraphics" "-framework CoreText"
         "-framework Cocoa" "-framework ApplicationServices" "-framework AudioToolbox" "-framework CoreAudio"
-        "-framework Security" "-framework SystemConfiguration")
+        "-framework Security" "-framework SystemConfiguration" "-framework IOKit" "-framework Carbon")
 elseif(WIN32)
     set(yr_os files time_win files_win tree_win net_win desk_win ask_win fetch_win inject_win clipboard_win cursor_win font_win
         video_mf capture_dxgi ipc_win spawn_win person_win svc_win progdir_win admin_win keygrab_win audio_wasapi audio_ring lockscreen_win mark mark_win privacy privacy_win power_win wol wol_win)

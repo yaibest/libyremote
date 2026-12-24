@@ -19,6 +19,9 @@ typedef struct {
     int32_t dx, dy;           /* WHEEL: 1/120 notch, or pixels when precise */
     bool precise;
     uint16_t usage;           /* KEY: HID usage */
+    bool locked;              /* KEY: caps and num below are said */
+    int8_t caps, num;         /* KEY: the viewer's Caps Lock and Num Lock: 1 on, 0 off, -1 not known. A key pressed makes
+                               * this system's the same first (Num Lock: the keypad's keys only) */
     const char *text;         /* TEXT: UTF-8, len bytes */
     int len;
 } yr_inj;
@@ -35,5 +38,10 @@ void yr_inject_release_all(void);
  * to send it (SoftwareSASGeneration); elsewhere none. can: this process is one that may try */
 bool yr_inject_sas_can(void);
 int yr_inject_sas(void);
+#ifdef __APPLE__
+/* the flags a key event is posted with: mods, the modifiers held (a bit each from usage 0xE0), Caps Lock, and what the
+ * key itself has (the arrows, the keypad, the function keys). Pure (the unit tests) */
+uint64_t yr_mac_key_flags(int code, unsigned mods, bool caps);
+#endif
 
 #endif

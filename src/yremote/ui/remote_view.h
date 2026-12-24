@@ -7,6 +7,7 @@
 
 #include "yremote/viewer/viewer.h"
 #include "yremote/proto/keymap.h"
+#include "yremote/proto/keystate.h"
 
 #include <cui/cui.h>
 #include <uv.h>
@@ -54,6 +55,14 @@ typedef struct {
                                * (the welcome's grant holds what the host allows) */
     cui_color ring;           /* the ring round the picture while it has the keys (the theme's accent; alpha 0 none) */
     const yr_keymap *keymap;   /* (the app's) what a key here is sent as; NULL as it is */
+    yr_keys keys;             /* what is held here and what it was sent as */
+    bool keys_on;             /* the keys went there at the last frame (yr_remote_view_follow) */
+    bool keys_unsure;         /* one did not go (the channel full): all let go before the next */
+    bool sync_due;            /* the modifiers held as the picture took the keys, not sent yet: with the first key or click
+                               * (an Alt or Command still down from Alt+Tab, sent by itself, opens a menu there) */
+    bool altgr;               /* (keymap->text, Windows) AltGr is down: it types */
+    double lock_t;            /* Caps Lock or Num Lock pressed then: this keyboard's state read again a while after it */
+    float ime_x, ime_y;       /* (keymap->text) the last click: where the input method's window goes */
     uint8_t host_os;          /* proto/caps.h's YR_OS_*, from the welcome (the key mapping's "auto") */
     cui_rect last_rect;       /* where the picture was drawn last frame (window coordinates; w 0 none) */
     uint8_t display;
@@ -64,8 +73,16 @@ typedef struct {
 
 /* the picture shown, w x h RGBA the caller frees; NULL when there is none. The UI thread */
 uint8_t *yr_remote_view_pixels(yr_remote_view *v, int *w, int *h);
-/* a key from CUI's key hook (cui_app_set_key_hook): true when it went to the other computer */
-bool yr_remote_view_key(yr_remote_view *v, int code, bool down);
+/* a key from CUI's key hook (cui_app_set_key_hook) or the grab, mods CUI_MOD_*: true when it is the other computer's (not
+ * for CUI). With keymap->text the keys that type are not: they come back as text (yr_remote_view_text) */
+bool yr_remote_view_key(yr_remote_view *v, int code, bool down, int mods);
+/* the picture has the keys and what types stays here as text */
+bool yr_remote_view_typing(const yr_remote_view *v);
+/* text typed here (CUI_INPUT_TEXT), sent as text */
+void yr_remote_view_text(yr_remote_view *v, const char *utf8);
+/* each frame: on, the keys go to this picture now (the window in front, the session live). Not any more: what is held
+ * is let go there (input.md "键盘状态") */
+void yr_remote_view_follow(yr_remote_view *v, bool on);
 /* the HID usage of this system's key code (as yr_remote_view_key reads it), 0 none */
 uint16_t yr_remote_view_usage(int code);   /* code: macOS's key code, Windows' scan code */
 /* everything held: up (focus lost, a page change) */

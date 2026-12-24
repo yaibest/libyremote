@@ -1,6 +1,8 @@
 #include "unit.h"
 #include "yremote/proto/caps.h"
 #include "yremote/proto/keymap.h"
+#include "yremote/proto/keystate.h"
+#include "yremote/os/inject.h"
 #include "yremote/proto/frame.h"
 #include "yremote/proto/input.h"
 #include "yremote/proto/msg.h"
@@ -146,7 +148,13 @@ void test_proto_input(void) {
     yr_input e = { 0 }, g;
     e.type = YR_IN_KEY; e.seq = 5; e.ms = 99; e.usage = 0x04; e.down = 1;
     CHECK(one(buf, yr_input_put(buf, sizeof buf, &e), &m) && yr_input_get(&m, &g));
-    CHECK(g.usage == 4 && g.down == 1 && g.seq == 5);
+    CHECK(g.usage == 4 && g.down == 1 && g.seq == 5 && !g.state);
+    e.state = true; e.mods = 0x22; e.locks = YR_LOCK_CAPS | YR_LOCK_CAPS_KNOWN;   /* with the keyboard's state */
+    CHECK(one(buf, yr_input_put(buf, sizeof buf, &e), &m) && yr_input_get(&m, &g));
+    CHECK(g.state && g.mods == 0x22 && g.locks == (YR_LOCK_CAPS | YR_LOCK_CAPS_KNOWN) && g.usage == 4);
+    m.len--;
+    CHECK(!yr_input_get(&m, &g));                   /* (half of it) */
+    e.state = false;
     e.type = YR_IN_TEXT; e.text = "\xe4\xbd\xa0\xe5\xa5\xbd"; e.text_len = 6;
     CHECK(one(buf, yr_input_put(buf, sizeof buf, &e), &m) && yr_input_get(&m, &g));
     CHECK(g.text_len == 6 && !memcmp(g.text, e.text, 6));
@@ -268,6 +276,67 @@ void test_proto_codec_pick(void) {
 
 #include "yremote/base/keys.h"
 
+/* what the viewer sends and what each host's connection injects (proto/keystate.h) */
+static void keystate_checks(void) {
+    yr_keys k;
+    memset(&k, 0, sizeof k);
+    yr_keymap km;
+    yr_keymap_init(&km);
+    yr_input o[YR_HELD_OUT], up;
+    const int W = YR_OS_WINDOWS, M = YR_OS_MAC;
+    k.locks = YR_LOCK_CAPS_KNOWN | YR_LOCK_NUM_KNOWN | YR_LOCK_NUM;
+    CHECK(yr_keys_key(&k, &km, W, M, 0xe1, true, false, o) == 1 && o[0].usage == 0xe1 && o[0].down && o[0].mods == 0x02);
+    CHECK(yr_keys_key(&k, &km, W, M, 0x04, true, false, o) == 1 && o[0].usage == 4 && o[0].mods == 0x02 && o[0].state);
+    CHECK(yr_keys_key(&k, &km, W, M, 0x04, true, false, o) == 1);                 /* (repeating) */
+    CHECK(yr_keys_key(&k, &km, W, M, 0x05, false, false, o) == 0);                /* a release without its press */
+    CHECK(yr_keys_key(&k, &km, W, M, 0x04, false, false, o) == 1 && !o[0].down);
+    CHECK(yr_keys_key(&k, &km, W, M, 0xe1, false, false, o) == 1 && o[0].mods == 0);
+    /* the mapping changed while Ctrl is down: its release is what went down */
+    CHECK(yr_keys_key(&k, &km, W, M, 0xe0, true, false, o) == 1 && o[0].usage == 0xe0);
+    km.preset = YR_KM_AUTO;
+    CHECK(yr_keys_key(&k, &km, W, M, 0xe0, false, false, o) == 1 && o[0].usage == 0xe0);
+    CHECK(yr_keys_key(&k, &km, W, M, 0xe0, true, false, o) == 1 && o[0].usage == 0xe3 && o[0].mods == 0x08);
+    yr_keys_clear(&k);
+    CHECK(yr_keys_key(&k, &km, W, M, 0xe0, false, false, o) == 0);
+    /* two keys sent as one: up with the last of them */
+    CHECK(yr_keymap_add(&km, 0x39, 0xe3));
+    CHECK(yr_keys_key(&k, &km, W, M, 0xe0, true, false, o) == 1 && yr_keys_key(&k, &km, W, M, 0x39, true, false, o) == 1);
+    CHECK(!(o[0].locks & YR_LOCK_CAPS_KNOWN));                                    /* (Caps Lock is no lock now) */
+    CHECK(yr_keys_key(&k, &km, W, M, 0xe0, false, false, o) == 0);
+    CHECK(yr_keys_key(&k, &km, W, M, 0x39, false, false, o) == 1 && o[0].usage == 0xe3);
+    yr_keymap_init(&km);
+    /* Caps Lock: once a press, its state with it and with the keys after */
+    CHECK(yr_keys_key(&k, &km, W, W, 0x39, true, false, o) == 1 && (o[0].locks & YR_LOCK_CAPS));
+    CHECK(yr_keys_key(&k, &km, W, W, 0x39, true, false, o) == 0);
+    CHECK(yr_keys_key(&k, &km, W, W, 0x39, false, false, o) == 1);
+    CHECK(yr_keys_key(&k, &km, W, W, 0x04, true, false, o) == 1 && (o[0].locks & YR_LOCK_CAPS));
+    yr_keys_clear(&k);
+    CHECK(yr_keys_key(&k, &km, M, W, 0x39, false, true, o) == 2 && o[0].down && !o[1].down);   /* a Mac's: a press and a release each time */
+    CHECK(yr_keys_mods(&k) == 0);
+    /* held before the picture had the keys: sent when a key needs them, once */
+    CHECK(yr_keys_sync(&k, &km, W, W, 0x21, o) == 2 && o[0].usage == 0xe0 && o[1].usage == 0xe5);
+    CHECK(yr_keys_sync(&k, &km, W, W, 0x21, o) == 0 && yr_keys_mods(&k) == 0x21);
+
+    yr_held a, b, none;
+    memset(&a, 0, sizeof a); memset(&b, 0, sizeof b); memset(&none, 0, sizeof none);
+    yr_input e = { 0 };
+    e.type = YR_IN_KEY; e.usage = 0x06; e.down = 1; e.state = true; e.mods = 0x08;   /* C with Command, whose press never came */
+    CHECK(yr_held_input(&a, &e, o) == 2 && o[0].usage == 0xe3 && o[0].down && o[1].usage == 6);
+    e.usage = 0x04; e.mods = 0x02;                                                   /* Command's release never came, Shift's press */
+    CHECK(yr_held_input(&a, &e, o) == 3 && o[0].usage == 0xe1 && o[0].down && o[1].usage == 0xe3 && !o[1].down);
+    e.usage = 0xe1; e.down = 0; e.mods = 0;
+    CHECK(yr_held_input(&a, &e, o) == 1 && o[0].usage == 0xe1 && !o[0].down);
+    CHECK(yr_held_input(&a, &e, o) == 0);
+    e.usage = 0xe0; e.down = 1; e.state = false; e.mods = 0;                         /* (an older viewer's: as it is) */
+    CHECK(yr_held_input(&a, &e, o) == 1 && yr_held_input(&b, &e, o) == 1);
+    e.type = YR_IN_BUTTON; e.button = YR_BTN_LEFT;
+    CHECK(yr_held_input(&a, &e, o) == 1);
+    int n = 0;
+    while (yr_held_next(&a, &b, &up)) { n++; CHECK(!up.down && up.usage != 0xe0); }  /* Ctrl is b's too */
+    CHECK(n == 3);                                                                   /* a, c, the button */
+    CHECK(yr_held_next(&b, &none, &up) && up.usage == 0xe0 && !yr_held_next(&b, &none, &up));
+}
+
 static void keymap_checks(void) {
     yr_keymap km;
     yr_keymap_init(&km);
@@ -294,11 +363,31 @@ static void keymap_checks(void) {
     yr_keymap_remove(&k2, 0);
     CHECK_EQ(k2.n, 0);
     yr_keymap_init(&k2);
+    km.text = true;
+    n = yr_keymap_write(&km, t, sizeof t);
+    CHECK(n > 0 && yr_keymap_parse(t, n, &k2) && k2.text);
+    yr_keymap_init(&k2);
     CHECK(!yr_keymap_parse("preset 7\nmap 0 4\nmap 123456 1\n", 31, &k2) && k2.n == 0 && k2.preset == 0);
 }
 
 void test_proto_keys(void) {
     keymap_checks();
+    keystate_checks();
+    CHECK_EQ(yr_hid_from_win(0xe036), 0xe5);    /* the right Shift and Num Lock, said to be extended */
+    CHECK_EQ(yr_hid_from_win(0x36), 0xe5);
+    CHECK_EQ(yr_hid_from_win(0xe045), 0x53);
+    CHECK_EQ(yr_hid_from_win(0xe037), 0x46);    /* print screen */
+    CHECK_EQ(yr_hid_from_win(YR_WIN_PAUSE), 0x48);
+    CHECK_EQ(yr_mac_from_hid(0x46), 105);       /* a Mac has F13 there */
+    for (uint16_t u = 4; u <= 0xe7; u++) { int w = yr_win_from_hid(u); if (w > 0) CHECK_EQ(yr_hid_from_win(w), u); }
+    CHECK(yr_hid_types(0x04) && yr_hid_types(0x2c) && yr_hid_types(0x62) && !yr_hid_types(0x28) && !yr_hid_types(0xe1) && !yr_hid_types(0x50));
+#ifdef __APPLE__
+    CHECK_EQ(yr_mac_key_flags(0, 0x02, false), 0x20102);             /* A with the left Shift */
+    CHECK_EQ(yr_mac_key_flags(8, 0x80, false), 0x100110);            /* C with the right Command */
+    CHECK_EQ(yr_mac_key_flags(0, 0, false), 0x100);                  /* nothing of the key before it */
+    CHECK_EQ(yr_mac_key_flags(123, 0, false), 0xa00100);             /* an arrow: Fn and the keypad's */
+    CHECK_EQ(yr_mac_key_flags(0, 0, true), 0x10100);
+#endif
     CHECK_EQ(yr_hid_from_mac(0), 0x04);        /* a */
     CHECK_EQ(yr_hid_from_mac(36), 0x28);       /* return */
     CHECK_EQ(yr_hid_from_mac(55), 0xe3);       /* left command = left GUI */

@@ -4,6 +4,7 @@
  * (base/keys.h). Kept in <data>/keymap.txt:
  *     preset 1
  *     map e3 e0        (left GUI sent as left Ctrl)
+ *     text 1           (what types goes as text, through this computer's input method)
  * Pure data; the parser takes any bytes (fuzz_keymap). */
 #ifndef YR_PROTO_KEYMAP_H
 #define YR_PROTO_KEYMAP_H
@@ -19,6 +20,7 @@ enum { YR_KM_PHYSICAL = 0, YR_KM_AUTO = 1, YR_KM_CTRL_CMD = 2, YR_KM_ALT_CMD = 3
 
 typedef struct {
     uint8_t preset;                 /* YR_KM_* */
+    bool text;                      /* the keys that type stay here, with this computer's layout and input method, and go as text */
     int n;
     uint16_t from[YR_KEYMAP_MAX], to[YR_KEYMAP_MAX];
 } yr_keymap;

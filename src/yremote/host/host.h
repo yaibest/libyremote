@@ -170,4 +170,7 @@ void yr_host_grant(yr_host *h, const yr_grant *g);
 /* the grants' counts (added, taken, refused, dropped; n the ones waiting): the tokens are not copied */
 void yr_host_grants_stats(yr_host *h, yr_grants *out);
 
+/* a viewer's input as this system's events (os/inject.h), for a program's hooks.inject: 0, or -1 not injected */
+int yr_host_inject(const yr_input *e);
+
 #endif

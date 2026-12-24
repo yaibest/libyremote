@@ -1148,7 +1148,7 @@ int yr_viewer_state(yr_viewer *v) {
     return s;
 }
 
-void yr_viewer_input(yr_viewer *v, yr_input *e) {
+bool yr_viewer_input(yr_viewer *v, yr_input *e) {
     uint8_t buf[YR_TEXT_MAX + 64];
     uv_mutex_lock(&v->lock);
     e->seq = ++v->seq;
@@ -1157,6 +1157,7 @@ void yr_viewer_input(yr_viewer *v, yr_input *e) {
     v->inputs[e->seq % INPUT_RING].seq = e->seq;
     v->inputs[e->seq % INPUT_RING].sent_us = now;
     uint32_t ch = v->input, mv = 0;
+    if (!(v->host_feat & YR_FEAT_KEYS)) e->state = false;   /* (an older host refuses the longer message) */
     if (e->type == YR_IN_MOVE) {
         mv = v->moves;
         v->moved = true;
@@ -1171,8 +1172,9 @@ void yr_viewer_input(yr_viewer *v, yr_input *e) {
     }
     uv_mutex_unlock(&v->lock);
     size_t n = yr_input_put(buf, sizeof buf, e);
-    if (n && mv) yr_node_send_frame(v->node, mv, 0, buf, n);   /* (the newest wins: a lost one is not sent again) */
-    else if (n && ch) yr_node_send(v->node, ch, buf, n);   /* (NPF_EBUSY: this one dropped; the channel is a 2 MB window) */
+    if (!n) return false;
+    if (mv) return yr_node_send_frame(v->node, mv, 0, buf, n) == NPF_OK;   /* (the newest wins: a lost one is not sent again) */
+    return ch && yr_node_send(v->node, ch, buf, n) == NPF_OK;   /* (NPF_EBUSY: this one dropped; the channel is a 2 MB window) */
 }
 
 void yr_viewer_view(yr_viewer *v, const yr_view *view) {
