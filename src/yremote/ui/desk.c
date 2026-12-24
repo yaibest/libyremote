@@ -579,6 +579,7 @@ void yr_desk_reopen_with(yr_desk *d, int slot, const yr_viewer_cfg *vc, int disp
     if (c->v) yr_viewer_close(c->v);
     c->v = NULL;
     c->view.v = NULL;
+    c->ndm_seen = 0;   /* (the host put its own resolutions back, or is about to) */
     bool no_pic = c->vc.no_pic;
     if (vc) take_cfg(d, slot, vc);
     c->vc.no_pic = no_pic;
@@ -588,6 +589,47 @@ void yr_desk_reopen_with(yr_desk *d, int slot, const yr_viewer_cfg *vc, int disp
     c->state = YR_VS_CONNECTING;
     c->why[0] = 0;
     open_slot(d, slot);
+}
+
+#define DMODES_TEXT (64u << 10)
+
+void yr_desk_dmode(yr_desk *d, int slot, int display, uint16_t w, uint16_t h) {
+    yr_desk_conn *c = &d->conns[slot];
+    yr_dmodes m;
+    if (!c->v || !yr_viewer_dmodes(c->v, display, &m)) return;
+    yr_viewer_dmode(c->v, display, w, h);
+    yr_dmode_kept k = { .key = m.key, .m = { w, h } };
+    yb_snprintf(k.target, sizeof k.target, "%s", c->target);
+    d->ndmodes = yr_dmode_kept_put(d->dmodes, d->ndmodes, YR_DMODE_KEPT, &k);
+    if (d->host.version < 3 || !d->host.dmodes_save) return;
+    char *js = yb_malloc(DMODES_TEXT);
+    if (yr_dmode_kept_json(d->dmodes, d->ndmodes, js, DMODES_TEXT)) d->host.dmodes_save(d->host.u, js);
+    free(js);
+}
+
+void yr_desk_dmode_frame(yr_desk *d, int slot) {
+    yr_desk_conn *c = &d->conns[slot];
+    yr_dmodes m;
+    int cur = 0;
+    if (!c->v || c->state != YR_VS_LIVE) return;
+    yr_viewer_displays(c->v, NULL, 0, &cur);
+    if (!yr_viewer_dmodes(c->v, cur, &m)) return;
+    for (int i = 0; i < c->ndm_seen; i++) if (c->dm_seen[i] == m.key) return;
+    if (c->ndm_seen == YR_DISPLAYS_MAX) return;
+    c->dm_seen[c->ndm_seen++] = m.key;
+    if (!d->dmodes_read) {
+        d->dmodes_read = true;
+        if (d->host.version >= 3 && d->host.dmodes_load) {
+            char *js = yb_calloc(1, DMODES_TEXT);
+            d->host.dmodes_load(d->host.u, js, DMODES_TEXT);
+            yr_dmode_kept_parse(js, strlen(js), d->dmodes, YR_DMODE_KEPT, &d->ndmodes);
+            free(js);
+        }
+    }
+    for (int i = 0; i < d->ndmodes; i++) {
+        const yr_dmode_kept *k = &d->dmodes[i];
+        if (k->key == m.key && !strcmp(k->target, c->target) && yr_dmodes_has(&m, k->m.w, k->m.h)) yr_viewer_dmode(c->v, cur, k->m.w, k->m.h);
+    }
 }
 
 void yr_desk_reopen(yr_desk *d, int slot, bool relay) {

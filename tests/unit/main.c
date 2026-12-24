@@ -12,6 +12,7 @@ int unit_failures, unit_checks;
     X(base_ring)          \
     X(proto_msg_reader)   \
     X(proto_msg_bodies)   \
+    X(proto_dmode)        \
     X(proto_frame)        \
     X(proto_cursor)       \
     X(proto_input)        \

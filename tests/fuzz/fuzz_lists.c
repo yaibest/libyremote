@@ -1,4 +1,5 @@
 /* trusted.json, saved.json and forwards.json (proto/lists.h): parsed lists written back must parse to the same entries. */
+#include "yremote/proto/dmode.h"
 #include "yremote/proto/limits.h"
 #include "yremote/proto/lists.h"
 #include <stdlib.h>
@@ -26,6 +27,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) {
         yr_ports_kept x = { .target = "t", .n = 1 };
         np = yr_ports_put(p, np, 8, &x);
         if (np < 1 || np > 8 || strcmp(p[0].target, "t")) abort();
+    }
+    static yr_dmode_kept dk[8], dk2[8];   /* (the resolutions chosen, proto/dmode.h) */
+    int nk, nk2;
+    if (yr_dmode_kept_parse((const char *)d, n, dk, 8, &nk)) {
+        size_t k = yr_dmode_kept_json(dk, nk, out, sizeof out);
+        if (!k || !yr_dmode_kept_parse(out, k, dk2, 8, &nk2) || nk2 != nk || memcmp(dk, dk2, (size_t)nk * sizeof dk[0])) abort();
     }
     static yr_limits lm, lm2;
     if (yr_limits_parse((const char *)d, n, &lm)) {   /* (access-limits, proto/limits.h) */

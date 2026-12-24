@@ -69,6 +69,8 @@ enum {
     YR_MSG_WAKE = 87,        /* viewer -> host: 6 bytes, another computer's card: a magic packet into the host's networks
                               * (tools.md "远程开机"; YR_PERM_POWER) */
     YR_MSG_WAKE_STATE = 88,  /* host -> viewer: u8 YR_WK_* */
+    YR_MSG_DMODE = 89,       /* viewer -> host: a display's resolution (proto/dmode.h; YR_PERM_CONTROL, YR_FEAT_DMODE) */
+    YR_MSG_DMODES = 90,      /* host -> viewer that controls: what one display can show, and shows; when it changes */
     YR_MSG_TYPES_END = 96
 };
 

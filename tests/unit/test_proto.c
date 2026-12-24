@@ -5,6 +5,7 @@
 #include "yremote/os/inject.h"
 #include "yremote/proto/frame.h"
 #include "yremote/proto/input.h"
+#include "yremote/proto/dmode.h"
 #include "yremote/proto/msg.h"
 
 #include <stdlib.h>
@@ -94,6 +95,49 @@ void test_proto_msg_bodies(void) {
     CHECK(fb.n == 3 && fb.a[2].frame == 12 && fb.a[2].ms == 1002);
     m.len -= 1;   /* truncated */
     CHECK(!yr_frame_acks_get(&m, &fb));
+}
+
+void test_proto_dmode(void) {
+    uint8_t buf[1024];
+    yr_msg m;
+    static yr_dmodes d, e;
+    memset(&d, 0, sizeof d);
+    d.display = 11; d.set = true; d.key = 0xfedcba98;
+    d.own = (yr_dmode){ 1280, 800 };
+    d.now = (yr_dmode){ 1280, 720 };
+    yr_dmodes_add(&d, 1280, 720); yr_dmodes_add(&d, 2560, 1440); yr_dmodes_add(&d, 1280, 800); yr_dmodes_add(&d, 1280, 720); yr_dmodes_add(&d, 0, 720);
+    CHECK(d.n == 3 && d.m[0].w == 2560 && d.m[1].h == 800 && d.m[2].h == 720);
+    CHECK(yr_dmodes_has(&d, 1280, 800) && !yr_dmodes_has(&d, 1024, 768));
+    CHECK(one(buf, yr_dmodes_put(buf, sizeof buf, &d), &m) && yr_dmodes_get(&m, &e) && !memcmp(&d, &e, sizeof d));
+    m.len -= 1;
+    CHECK(!yr_dmodes_get(&m, &e));
+    for (int i = 0; i < 100; i++) yr_dmodes_add(&d, (uint16_t)(700 + i), 600);   /* (more than fit: the largest stay) */
+    CHECK(d.n == YR_DMODES_MAX && d.m[0].w == 2560 && d.m[YR_DMODES_MAX - 1].w == 799 - (YR_DMODES_MAX - 4));
+    CHECK(one(buf, yr_dmodes_put(buf, sizeof buf, &d), &m) && yr_dmodes_get(&m, &e) && e.n == YR_DMODES_MAX);
+    uint8_t id;
+    uint16_t w, h;
+    CHECK(one(buf, yr_dmode_put(buf, sizeof buf, 11, 1280, 720), &m) && yr_dmode_get(&m, &id, &w, &h) && id == 11 && w == 1280 && h == 720);
+    CHECK(one(buf, yr_dmode_put(buf, sizeof buf, 11, 0, 0), &m) && yr_dmode_get(&m, &id, &w, &h) && !w && !h);
+    CHECK(one(buf, yr_dmode_put(buf, sizeof buf, 11, 0, 720), &m) && !yr_dmode_get(&m, &id, &w, &h));
+    /* the choices kept */
+    static yr_dmode_kept l[4], l2[4];
+    int n = 0;
+    yr_dmode_kept k = { "mac", 7, { 1280, 720 } }, k2 = { "mac", 8, { 1920, 1080 } }, k3 = { "pc", 7, { 1024, 768 } };
+    n = yr_dmode_kept_put(l, n, 4, &k);
+    n = yr_dmode_kept_put(l, n, 4, &k2);
+    n = yr_dmode_kept_put(l, n, 4, &k3);
+    k.m = (yr_dmode){ 1600, 900 };
+    n = yr_dmode_kept_put(l, n, 4, &k);
+    CHECK(n == 3 && l[0].key == 7 && l[0].m.w == 1600 && !strcmp(l[1].target, "pc"));
+    char js[1024];
+    int n2;
+    size_t len = yr_dmode_kept_json(l, n, js, sizeof js);
+    CHECK(len && yr_dmode_kept_parse(js, len, l2, 4, &n2) && n2 == 3 && !memcmp(l, l2, 3 * sizeof l[0]));
+    k.m = (yr_dmode){ 0, 0 };   /* (as the system again: forgotten) */
+    CHECK(yr_dmode_kept_put(l, n, 4, &k) == 2 && !strcmp(l[0].target, "pc"));
+    const char *bad = "[{\"target\":\"a\",\"display\":1,\"w\":70000,\"h\":5},{\"target\":\"\",\"display\":1,\"w\":7,\"h\":5},3,{\"target\":\"b\",\"display\":1,\"w\":7,\"h\":5}]";
+    CHECK(yr_dmode_kept_parse(bad, strlen(bad), l2, 4, &n2) && n2 == 1 && l2[0].m.w == 7);
+    CHECK(!yr_dmode_kept_parse("{}", 2, l2, 4, &n2));
 }
 
 void test_proto_frame(void) {

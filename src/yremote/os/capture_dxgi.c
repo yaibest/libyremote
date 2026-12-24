@@ -63,7 +63,9 @@ int yr_capture_displays(yr_capture_display *out, int max) {
         HDC dc = GetDC(NULL);
         if (dc) { dpi_x = (UINT)GetDeviceCaps(dc, LOGPIXELSX); ReleaseDC(NULL, dc); }
         memset(&out[i], 0, sizeof out[i]);
-        out[i].id = (uint32_t)(uintptr_t)d.Monitor;
+        /* (its number in \\.\DISPLAYn, which stays when a resolution changes and is what os/dispmode.h names it by) */
+        unsigned num = 0;
+        out[i].id = swscanf(d.DeviceName, L"\\\\.\\DISPLAY%u", &num) == 1 && num ? num : (uint32_t)(uintptr_t)d.Monitor;
         out[i].x = r.left;
         out[i].y = r.top;
         out[i].w = (uint16_t)(r.right - r.left);

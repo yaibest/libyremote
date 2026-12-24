@@ -29,7 +29,7 @@
 #include <uv.h>
 
 #define YR_DESK_CONNS 8               /* computers connected to at once (architecture.md "上限"); one more: not opened */
-#define YR_DESK_HOST_VERSION 2        /* yr_desk_host's version: a hook added later is used only by a program that says
+#define YR_DESK_HOST_VERSION 3        /* yr_desk_host's version: a hook added later is used only by a program that says
                                        * a version that has it (yr_desk_host.version) */
 
 /* what the program lets the page do beyond its hooks (yr_desk_host.features; YR_DESK_F_ALL every one) */
@@ -83,6 +83,8 @@ typedef struct {
     unsigned tabs, page, page_was;    /* YR_DTAB_*: the ones opened so far (a terminal: open now), the one shown, the one before it */
     int state_seen;                   /* the state the page saw last, and since when (its card counts the seconds) */
     double state_at;
+    uint32_t dm_seen[YR_DISPLAYS_MAX];   /* the displays shown in this session (yr_dmodes.key) whose kept resolution was asked for */
+    int ndm_seen;
     float volume;                     /* its sound here, 0..1 (0: off) */
     /* a made-up session (a program's demo: no viewer; its picture the host's paint hook, its numbers these) */
     bool demo;
@@ -134,6 +136,10 @@ typedef struct {
     /* (version 2) the bar's x at its right end, after Disconnect: the page put away, the sessions kept (a program
      * whose page covers another of its own); NULL: not shown */
     void (*leave)(void *u);
+    /* (version 3) the resolutions chosen for other computers' displays (proto/dmode.h yr_dmode_kept), as text the program
+     * keeps: read into out (NUL ended, "" none) once, and written when one changed. NULL: they last as long as the session */
+    void (*dmodes_load)(void *u, char *out, size_t cap);
+    void (*dmodes_save)(void *u, const char *json);
 } yr_desk_host;
 
 typedef struct yr_desk {
@@ -161,6 +167,9 @@ typedef struct yr_desk {
     bool power_open;
     uv_thread_t shot;                 /* a screenshot being written (one at a time) */
     bool shot_made, shot_busy;        /* (busy: d->lock) */
+    yr_dmode_kept dmodes[YR_DMODE_KEPT];   /* the resolutions chosen (host.dmodes_load, at the first session) */
+    int ndmodes;
+    bool dmodes_read;
     int tab_key;                      /* a key the terminal would have taken: 1 the next tab, 2 close it */
     bool grab, grab_tried_once;
     double grab_tried;
@@ -220,6 +229,10 @@ void yr_desk_perms_text(char *out, size_t cap, unsigned perms);   /* YR_PERM_* n
 void yr_desk_size_text(char *out, size_t cap, uint64_t bytes);   /* "1.2 MB" */
 /* a file's line for people (sent, received, why not): the page's card, and the program's for its host's files */
 void yr_desk_file_text(char *out, size_t cap, const yr_xfer_ev *e);
+
+/* a display's resolution chosen (index of the session's displays; 0 x 0 the computer's own), and kept for the next time */
+void yr_desk_dmode(yr_desk *d, int slot, int display, uint16_t w, uint16_t h);
+void yr_desk_dmode_frame(yr_desk *d, int slot);   /* the kept one of the display shown, asked for once in a session */
 
 /* the band over a host's window while someone views it: count of them (nv of them listed: who, what each may, for how
  * long); drop(u, slot) ends one, NULL when this window cannot (the "disconnect all" greyed). Its height, 0 nobody */

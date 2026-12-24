@@ -94,6 +94,10 @@ typedef struct conn {
     bool ask_wake;                  /* YR_MSG_WAKE's, for the tick: that card */
     uint8_t wake_mac[6];
     uint64_t wake_at;               /* the last one sent: one a second at most */
+    struct { uint8_t id; uint16_t w, h; } ask_dm[YR_DISPLAYS_MAX];   /* YR_MSG_DMODE's, one a display, for the tick (dmode_apply) */
+    int nask_dm;
+    uint32_t dm_gen;                /* the resolutions it was told last (yr_host's dm_gen) */
+    bool left;                      /* ended on purpose (a bye, the person here): not coming back */
     int ask_pw;                     /* YR_MSG_POWER's, and one more, for the tick; 0 none */
     bool recs;                      /* it says it records */
     bool can_444;                   /* this viewer decodes the codec in 4:4:4 and an encoder here makes it */
@@ -205,6 +209,9 @@ struct yr_host {
      * new resolution) */
     yr_display disp[YR_DISPLAYS_MAX];
     int ndisp;
+    /* the displays shown at a viewer's resolution, till it is gone (dmode_apply; the tick's thread, but for uid's until) */
+    struct { bool on; uint8_t id; uint16_t uid; uint64_t until; } dm[YR_DISPLAYS_MAX];
+    uint32_t dm_gen;                /* bumped when a display's resolutions are to be told again */
     uint64_t disp_at;
     uv_thread_t tick;
     bool stop;
@@ -863,7 +870,7 @@ static int on_main(void *u, const yr_msg *m) {
         if (yr_ping_get(m, &t)) send_msg(h, c, buf, yr_ping_put(buf, sizeof buf, YR_MSG_PONG, t));
         break;
     }
-    case YR_MSG_BYE: c->dead = true; c->why = "the viewer said bye"; break;
+    case YR_MSG_BYE: c->dead = c->left = true; c->why = "the viewer said bye"; break;
     case YR_MSG_TOOL_OPEN: {
         uint8_t tag;
         int t = yr_u8_get(m, &tag) ? tool_of(tag) : -1;
@@ -878,6 +885,20 @@ static int on_main(void *u, const yr_msg *m) {
     case YR_MSG_POWER: {   /* (power_apply) */
         uint8_t w;
         if (yr_u8_get(m, &w) && w < YR_PW_END) c->ask_pw = w + 1;
+        break;
+    }
+    case YR_MSG_DMODE: {   /* (dmode_apply) */
+        uint8_t id;
+        uint16_t w, hh;
+        if (!yr_dmode_get(m, &id, &w, &hh)) break;
+        int k = 0;
+        while (k < c->nask_dm && c->ask_dm[k].id != id) k++;
+        if (k >= YR_DISPLAYS_MAX) break;
+        c->ask_dm[k].id = id;
+        c->ask_dm[k].w = w;
+        c->ask_dm[k].h = hh;
+        if (k == c->nask_dm) c->nask_dm++;
+        uv_cond_signal(&h->stop_cv);
         break;
     }
     case YR_MSG_WAKE: c->ask_wake |= yr_wake_get(m, c->wake_mac); break;   /* (wake_apply) */
@@ -1511,6 +1532,7 @@ static void decide_run(void *arg) {
     wl.feat |= YR_FEAT_KEYS;
     if (h->uh) wl.feat |= YR_FEAT_FS | YR_FEAT_TERM | YR_FEAT_FWD;
     if (h->pv->can()) wl.feat |= YR_FEAT_PRIVACY;
+    if (h->src->modes) wl.feat |= YR_FEAT_DMODE;
     if (h->power->can()) wl.feat |= YR_FEAT_POWER;
     if (grant & YR_PERM_POWER) { uv_mutex_lock(&h->lock); memcpy(wl.lan, h->lan, sizeof wl.lan); wl.nlan = h->nlan; uv_mutex_unlock(&h->lock); }
     yb_snprintf(wl.proof, sizeof wl.proof, "%s", confirm);
@@ -1768,6 +1790,7 @@ static void conn_free(yr_host *h, conn *c) {
     if (e) yr_venc_close(e);
     if (c->decider_running) uv_thread_join(&c->decider);
     uv_mutex_lock(&h->lock);   /* (out of the hooks' reach first: they find it by its channel, under the lock) */
+    for (int k = 0; k < YR_DISPLAYS_MAX && c->left; k++) if (h->dm[k].on && h->dm[k].uid == c->uid) h->dm[k].until = 1;   /* (dmode_apply) */
     held_release(h, c);   /* (another viewer may stay: hooks.viewers' release of everything is for the last one) */
     if (c->live && taken_from(h, c->dev, yr_now_us())) taken_note(h, c->dev, 0, yr_now_us());
     uint32_t tools[TOOLS];
@@ -2026,7 +2049,8 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
 static bool disp_same(const yr_display *a, int na, const yr_display *b, int nb) {
     if (na != nb) return false;
     for (int i = 0; i < na; i++)
-        if (a[i].id != b[i].id || a[i].x != b[i].x || a[i].y != b[i].y || a[i].w != b[i].w || a[i].h != b[i].h || a[i].main != b[i].main)
+        if (a[i].id != b[i].id || a[i].x != b[i].x || a[i].y != b[i].y || a[i].w != b[i].w || a[i].h != b[i].h || a[i].main != b[i].main ||
+            a[i].scale != b[i].scale)
             return false;
     return true;
 }
@@ -2062,6 +2086,7 @@ static void displays_check(yr_host *h, uint64_t now) {
                 if (h->disp[j].id == d[k].id && (h->disp[j].w != d[k].w || h->disp[j].h != d[k].h)) resized = true;
     memcpy(h->disp, d, sizeof d);
     h->ndisp = n;
+    h->dm_gen++;
     if (resized) h->src_restart = true;
     uint32_t chans[YR_HOST_CONNS];
     int nc = 0;
@@ -2299,6 +2324,91 @@ static void power_apply(yr_host *h, uint64_t now) {
     }
 }
 
+/* a display at the resolution a viewer that controls asked for (video.md "分辨率"), the computer's own again once that viewer
+ * is gone: at once when it ended the session, after DMODE_KEEP_US when the network did (it comes back and says it again).
+ * end: everything put back (the host closes). The system's calls are off the lock */
+#define DMODE_KEEP_US 20000000u
+static void dmode_apply(yr_host *h, uint64_t now, bool end) {
+    if (!h->src->modes || !h->src->mode) return;
+    const char *ks = getenv("YREMOTE_LAB_DMODE_KEEP_S");   /* (dmode-check.sh) */
+    uint64_t keep = ks ? (uint64_t)atoi(ks) * 1000000u : DMODE_KEEP_US;
+    struct { uint8_t id; uint16_t w, h, uid; bool back; } todo[YR_HOST_CONNS * YR_DISPLAYS_MAX + YR_DISPLAYS_MAX];
+    int nt = 0;
+    uv_mutex_lock(&h->lock);
+    for (int k = 0; k < YR_DISPLAYS_MAX; k++) {
+        if (!h->dm[k].on) continue;
+        conn *by = NULL;
+        for (int i = 0; i < YR_HOST_CONNS; i++) if (h->conns[i].used && h->conns[i].uid == h->dm[k].uid) by = &h->conns[i];
+        if (by && by->live && !by->dead && (by->grant & YR_PERM_CONTROL)) h->dm[k].until = 0;
+        else if ((by && (by->left || !(by->grant & YR_PERM_CONTROL))) || end) h->dm[k].until = 1;
+        else if (!h->dm[k].until) h->dm[k].until = now + keep;
+    }
+    for (int i = 0; i < YR_HOST_CONNS; i++) {
+        conn *c = &h->conns[i];
+        for (int k = 0; k < c->nask_dm && !end; k++)
+            if (c->live && !c->dead && (c->grant & YR_PERM_CONTROL)) {
+                todo[nt].id = c->ask_dm[k].id;
+                todo[nt].w = c->ask_dm[k].w;
+                todo[nt].h = c->ask_dm[k].h;
+                todo[nt].uid = c->uid;
+                todo[nt++].back = false;
+                for (int q = 0; q < YR_DISPLAYS_MAX; q++) if (h->dm[q].on && h->dm[q].id == c->ask_dm[k].id) h->dm[q].until = 0;   /* (said again) */
+            }
+        c->nask_dm = 0;
+    }
+    for (int k = 0; k < YR_DISPLAYS_MAX; k++)
+        if (h->dm[k].on && h->dm[k].until && (end || now >= h->dm[k].until)) {
+            todo[nt].id = h->dm[k].id;
+            todo[nt].w = todo[nt].h = todo[nt].uid = 0;
+            todo[nt++].back = true;
+        }
+    uv_mutex_unlock(&h->lock);
+    for (int i = 0; i < nt; i++) {
+        int rc = h->src->mode(h->src, todo[i].id, todo[i].w, todo[i].h);
+        fprintf(stderr, "yremote host: display %u ", todo[i].id);
+        if (todo[i].w) fprintf(stderr, "to %ux%u%s\n", todo[i].w, todo[i].h, rc ? ": refused" : ", as its viewer asked");
+        else fprintf(stderr, "to its own resolution again%s\n", rc ? ": refused" : todo[i].back ? " (its viewer is gone)" : "");
+        uv_mutex_lock(&h->lock);
+        int at = -1, none = -1;
+        for (int k = 0; k < YR_DISPLAYS_MAX; k++) {
+            if (h->dm[k].on && h->dm[k].id == todo[i].id) at = k;
+            if (!h->dm[k].on && none < 0) none = k;
+        }
+        if (!todo[i].w) { if (at >= 0) h->dm[at].on = false; }
+        else if (!rc && (at >= 0 || none >= 0)) {
+            if (at < 0) at = none;
+            h->dm[at].on = true;
+            h->dm[at].id = todo[i].id;
+            h->dm[at].uid = todo[i].uid;
+            h->dm[at].until = 0;
+        }
+        h->dm_gen++;
+        h->disp_at = 0;   /* (the displays looked at in the next tick: the picture follows) */
+        uv_mutex_unlock(&h->lock);
+    }
+    if (end) return;
+    /* the lists, to the viewers that control and have not heard them */
+    uint32_t chans[YR_HOST_CONNS];
+    uint8_t ids[YR_DISPLAYS_MAX];
+    int nc = 0, nd = 0;
+    uv_mutex_lock(&h->lock);
+    for (int i = 0; i < YR_HOST_CONNS; i++) {
+        conn *c = &h->conns[i];
+        if (!c->live || c->dead || !c->chan || c->no_pic || !(c->grant & YR_PERM_CONTROL) || c->dm_gen == h->dm_gen) continue;
+        c->dm_gen = h->dm_gen;
+        chans[nc++] = c->chan;
+    }
+    for (int k = 0; nc && k < h->ndisp; k++) ids[nd++] = h->disp[k].id;
+    uv_mutex_unlock(&h->lock);
+    for (int k = 0; k < nd; k++) {
+        yr_dmodes d;
+        uint8_t b[YR_DMODES_BODY + 16];
+        if (!h->src->modes(h->src, ids[k], &d)) continue;
+        size_t n = yr_dmodes_put(b, sizeof b, &d);
+        for (int i = 0; n && i < nc; i++) yr_node_send(h->node, chans[i], b, n);
+    }
+}
+
 /* another computer of this one's networks started (tools.md "远程开机"): asked by a viewer that may restart this one */
 #define LANS_US 60000000u           /* where this computer is, looked at again this often */
 static void wake_apply(yr_host *h, uint64_t now) {
@@ -2435,6 +2545,7 @@ static void tick_run(void *arg) {
         mute_apply(h, false);
         power_apply(h, now);
         wake_apply(h, now);
+        dmode_apply(h, now, false);
         privacy_apply(h, now, false);
         who_apply(h, now, false);
         for (int i = 0; i < YR_HOST_CONNS; i++) {
@@ -2501,6 +2612,7 @@ yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap) {
     h->cfg = *c;
     h->pv = c->privacy ? c->privacy : &SYSTEM_PRIVACY;
     h->power = c->power ? c->power : &SYSTEM_POWER;
+    h->dm_gen = 1;
     h->src = c->source;
     if (h->src) h->src->more = more_wanted;   /* (asked with the u of its start: h) */
     uv_mutex_init(&h->lock);
@@ -2571,6 +2683,7 @@ void yr_host_close(yr_host *h) {
         if (n) yr_node_send(h->node, chans[i], buf, n);
     }
     for (int i = 0; i < YR_HOST_CONNS; i++) if (h->conns[i].used) conn_free(h, &h->conns[i]);
+    dmode_apply(h, 0, true);
     privacy_apply(h, 0, true);   /* (after the screens they asked to be locked) */
     source_apply(h);   /* (nobody watches: stopped) */
     audio_apply(h);
@@ -2735,7 +2848,7 @@ void yr_host_drop(yr_host *h, int slot) {
     }
     uv_mutex_lock(&h->lock);
     c = of_handle(h, slot);
-    if (c) { c->dead = true; c->why = "this computer's person ended it"; }
+    if (c) { c->dead = c->left = true; c->why = "this computer's person ended it"; }
     uv_mutex_unlock(&h->lock);
 }
 

@@ -10,6 +10,7 @@
 
 #include "yremote/os/video.h"
 #include "yremote/proto/caps.h"
+#include "yremote/proto/dmode.h"
 #include "yremote/proto/fs.h"
 #include "yremote/proto/input.h"
 #include "yremote/proto/scroll.h"
@@ -99,6 +100,11 @@ void yr_viewer_view(yr_viewer *v, const yr_view *view);
 int yr_viewer_displays(yr_viewer *v, yr_display *out, int max, int *current);
 /* show another of them (an index of that list); the host restarts its capture there */
 void yr_viewer_display(yr_viewer *v, int index);
+/* the resolutions of the display `index` (proto/dmode.h) as the host told: false none (an older host, or one that cannot;
+ * control not granted). And one of them wanted there while this session goes on, over a broken connection too; 0 x 0: the
+ * computer's own setting. hooks.displays says when the host told anew */
+bool yr_viewer_dmodes(yr_viewer *v, int index, yr_dmodes *out);
+void yr_viewer_dmode(yr_viewer *v, int index, uint16_t w, uint16_t h);
 /* how far a wheel scrolls the part under it on the display shown, as the host learned (plans/10 X1): false none yet */
 bool yr_viewer_scroll_hint(yr_viewer *v, yr_scroll_hint *out);
 /* the sound's volume here (0..1; 0: none played), any thread */

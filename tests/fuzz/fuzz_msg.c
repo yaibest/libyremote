@@ -1,5 +1,6 @@
 /* The message reader and every fixed body (proto/msg.h, input.h): bytes as a channel would bring them, in pieces. */
 #include "yremote/base/codec.h"
+#include "yremote/proto/dmode.h"
 #include "yremote/proto/input.h"
 #include "yremote/proto/msg.h"
 #include "yremote/proto/scroll.h"
@@ -15,6 +16,10 @@ static int each(void *u, const yr_msg *m) {
     uint8_t pn, mac[6];
     if (yr_wake_get(m, mac) && m->len != 6) __builtin_trap();
     if (yr_power_state_get(m, &ps, &pw, &pn) && (ps >= YR_PW_END || pw >= YR_PWS_END)) __builtin_trap();
+    static yr_dmodes dm;
+    uint16_t dw, dh;
+    if (yr_dmodes_get(m, &dm) && (dm.n < 0 || dm.n > YR_DMODES_MAX)) __builtin_trap();
+    if (yr_dmode_get(m, &ps, &dw, &dh) && !dw != !dh) __builtin_trap();
     yr_scroll_hint sh;
     if (yr_scroll_hint_get(m, &sh) && ((uint32_t)sh.x + sh.w > 65536u || !sh.h)) __builtin_trap();
     return m->type == 0xffff ? -1 : 0;

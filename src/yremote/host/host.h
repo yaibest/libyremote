@@ -10,6 +10,7 @@
 #include "yremote/os/power.h"
 #include "yremote/os/privacy.h"
 #include "yremote/proto/caps.h"
+#include "yremote/proto/dmode.h"
 #include "yremote/proto/grant.h"
 #include "yremote/proto/scroll.h"
 #include "yremote/proto/input.h"
@@ -42,6 +43,10 @@ typedef struct yr_source {
     /* the host's, set before start and asked with start's u: the still picture wanted once more soon (os/capture.h's yr_capture_more_fn);
      * a source of pictures that never stand still need not ask */
     bool (*more)(void *u);
+    /* (NULL: neither) the resolutions of the display with that id (yr_display.id): false when it is not there; and one of them
+     * put there for a while, 0 x 0 the computer's own again: 0, or -1. Both on the host's tick */
+    bool (*modes)(struct yr_source *s, uint8_t id, yr_dmodes *out);
+    int (*mode)(struct yr_source *s, uint8_t id, uint16_t w, uint16_t h);
     void *impl;
 } yr_source;
 

@@ -73,6 +73,10 @@ struct yr_viewer {
     bool bye_again;                  /* the host goes and comes back (YR_BYE_UPDATE): asked again after this read */
     bool disp_tell;                  /* a new list: hooks.displays to be called (outside the lock) */
     uint8_t disp_id;
+    yr_dmodes dm[YR_DISPLAYS_MAX];   /* (lock) their resolutions, as told in this service; by display id */
+    int ndm;
+    struct { uint8_t id; yr_dmode m; } dm_want[YR_DISPLAYS_MAX];   /* (lock) the ones wanted: said again to a new service */
+    int ndm_want;
     bool disp_chosen;                /* yr_viewer_display's: shown again after a reconnect (the host starts on its main one) */
     bool paused;
     uint16_t want_w, want_h;        /* (under lock) the picture area asked for: yr_viewer_size */
@@ -151,6 +155,7 @@ static void tool_ev(yr_viewer *v, unsigned e) {   /* (under the lock) */
 #define GONE_US 8000000u                 /* (the host drops a viewer after 5 s of silence: host.c) */
 
 static void view_send(yr_viewer *v);
+static void dmodes_again(yr_viewer *v);
 
 static void set_state(yr_viewer *v, int st, const char *why) {
     if (v->state != st || strcmp(v->why, why ? why : "")) v->told = false;   /* (told by the decode thread's loop) */
@@ -367,6 +372,7 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
             if (kept >= 0) v->disp_cur = kept;   /* (the one chosen here: the host is told with the view, below) */
             v->disp_chosen = kept >= 0;
             v->disp_id = v->ndisp ? v->disp[v->disp_cur].id : 0;
+            v->ndm = 0;
             v->reask_n = 0;
             v->moves_want = (v->cfg.want & YR_PERM_CONTROL) != 0 && !v->cfg.no_pic && !getenv("YREMOTE_NO_MOVES_STREAM");   /* (the lab's A/B) */
             v->last_rx_us = yr_now_us();
@@ -403,6 +409,7 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
         uv_mutex_lock(&v->lock);
         bool asked = v->ask.cap_kbps || v->ask.fps || v->ask.chroma || v->ask.mute || v->ask.lock || v->disp_chosen;
         uv_mutex_unlock(&v->lock);
+        dmodes_again(v);
         if (asked) view_send(v);   /* (asked before the channel was there, or a new service after a reconnect) */
     }
     if (ok && v->cfg.hooks.welcome) v->cfg.hooks.welcome(v->cfg.hooks.u, &w);
@@ -463,6 +470,15 @@ static int on_main(void *u, const yr_msg *m) {
             v->disp_gen++;
             v->disp_tell = true;
         }
+    }
+    yr_dmodes dm;
+    if (yr_dmodes_get(m, &dm)) {
+        int k = 0;
+        while (k < v->ndm && v->dm[k].display != dm.display) k++;
+        if (k == YR_DISPLAYS_MAX) k = 0;
+        v->dm[k] = dm;
+        if (k == v->ndm) v->ndm++;
+        v->disp_tell = true;
     }
     unsigned g;
     if (m->type == YR_MSG_PERMS && yr_perms_parse((const char *)m->body, m->len, &g)) {   /* (only ever less) */
@@ -1309,6 +1325,47 @@ int yr_viewer_displays(yr_viewer *v, yr_display *out, int max, int *current) {
     if (current) *current = v->disp_cur;
     uv_mutex_unlock(&v->lock);
     return n;
+}
+
+bool yr_viewer_dmodes(yr_viewer *v, int index, yr_dmodes *out) {
+    bool ok = false;
+    uv_mutex_lock(&v->lock);
+    if (index >= 0 && index < v->ndisp && (v->grant_now & YR_PERM_CONTROL))
+        for (int k = 0; k < v->ndm && !ok; k++) if (v->dm[k].display == v->disp[index].id) { *out = v->dm[k]; ok = true; }
+    uv_mutex_unlock(&v->lock);
+    return ok;
+}
+
+void yr_viewer_dmode(yr_viewer *v, int index, uint16_t w, uint16_t h) {
+    uint8_t buf[32];
+    uv_mutex_lock(&v->lock);
+    bool ok = index >= 0 && index < v->ndisp;
+    uint8_t id = ok ? v->disp[index].id : 0;
+    uint32_t ch = ok && v->state == YR_VS_LIVE && (v->host_feat & YR_FEAT_DMODE) ? v->chan : 0;
+    int k = 0;
+    while (k < v->ndm_want && v->dm_want[k].id != id) k++;
+    if (ok && !w) { if (k < v->ndm_want) v->dm_want[k] = v->dm_want[--v->ndm_want]; }
+    else if (ok && k < YR_DISPLAYS_MAX) {
+        v->dm_want[k].id = id;
+        v->dm_want[k].m = (yr_dmode){ w, h };
+        if (k == v->ndm_want) v->ndm_want++;
+    }
+    for (int q = 0; ch && q < v->ndm; q++)   /* (as if done, until the host tells how it stands: it always does) */
+        if (v->dm[q].display == id) { v->dm[q].set = w != 0; v->dm[q].now = w ? (yr_dmode){ w, h } : v->dm[q].own; }
+    uv_mutex_unlock(&v->lock);
+    if (ch) yr_node_send(v->node, ch, buf, yr_dmode_put(buf, sizeof buf, id, w, h));
+}
+
+/* the resolutions wanted, said to a new service (a reconnect: the host waits a while for them before it puts its own back) */
+static void dmodes_again(yr_viewer *v) {
+    uint8_t buf[32], id[YR_DISPLAYS_MAX];
+    yr_dmode m[YR_DISPLAYS_MAX];
+    uv_mutex_lock(&v->lock);
+    uint32_t ch = v->host_feat & YR_FEAT_DMODE ? v->chan : 0;
+    int n = ch ? v->ndm_want : 0;
+    for (int i = 0; i < n; i++) { id[i] = v->dm_want[i].id; m[i] = v->dm_want[i].m; }
+    uv_mutex_unlock(&v->lock);
+    for (int i = 0; i < n; i++) yr_node_send(v->node, ch, buf, yr_dmode_put(buf, sizeof buf, id[i], m[i].w, m[i].h));
 }
 
 static void view_send(yr_viewer *v) {

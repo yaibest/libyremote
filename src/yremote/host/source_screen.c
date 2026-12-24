@@ -2,6 +2,7 @@
 #include "yremote/host/source.h"
 #include "yremote/base/yrutil.h"
 #include "yremote/os/capture.h"
+#include "yremote/os/dispmode.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -53,6 +54,27 @@ static int s_displays(yr_source *s, yr_display *out, int max) {
     return k;
 }
 
+/* the system's id of the display the engine calls `id` (s_displays' ids) */
+static bool s_id(yr_source *s, uint8_t id, uint32_t *sys) {
+    yr_capture_display d[YR_CAPTURE_DISPLAYS];
+    yr_display o[YR_CAPTURE_DISPLAYS];
+    int n = yr_capture_displays(d, YR_CAPTURE_DISPLAYS), k = s_displays(s, o, YR_CAPTURE_DISPLAYS);
+    for (int i = 0; i < n && i < k; i++) if (o[i].id == id) { *sys = d[i].id; return true; }
+    return false;
+}
+
+static bool s_modes(yr_source *s, uint8_t id, yr_dmodes *out) {
+    uint32_t sys;
+    if (!s_id(s, id, &sys) || !yr_dispmode_list(sys, out)) return false;
+    out->display = id;
+    return true;
+}
+
+static int s_mode(yr_source *s, uint8_t id, uint16_t w, uint16_t h) {
+    uint32_t sys;
+    return s_id(s, id, &sys) ? yr_dispmode_set(sys, w, h) : -1;
+}
+
 static void s_size(yr_source *s, uint16_t *w, uint16_t *h) {
     screen *x = s->impl;
     *w = x->w;
@@ -73,6 +95,7 @@ yr_source *yr_source_screen(void) {
     s->displays = s_displays;
     s->size = s_size;
     s->moves = s_moves;
+    if (yr_dispmode_can()) { s->modes = s_modes; s->mode = s_mode; }
     return s;
 }
 

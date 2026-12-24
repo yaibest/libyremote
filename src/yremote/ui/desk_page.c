@@ -553,6 +553,31 @@ static void display_show(yr_desk_conn *c, int i) {
     yr_desk_tab(D, D->front, YR_DTAB_PIC);
 }
 
+/* a display's size as its computer's settings say it: a Mac's in points (a HiDPI screen at "1280 × 800" has 2560 × 1600 pixels) */
+static yr_dmode display_size(const yr_desk_conn *c, const yr_display *d) {
+    float k = c->view.host_os == YR_OS_MAC && d->scale > 0 ? d->scale : 1;
+    return (yr_dmode){ (uint16_t)(d->w / k + 0.5f), (uint16_t)(d->h / k + 0.5f) };
+}
+
+/* the resolution of the display shown (video.md "分辨率"): its computer's own, or one for the time of this session */
+static void cc_resolution(cui_ctx *ui, yr_desk_conn *c, int cur) {
+    yr_dmodes m;
+    if (!c->v || !yr_viewer_dmodes(c->v, cur, &m) || !m.n) return;
+    char own[96], text[YR_DMODES_MAX][24];
+    const char *l[YR_DMODES_MAX + 1];
+    YRD_F(own, sizeof own, YRD_res_own, KIT_TN("w", m.own.w), KIT_TN("h", m.own.h));
+    l[0] = own;
+    int at = 0;
+    for (int i = 0; i < m.n; i++) {
+        yb_snprintf(text[i], sizeof text[i], "%u × %u", m.m[i].w, m.m[i].h);
+        l[i + 1] = text[i];
+        if (m.set && m.m[i].w == m.now.w && m.m[i].h == m.now.h) at = i + 1;
+    }
+    kit_setting_begin_ex(ui, "cc-res", YRD_S(YRD_cc_resolution), &(kit_setting_opts){ .description = YRD_S(YRD_cc_resolution_d) });
+    if (kit_select(ui, "cc-res-v", l, m.n + 1, &at, 210)) yr_desk_dmode(D, (int)(c - D->conns), cur, at ? m.m[at - 1].w : 0, at ? m.m[at - 1].h : 0);
+    kit_setting_end(ui);
+}
+
 static void cc_display(cui_ctx *ui, yr_desk_conn *c) {
     kit_section(ui, YRD_S(YRD_cc_window)) {
         kit_setting_begin_ex(ui, "cc-scale", YRD_S(YRD_cc_scale), &(kit_setting_opts){ .description = YRD_S(c->view.fit ? YRD_fit_d : YRD_actual_d) });
@@ -574,11 +599,13 @@ static void cc_display(cui_ctx *ui, yr_desk_conn *c) {
         for (int i = 0; i < nd; i++) {
             char n[48], s[48], id[16];
             YRD_F(n, sizeof n, YRD_tab_display, KIT_TN("n", i + 1));
-            yb_snprintf(s, sizeof s, "%d × %d%s", ds[i].w, ds[i].h, ds[i].main ? YRD_S(YRD_display_main) : "");
+            yr_dmode z = display_size(c, &ds[i]);
+            yb_snprintf(s, sizeof s, "%d × %d%s", z.w, z.h, ds[i].main ? YRD_S(YRD_display_main) : "");
             yb_snprintf(id, sizeof id, "cc-d%d", i);
             if (choice(ui, id, n, s, i == cur)) display_show(c, i);
         }
         cui_gap(ui, 4);
+        cc_resolution(ui, c, cur);
         if (nd > 1) {
             kit_setting_begin_ex(ui, "cc-next", YRD_S(YRD_cc_next_display), &(kit_setting_opts){ 0 });
             kit_keycap(ui, KEYS_NEXT_DISPLAY);
@@ -776,7 +803,7 @@ static int tab_list(const yr_desk_conn *c, stab l[STABS_MAX]) {
         t->active = c->page == YR_DTAB_PIC && (nd < 2 || i == cur);
         if (nd > 1) { YRD_F(t->name, sizeof t->name, YRD_tab_display, KIT_TN("n", i + 1)); yb_snprintf(t->brief, sizeof t->brief, "%d", i + 1); }
         else yb_snprintf(t->name, sizeof t->name, "%s", YRD_S(YRD_tab_picture));
-        if (i < nd) YRD_F(t->tip, sizeof t->tip, YRD_display_item, KIT_TN("n", i + 1), KIT_TN("width", ds[i].w), KIT_TN("height", ds[i].h), KIT_TS("main", ds[i].main ? YRD_S(YRD_display_main) : ""));
+        if (i < nd) YRD_F(t->tip, sizeof t->tip, YRD_display_item, KIT_TN("n", i + 1), KIT_TN("width", display_size(c, &ds[i]).w), KIT_TN("height", display_size(c, &ds[i]).h), KIT_TS("main", ds[i].main ? YRD_S(YRD_display_main) : ""));
     }
     if (D->host.features & YR_DESK_F_FILES) {
         stab *t = &l[n++];
@@ -1227,6 +1254,7 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
         sh = h - BAR_H - 1;
     }
     yr_desk_keep_frame(ui, D);
+    if (D->front >= 0) yr_desk_dmode_frame(D, D->front);
     c->view.dim = c->state != YR_VS_LIVE;
     c->view.ring = kit_c(kit_pal()->accent);
     /* the keyboard's hint: a while after the picture takes the keys */

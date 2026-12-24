@@ -4,6 +4,7 @@
 #include "unit.h"
 #include "yremote/base/yrutil.h"
 #include "yremote/os/capture.h"
+#include "yremote/os/dispmode.h"
 #include "yremote/os/time.h"
 #include "yremote/os/video.h"
 #include "yremote/proto/policy.h"
@@ -127,5 +128,10 @@ void test_video_displays(void) {
     int n = yr_capture_displays(d, YR_CAPTURE_DISPLAYS), k = yr_mac_displays(ids, YR_CAPTURE_DISPLAYS);
     CHECK(n == k);
     for (int i = 0; i < n && i < k; i++) CHECK(d[i].id == ids[i]);
+    for (int i = 0; i < n; i++) {   /* (looked at only: a test changes nobody's screen) */
+        yr_dmodes m;
+        CHECK(yr_dispmode_list(d[i].id, &m) && !m.set && m.n >= 1 && yr_dmodes_has(&m, m.now.w, m.now.h) && m.own.w == m.now.w);
+        CHECK(m.now.w == (int)(d[i].w / d[i].scale + 0.5f));
+    }
 #endif
 }

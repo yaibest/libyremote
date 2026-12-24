@@ -78,9 +78,9 @@ function(yr_layer name)
 endfunction()
 
 set(S ${L}/src/yremote)
-set(YR_BASE ${S}/base/ident.c ${S}/base/yrutil.c ${S}/base/ring.c ${S}/base/keys.c)
+set(YR_BASE ${S}/base/ident.c ${S}/base/yrutil.c ${S}/base/ring.c ${S}/base/keys.c ${S}/base/dmode.c)
 set(YR_PROTO)
-foreach(f msg frame input caps policy platform npipe files audio recent lists keymap keystate scroll grant access upipe limits record fs term fwd mp4 lans)
+foreach(f msg frame input caps policy platform npipe files audio recent lists keymap keystate scroll grant access upipe limits record fs term fwd mp4 lans dmode)
     list(APPEND YR_PROTO ${S}/proto/${f}.c)
 endforeach()
 set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}/session/node_pipe.c
@@ -91,7 +91,7 @@ set(YR_HOST ${S}/host/host.c ${S}/host/mark.c ${S}/host/uhost.c ${S}/host/source
 set(YR_VIEWER ${S}/viewer/viewer.c ${S}/viewer/fsc.c ${S}/viewer/termc.c ${S}/viewer/local_fs.c ${S}/viewer/movie.c)
 
 if(APPLE)
-    set(yr_os files time_posix files_posix tree_posix tree_mac.m video_vt.m capture_sck.m desk_mac.m ask_mac.m fetch_mac.m net_posix font_mac.m
+    set(yr_os dispmode_mac files time_posix files_posix tree_posix tree_mac.m video_vt.m capture_sck.m desk_mac.m ask_mac.m fetch_mac.m net_posix font_mac.m
         inject_mac clipboard_mac.m cursor_mac.m ipc_posix spawn_posix person_mac.m svc_posix progdir_posix admin_posix keygrab_mac.m audio_mac.m
         audio_ring lockscreen_none mark mark_mac.m privacy privacy_mac.m power_mac.m wol wol_mac)
     set(YR_OS_LIBS "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework Accelerate"
@@ -99,12 +99,12 @@ if(APPLE)
         "-framework Cocoa" "-framework ApplicationServices" "-framework AudioToolbox" "-framework CoreAudio"
         "-framework Security" "-framework SystemConfiguration" "-framework IOKit" "-framework Carbon")
 elseif(WIN32)
-    set(yr_os files time_win files_win tree_win net_win desk_win ask_win fetch_win inject_win clipboard_win cursor_win font_win
+    set(yr_os dispmode_win files time_win files_win tree_win net_win desk_win ask_win fetch_win inject_win clipboard_win cursor_win font_win
         video_mf capture_dxgi ipc_win spawn_win person_win svc_win progdir_win admin_win keygrab_win audio_wasapi audio_ring lockscreen_win mark mark_win privacy privacy_win power_win wol wol_win)
     set(YR_OS_LIBS ws2_32 iphlpapi bcrypt user32 gdi32 ole32 oleaut32 mfplat mfuuid mf strmiids d3d11 dxgi dxguid winmm
         advapi32 wtsapi32 userenv windowscodecs shell32 winhttp)
 else()
-    set(yr_os files time_posix files_posix tree_posix net_posix video_none capture_none ask_none fetch_none ipc_posix spawn_posix person_none
+    set(yr_os dispmode_none files time_posix files_posix tree_posix net_posix video_none capture_none ask_none fetch_none ipc_posix spawn_posix person_none
         svc_posix progdir_posix admin_posix keygrab_none audio_none lockscreen_none mark mark_none privacy privacy_none power_none wol wol_none)
     set(YR_OS_LIBS)
 endif()
