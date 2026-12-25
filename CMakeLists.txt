@@ -80,7 +80,7 @@ endfunction()
 set(S ${L}/src/yremote)
 set(YR_BASE ${S}/base/ident.c ${S}/base/yrutil.c ${S}/base/ring.c ${S}/base/keys.c ${S}/base/dmode.c)
 set(YR_PROTO)
-foreach(f msg frame input caps policy platform npipe files audio recent lists keymap keystate scroll grant access upipe limits record fs term fwd mp4 lans dmode)
+foreach(f msg frame input caps policy platform npipe files audio recent cards invite lists keymap keystate scroll grant access upipe limits record fs term fwd mp4 lans dmode)
     list(APPEND YR_PROTO ${S}/proto/${f}.c)
 endforeach()
 set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}/session/node_pipe.c
@@ -89,7 +89,7 @@ set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}
 set(YR_SERVICE ${S}/service/conf.c ${S}/service/service.c ${S}/service/agent.c ${S}/service/granted.c ${S}/service/user_host.c)
 set(YR_HOST ${S}/host/host.c ${S}/host/mark.c ${S}/host/uhost.c ${S}/host/source_screen.c ${S}/host/source_test.c)
 set(YR_VIEWER ${S}/viewer/viewer.c ${S}/viewer/fsc.c ${S}/viewer/termc.c ${S}/viewer/local_fs.c ${S}/viewer/movie.c
-    ${S}/viewer/touch.c ${S}/viewer/phone.c)
+    ${S}/viewer/touch.c ${S}/viewer/phone.c ${S}/viewer/account.c)
 
 # a phone (iOS, Android) is only ever a viewer: no host, no service, none of what they need of the system
 set(YR_PHONE OFF)
@@ -97,11 +97,11 @@ if(CMAKE_SYSTEM_NAME MATCHES "^(Android|iOS)$")
     set(YR_PHONE ON)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    set(yr_os files time_posix files_posix tree_posix net_posix ipc_none video_vt.m audio_mac.m audio_ring)
+    set(yr_os files time_posix files_posix tree_posix net_posix fetch_mac.m ipc_none video_vt.m audio_mac.m audio_ring)
     set(YR_OS_LIBS "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework Accelerate"
         "-framework Foundation" "-framework AudioToolbox")
 elseif(ANDROID)
-    set(yr_os files time_posix files_posix tree_posix net_posix ipc_none video_none audio_none)
+    set(yr_os files time_posix files_posix tree_posix net_posix fetch_none ipc_none video_none audio_none)
     set(YR_OS_LIBS)
 elseif(APPLE)
     set(yr_os dispmode_mac files time_posix files_posix tree_posix tree_mac.m video_vt.m capture_sck.m desk_mac.m ask_mac.m fetch_mac.m net_posix font_mac.m
@@ -187,7 +187,7 @@ endif()
 if(YREMOTE_LIB_TESTS)
     set(T ${L}/tests/unit)
     set(YR_UNIT ${T}/main.c ${T}/test_base.c ${T}/test_proto.c ${T}/test_policy.c ${T}/test_auth.c ${T}/test_xfer.c ${T}/test_tasks.c ${T}/test_term.c ${T}/test_fwd.c
-        ${T}/test_relay.c ${T}/test_access.c ${T}/test_recent.c ${T}/test_grant.c ${T}/test_record.c ${T}/test_mp4.c ${T}/test_touch.c ${L}/tests/app.c)
+        ${T}/test_relay.c ${T}/test_access.c ${T}/test_recent.c ${T}/test_grant.c ${T}/test_record.c ${T}/test_mp4.c ${T}/test_touch.c ${T}/test_devices.c ${L}/tests/app.c)
     if(APPLE OR WIN32)
         list(APPEND YR_UNIT ${T}/test_video.c)
     endif()

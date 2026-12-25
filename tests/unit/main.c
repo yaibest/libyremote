@@ -65,6 +65,9 @@ int unit_failures, unit_checks;
     X(proto_fwd)          \
     X(session_fwd)        \
     X(viewer_local_fs)    \
+    X(cards) \
+    X(invite) \
+    X(account) \
     X(viewer_touch)       \
     X(viewer_touch_view)  \
     X(viewer_phone_keys)  \

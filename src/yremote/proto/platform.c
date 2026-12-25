@@ -106,3 +106,14 @@ bool yr_platform_address(const char *in, char *out, size_t cap) {
     yb_snprintf(out, cap, "%s%.*s/.well-known/ycode-platform.json", scheme, (int)n, rest);
     return true;
 }
+
+bool yr_platform_web(const yr_platform *p, char *out, size_t cap) {
+    const char *u = p->server_url, *rest = strstr(u, "://");
+    bool tls = !strncmp(u, "wss://", 6);
+    if (!rest || (!tls && strncmp(u, "ws://", 5))) return false;
+    rest += 3;
+    size_t n = strcspn(rest, "/?#");
+    if (!n) return false;
+    yb_snprintf(out, cap, "%s://%.*s", tls ? "https" : "http", (int)n, rest);
+    return true;
+}

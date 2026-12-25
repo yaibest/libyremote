@@ -37,6 +37,8 @@ const char *yr_official_platform(size_t *n);
 /* a platform's address as typed ("plat.example.com", "https://h:port/any"): its config's URL,
  * <scheme>://<host[:port]>/.well-known/ycode-platform.json (https when none given); false when it is not one */
 bool yr_platform_address(const char *in, char *out, size_t cap);
+/* the platform's web address by its config (server_url: wss://h:p/sig -> https://h:p); false when it says none */
+bool yr_platform_web(const yr_platform *p, char *out, size_t cap);
 /* base64url (or base64) without padding needed: false when not; *n the bytes (at most cap) */
 bool yr_b64url_decode(const char *s, size_t len, uint8_t *out, size_t cap, size_t *n);
 

@@ -1,0 +1,1 @@
+yremote://connect?n=381642905&c=ab23cdef&p=0123456789abcdef&a=plat.example.com:8443
