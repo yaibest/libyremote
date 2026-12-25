@@ -68,6 +68,10 @@ int unit_failures, unit_checks;
     X(cards) \
     X(invite) \
     X(account) \
+    X(home)            \
+    X(qr)              \
+    X(book)            \
+    X(termkeys)        \
     X(viewer_touch)       \
     X(viewer_touch_view)  \
     X(viewer_phone_keys)  \

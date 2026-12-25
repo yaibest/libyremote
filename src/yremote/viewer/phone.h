@@ -28,6 +28,7 @@ typedef struct {
     const char *access_password;     /* "" or NULL none */
     int touch;                       /* YR_TOUCH_* */
     bool sound;
+    bool tools_only;                 /* no picture yet, only the files and the terminals (yr_phone_picture_on brings it) */
     /* something to look at (yr_phone_look, yr_phone_picture): called from any thread, does no more than wake the interface */
     void (*news)(void *u);
     void (*sign)(void *u, int what); /* YR_TS_*, in a call of the interface's */
@@ -47,6 +48,9 @@ typedef struct {
     int cursor;                      /* YR_CK_* */
     int ndisplays, display;
     unsigned mods;                   /* the key bar's modifiers down (a bit each from usage 0xE0) */
+    bool files, terms;               /* granted, and the host has them */
+    bool tasks;                      /* the tasks' list has something new since the last look (yr_tasks_list) */
+    bool sas;                        /* a computer that takes Ctrl+Alt+Del (yr_viewer_sas) */
 } yr_phone_looks;
 void yr_phone_look(yr_phone *p, yr_phone_looks *l);
 void yr_phone_stats(yr_phone *p, yr_viewer_stats *s);
@@ -85,6 +89,24 @@ void yr_phone_display(yr_phone *p, int index);
 void yr_phone_away(yr_phone *p);
 void yr_phone_back(yr_phone *p, double away_s);
 void yr_phone_network_changed(yr_phone *p);
+
+/* ---- the host's files and terminals ----
+ * Asked for and worked on with viewer.h's yr_viewer_fs, _put, _get, _tasks, _term_...; what comes is kept here, in its
+ * order, until it is taken: answers and terminals' bytes. (Bounded by what the host may send: YR_FSC_WAIT requests
+ * without an answer, YR_TERM_WINDOW bytes of a terminal not said to be taken in with yr_viewer_term_ack) */
+yr_viewer *yr_phone_viewer(yr_phone *p);
+typedef struct yr_phone_ev {
+    struct yr_phone_ev *next;
+    bool is_fs;
+    yr_fs_reply fs;                  /* is_fs: walked with yr_fs_entry_next, yr_fs_place_next */
+    yr_term_ev term;                 /* else */
+} yr_phone_ev;
+yr_phone_ev *yr_phone_next(yr_phone *p);   /* NULL none; yr_phone_ev_free when it is read */
+void yr_phone_ev_free(yr_phone_ev *e);
+/* tools_only: the picture from now on too */
+void yr_phone_picture_on(yr_phone *p);
+/* another page in front of the picture: the host stops it meanwhile, the connection and the tools go on */
+void yr_phone_cover(yr_phone *p, bool covered);
 
 /* a character's key on a US keyboard, shift set when it needs one; 0 none (for yr_phone_text; tests) */
 uint16_t yr_phone_char_key(char c, bool *shift);

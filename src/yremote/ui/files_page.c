@@ -113,18 +113,6 @@ static const char *task_why(uint8_t w) {
     return w && w < YR_TW_END ? YRD_S(s[w]) : "";
 }
 
-static const char *base_of(const char *p) {
-    const char *b = p;
-    for (const char *s = p; *s; s++) if ((*s == '/' || *s == '\\') && s[1]) b = s + 1;
-    return b;
-}
-
-static void join(char *out, size_t cap, const char *dir, const char *name) {
-    size_t n = strlen(dir);
-    bool sep = n && dir[n - 1] != '/' && dir[n - 1] != '\\';
-    yb_snprintf(out, cap, "%s%s%s", dir, sep ? strchr(dir, '/') ? "/" : strchr(dir, '\\') ? "\\" : "/" : "", name);
-}
-
 static void say(cui_ctx *ui, yr_files *f, bool bad, const char *text) {
     yb_snprintf(f->said, sizeof f->said, "%s", text);
     f->said_at = cui_time(ui);
@@ -382,8 +370,8 @@ static void trash_begin(cui_ctx *ui, yr_files *f, int side) {
 static void rename_begin(cui_ctx *ui, yr_files *f, int side) {
     if (selection(ui, side) != 1) return;
     pane *p = &f->side[side];
-    if (strlen(base_of(PICK[0].name)) >= sizeof p->name) return;
-    yb_snprintf(p->name, sizeof p->name, "%s", base_of(PICK[0].name));
+    if (strlen(yr_fs_base(PICK[0].name)) >= sizeof p->name) return;
+    yb_snprintf(p->name, sizeof p->name, "%s", yr_fs_base(PICK[0].name));
     p->renaming = true;
 }
 
@@ -392,7 +380,7 @@ static void folder_new(cui_ctx *ui, yr_files *f, int side, int nth) {
     char name[256], full[PATHS + 256];
     if (nth > 1) YRD_F(name, sizeof name, YRD_files_new_name_n, KIT_TN("n", nth));
     else yb_snprintf(name, sizeof name, "%s", YRD_S(YRD_files_new_name));
-    join(full, sizeof full, p->path, name);
+    yr_fs_join(full, sizeof full, p->path, name);
     f->new_try = nth;
     if (strlen(full) >= PATHS || !act_ask(f, side == 1, YR_FS_MKDIR, full, NULL)) say(ui, f, true, YRD_S(YRD_files_not_now));
 }
@@ -416,9 +404,9 @@ static void answers(cui_ctx *ui, yr_files *f) {
         if (a.op == YR_FS_MKDIR && st == YR_FS_EXISTS && f->new_try < 100) { folder_new(ui, f, a.remote, f->new_try + 1); continue; }
         if (st) {
             char t[400];
-            YRD_F(t, sizeof t, a.op == YR_FS_MKDIR ? YRD_files_mkdir_failed : YRD_files_rename_failed, KIT_TS("name", base_of(a.path)), KIT_TS("why", why_text(st)));
+            YRD_F(t, sizeof t, a.op == YR_FS_MKDIR ? YRD_files_mkdir_failed : YRD_files_rename_failed, KIT_TS("name", yr_fs_base(a.path)), KIT_TS("why", why_text(st)));
             say(ui, f, true, t);
-        } else yb_snprintf(p->select, sizeof p->select, "%s", a.op == YR_FS_MKDIR ? base_of(a.path) : a.arg);
+        } else yb_snprintf(p->select, sizeof p->select, "%s", a.op == YR_FS_MKDIR ? yr_fs_base(a.path) : a.arg);
         if (!st) p->rename_next = a.op == YR_FS_MKDIR;
         p->gen++;
     }
@@ -535,11 +523,11 @@ static void pane_build(cui_ctx *ui, yr_files *f, int side, const char *host, flo
             p->picked = r.selected_count;
             if (r.focused || menu_open) f->front = side;
             if (r.navigated) { p->why = 0; p->renaming = p->rename_next = false; p->select[0] = 0; }
-            if (!r.pending && p->rename_next && r.selected && !strcmp(base_of(r.selected), p->select)) { p->rename_next = false; rename_begin(ui, f, side); }
+            if (!r.pending && p->rename_next && r.selected && !strcmp(yr_fs_base(r.selected), p->select)) { p->rename_next = false; rename_begin(ui, f, side); }
             if (r.renamed) {
                 p->renaming = false;
                 const char *bad = strpbrk(p->name, side && p->path[0] != '/' ? "/\\:*?\"<>|" : "/");
-                if (r.renamed == CUI_FILE_RENAME_DONE && r.selected && p->name[0] && strcmp(p->name, base_of(r.selected))) {
+                if (r.renamed == CUI_FILE_RENAME_DONE && r.selected && p->name[0] && strcmp(p->name, yr_fs_base(r.selected))) {
                     if (bad) say(ui, f, true, YRD_S(YRD_fs_name));
                     else if (!act_ask(f, side == 1, YR_FS_RENAME, r.selected, p->name)) say(ui, f, true, YRD_S(YRD_files_not_now));
                 }
@@ -729,7 +717,7 @@ static void paint_drag(cui_ctx *ui, cui_rect win, void *u) {
 
 static void trash_dialog(cui_ctx *ui, yr_files *f, const char *host) {
     char t[300], d[600];
-    if (f->ntrash == 1) YRD_F(t, sizeof t, YRD_trash_one, KIT_TS("name", base_of(f->trash[0])));
+    if (f->ntrash == 1) YRD_F(t, sizeof t, YRD_trash_one, KIT_TS("name", yr_fs_base(f->trash[0])));
     else YRD_F(t, sizeof t, YRD_trash_many, KIT_TN("n", f->ntrash));
     if (f->trash_remote) YRD_F(d, sizeof d, YRD_trash_note_there, KIT_TS("name", host));
     else yb_snprintf(d, sizeof d, "%s", YRD_S(YRD_trash_note_here));

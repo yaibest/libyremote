@@ -62,5 +62,9 @@ size_t yr_fs_entry_put(uint8_t *out, size_t cap, const yr_fs_entry *e);
 bool yr_fs_entry_next(const yr_fs_reply *r, size_t *at, yr_fs_entry *e);
 size_t yr_fs_place_put(uint8_t *out, size_t cap, const yr_fs_place *e);
 bool yr_fs_place_next(const yr_fs_reply *r, size_t *at, yr_fs_place *e);
+/* a name in one of the host's folders, with the separator that folder's path has (Windows: '\\'), and the last part of
+ * a path (the whole of it for a root) */
+void yr_fs_join(char *out, size_t cap, const char *dir, const char *name);
+const char *yr_fs_base(const char *path);
 
 #endif

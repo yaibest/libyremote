@@ -80,7 +80,7 @@ endfunction()
 set(S ${L}/src/yremote)
 set(YR_BASE ${S}/base/ident.c ${S}/base/yrutil.c ${S}/base/ring.c ${S}/base/keys.c ${S}/base/dmode.c)
 set(YR_PROTO)
-foreach(f msg frame input caps policy platform npipe files audio recent cards invite lists keymap keystate scroll grant access upipe limits record fs term fwd mp4 lans dmode)
+foreach(f msg frame input caps policy platform npipe files audio recent cards home invite qr lists keymap keystate scroll grant access upipe limits record fs term fwd mp4 lans dmode)
     list(APPEND YR_PROTO ${S}/proto/${f}.c)
 endforeach()
 set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}/session/node_pipe.c
@@ -89,7 +89,7 @@ set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}
 set(YR_SERVICE ${S}/service/conf.c ${S}/service/service.c ${S}/service/agent.c ${S}/service/granted.c ${S}/service/user_host.c)
 set(YR_HOST ${S}/host/host.c ${S}/host/mark.c ${S}/host/uhost.c ${S}/host/source_screen.c ${S}/host/source_test.c)
 set(YR_VIEWER ${S}/viewer/viewer.c ${S}/viewer/fsc.c ${S}/viewer/termc.c ${S}/viewer/local_fs.c ${S}/viewer/movie.c
-    ${S}/viewer/touch.c ${S}/viewer/phone.c ${S}/viewer/account.c)
+    ${S}/viewer/touch.c ${S}/viewer/phone.c ${S}/viewer/account.c ${S}/viewer/book.c ${S}/viewer/termkeys.c)
 
 # a phone (iOS, Android) is only ever a viewer: no host, no service, none of what they need of the system
 set(YR_PHONE OFF)

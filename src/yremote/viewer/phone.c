@@ -21,7 +21,8 @@ struct yr_phone {
     yr_pic_meta meta;
     int state, cursor, host_os;
     char why[200], host_name[YR_NAME_MAX];
-    bool displays_new;
+    bool displays_new, tasks_new;
+    yr_phone_ev *head, *tail;       /*   the tools' events */
     /* the interface's */
     yr_touch touch;
     yr_keys keys;
@@ -31,7 +32,7 @@ struct yr_phone {
     float density;
     uint16_t want_w, want_h, said_w, said_h;
     double want_t;                  /* want_* since then; < 0: from the next tick */
-    bool away;
+    bool away, covered;
 };
 
 static void news(yr_phone *p) { if (p->cfg.news) p->cfg.news(p->cfg.u); }
@@ -87,6 +88,54 @@ static void hook_cursor(void *u, int kind) {
 static void hook_perms(void *u, unsigned grant) { (void)grant; news(u); }
 static void hook_clip(void *u, const char *text, size_t len) { yr_phone *p = u; if (p->cfg.clip) p->cfg.clip(p->cfg.u, text, len); }
 
+static void post(yr_phone *p, yr_phone_ev *e) {
+    uv_mutex_lock(&p->lock);
+    if (p->tail) p->tail->next = e;
+    else p->head = e;
+    p->tail = e;
+    uv_mutex_unlock(&p->lock);
+    news(p);
+}
+
+static void hook_fs(void *u, const yr_fs_reply *r) {
+    yr_phone_ev *e = yb_malloc(sizeof *e + r->items_len);
+    *e = (yr_phone_ev){ .is_fs = true, .fs = *r };
+    if (r->items_len) memcpy(e + 1, r->items, r->items_len);
+    e->fs.items = (const uint8_t *)(e + 1);
+    post(u, e);
+}
+
+static void hook_term(void *u, const yr_term_ev *t) {
+    size_t n = t->shells ? sizeof *t->shells : t->len;
+    yr_phone_ev *e = yb_malloc(sizeof *e + n);
+    *e = (yr_phone_ev){ .term = *t };
+    if (n) memcpy(e + 1, t->shells ? (const void *)t->shells : t->data, n);
+    if (t->shells) e->term.shells = (const yr_term_shells *)(e + 1);
+    else e->term.data = (const char *)(e + 1);
+    post(u, e);
+}
+
+static void hook_tasks(void *u) {
+    yr_phone *p = u;
+    uv_mutex_lock(&p->lock);
+    p->tasks_new = true;
+    uv_mutex_unlock(&p->lock);
+    news(p);
+}
+
+yr_phone_ev *yr_phone_next(yr_phone *p) {
+    uv_mutex_lock(&p->lock);
+    yr_phone_ev *e = p->head;
+    if (e) p->head = e->next;
+    if (!p->head) p->tail = NULL;
+    uv_mutex_unlock(&p->lock);
+    if (e) e->next = NULL;
+    return e;
+}
+
+void yr_phone_ev_free(yr_phone_ev *e) { free(e); }
+yr_viewer *yr_phone_viewer(yr_phone *p) { return p->v; }
+
 /* ---- */
 
 static void give(yr_phone *p, yr_input *e) {
@@ -140,10 +189,12 @@ yr_phone *yr_phone_open(const yr_phone_cfg *c, char *err, size_t errcap) {
     vc.name = p->name;
     vc.access_password = p->password[0] ? p->password : NULL;   /* (the engine keeps the pointer) */
     vc.files_dir = c->data_dir;      /* (no file is asked for: nothing lands there) */
-    vc.want = YR_PERM_VIEW | YR_PERM_CONTROL | YR_PERM_CLIP | YR_PERM_LOGIN | (c->sound ? YR_PERM_AUDIO : 0);
+    vc.want = YR_PERM_VIEW | YR_PERM_CONTROL | YR_PERM_CLIP | YR_PERM_LOGIN | YR_PERM_FS | YR_PERM_TERM | (c->sound ? YR_PERM_AUDIO : 0);
+    vc.no_pic = c->tools_only;
     vc.play_audio = c->sound;
     vc.hooks = (yr_viewer_hooks){ .state = hook_state, .welcome = hook_welcome, .displays = hook_displays, .picture = hook_picture,
-                                  .clip = hook_clip, .cursor = hook_cursor, .perms = hook_perms, .u = p };
+                                  .clip = hook_clip, .cursor = hook_cursor, .perms = hook_perms,
+                                  .fs = hook_fs, .term = hook_term, .tasks = hook_tasks, .u = p };
     p->v = yr_viewer_open(&vc, err, errcap);
     memset(psk, 0, sizeof psk);
     p->cfg.data_dir = p->cfg.name = p->cfg.host = p->cfg.key = p->cfg.platform_json = p->cfg.code = p->cfg.access_password = NULL;
@@ -159,6 +210,7 @@ void yr_phone_close(yr_phone *p) {
         yr_viewer_close(p->v);      /* (no hook after this) */
     }
     if (p->pic.image) yr_vdec_release(&p->pic);
+    for (yr_phone_ev *e; (e = yr_phone_next(p));) yr_phone_ev_free(e);
     uv_mutex_destroy(&p->lock);
     memset(p->password, 0, sizeof p->password);
     free(p);
@@ -174,9 +226,17 @@ void yr_phone_look(yr_phone *p, yr_phone_looks *l) {
     l->cursor = p->cursor;
     bool fresh = p->displays_new;
     p->displays_new = false;
+    l->tasks = p->tasks_new;
+    p->tasks_new = false;
     uv_mutex_unlock(&p->lock);
     l->grant = yr_viewer_grant(p->v);
     l->mods = p->bar;
+    unsigned feat = 0;
+    yr_view_ask ask;
+    yr_viewer_ask_get(p->v, &ask, &feat);
+    l->files = (l->grant & YR_PERM_FS) && (feat & YR_FEAT_FS);
+    l->terms = (l->grant & YR_PERM_TERM) && (feat & YR_FEAT_TERM);
+    l->sas = (l->grant & YR_PERM_CONTROL) && (feat & YR_FEAT_SAS);
     yr_display d[YR_DISPLAYS_MAX];
     l->ndisplays = yr_viewer_displays(p->v, d, YR_DISPLAYS_MAX, &l->display);
     if (l->ndisplays > YR_DISPLAYS_MAX) l->ndisplays = YR_DISPLAYS_MAX;
@@ -353,10 +413,19 @@ void yr_phone_away(yr_phone *p) {
     yr_viewer_pause(p->v, true);
 }
 
+void yr_phone_cover(yr_phone *p, bool covered) {
+    if (p->covered == covered) return;
+    if (covered) { yr_touch_let_go(&p->touch); let_go(p); }
+    p->covered = covered;
+    if (!p->away) yr_viewer_pause(p->v, covered);
+}
+
+void yr_phone_picture_on(yr_phone *p) { yr_viewer_picture(p->v); }
+
 void yr_phone_back(yr_phone *p, double away_s) {
     if (p->away) {
         p->away = false;
-        yr_viewer_pause(p->v, false);
+        yr_viewer_pause(p->v, p->covered);
     }
     yr_viewer_back(p->v, away_s);
 }

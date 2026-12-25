@@ -3,6 +3,7 @@
 #include "yremote/base/yrutil.h"
 #include "yremote/session/terms.h"
 #include "yremote/viewer/termc.h"
+#include "yremote/viewer/termkeys.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -237,4 +238,25 @@ void test_session_terms(void) {   /* (one of these in a process: ybase's termina
     yr_msg_reader_free(&w.rd);
     uv_mutex_destroy(&w.lock);
     free(w.text);
+}
+
+/* a phone's key bar: xterm's sequences */
+void test_termkeys(void) {
+    static const struct { uint16_t k; unsigned m; bool app; const char *s; } v[] = {
+        { 0x29, 0, false, "\x1b" }, { 0x2b, 0, false, "\t" }, { 0x2b, 2, false, "\x1b[Z" }, { 0x52, 0, false, "\x1b[A" }, { 0x52, 0, true, "\x1bOA" },
+        { 0x50, 1, true, "\x1b[1;5D" }, { 0x4f, 4, false, "\x1b[1;3C" }, { 0x4c, 0, false, "\x1b[3~" }, { 0x4b, 2, false, "\x1b[5;2~" }, { 0x4e, 0, false, "\x1b[6~" },
+        { 0x4a, 0, false, "\x1b[H" }, { 0x3a, 0, false, "\x1bOP" }, { 0x3d, 1, false, "\x1b[1;5S" }, { 0x3e, 0, false, "\x1b[15~" }, { 0x45, 0, false, "\x1b[24~" },
+        { 0x45, 0x77, false, "\x1b[24;8~" }, { 0x2a, 0x40, false, "\x1b\x7f" } };
+    char o[YR_TERM_KEY_MAX], t[8];
+    for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) {
+        size_t n = yr_term_key(v[i].k, v[i].m, v[i].app, o);
+        CHECK(n == strlen(v[i].s) && n <= sizeof o && !memcmp(o, v[i].s, n));
+    }
+    CHECK(!yr_term_key(0xe0, 0, false, o) && !yr_term_key(4, 0, false, o) && !yr_term_key(0x46, 0, false, o));
+    CHECK(yr_term_text("c", 1, 1, t, sizeof t) == 1 && t[0] == 3);
+    CHECK(yr_term_text("[", 1, 1, t, sizeof t) == 1 && t[0] == 0x1b);
+    CHECK(yr_term_text("b", 1, 4, t, sizeof t) == 2 && !memcmp(t, "\x1b" "b", 2));
+    CHECK(yr_term_text("c", 1, 5, t, sizeof t) == 2 && t[0] == 0x1b && t[1] == 3);
+    CHECK(yr_term_text("ab", 2, 1, t, sizeof t) == 2 && !memcmp(t, "ab", 2));   /* (a word: as it is) */
+    CHECK(!yr_term_text("12345678", 8, 0, t, sizeof t));
 }

@@ -159,3 +159,15 @@ bool yr_fs_place_next(const yr_fs_reply *q, size_t *at, yr_fs_place *e) {
     *at += r.at;
     return true;
 }
+
+void yr_fs_join(char *out, size_t cap, const char *dir, const char *name) {
+    size_t n = strlen(dir);
+    bool sep = n && dir[n - 1] != '/' && dir[n - 1] != '\\';
+    yb_snprintf(out, cap, "%s%s%s", dir, sep ? strchr(dir, '/') ? "/" : strchr(dir, '\\') ? "\\" : "/" : "", name);
+}
+
+const char *yr_fs_base(const char *path) {
+    const char *b = path;
+    for (const char *s = path; *s; s++) if ((*s == '/' || *s == '\\') && s[1]) b = s + 1;
+    return b;
+}
