@@ -1,0 +1,92 @@
+/* One computer looked at from a phone's app (docs/design/mobile.md): the viewer engine, the fingers (touch.h), the
+ * keyboard and the newest picture behind a few plain calls, the same for Swift and for the JNI. The app draws the
+ * picture where yr_phone_place says, gives the fingers and what is typed, and keeps no rule of its own.
+ *
+ * One thread, the interface's, makes every call (yr_phone_open too). cfg.news comes from any thread. */
+#ifndef YR_VIEWER_PHONE_H
+#define YR_VIEWER_PHONE_H
+
+#include "yremote/viewer/touch.h"
+#include "yremote/viewer/viewer.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct yr_phone yr_phone;
+
+typedef struct {
+    const char *data_dir;            /* this computer's: libnpf's identity and pins */
+    const char *name;                /* this phone's name, in the host's prompt */
+    /* direct: host, port and the key as it is typed; or by number on the platform (its config; code: once, to pair) */
+    const char *host;
+    uint16_t port;
+    const char *key;
+    const char *platform_json;
+    size_t platform_len;
+    uint64_t number;
+    const char *code;
+    const char *access_password;     /* "" or NULL none */
+    int touch;                       /* YR_TOUCH_* */
+    bool sound;
+    /* something to look at (yr_phone_look, yr_phone_picture): called from any thread, does no more than wake the interface */
+    void (*news)(void *u);
+    void (*sign)(void *u, int what); /* YR_TS_*, in a call of the interface's */
+    void (*clip)(void *u, const char *text, size_t len);   /* the host's clipboard (UTF-8); any thread */
+    void *u;
+} yr_phone_cfg;
+
+yr_phone *yr_phone_open(const yr_phone_cfg *c, char *err, size_t errcap);
+void yr_phone_close(yr_phone *p);    /* waits for its threads: some 10 ms */
+
+typedef struct {
+    int state;                       /* YR_VS_* */
+    char why[200];
+    char host_name[YR_NAME_MAX];
+    unsigned grant;                  /* YR_PERM_* */
+    int host_os;                     /* YR_OS_* */
+    int cursor;                      /* YR_CK_* */
+    int ndisplays, display;
+    unsigned mods;                   /* the key bar's modifiers down (a bit each from usage 0xE0) */
+} yr_phone_looks;
+void yr_phone_look(yr_phone *p, yr_phone_looks *l);
+void yr_phone_stats(yr_phone *p, yr_viewer_stats *s);
+
+/* the newest picture when there is one not taken yet: the caller's (yr_vdec_release; its native image: yr_vpic_native) */
+bool yr_phone_picture(yr_phone *p, yr_vpic *pic, yr_pic_meta *m);
+
+/* the area the picture is drawn in: points, the screen's pixels a point, and how much of its lower part a keyboard covers.
+ * The host is told the size in pixels once it has settled */
+void yr_phone_area(yr_phone *p, float w, float h, float density, float cover);
+typedef struct {
+    float x, y, w, h;                /* the picture's, points */
+    float px, py;                    /* the pointer's tip */
+    float zoom;
+} yr_phone_place_t;
+void yr_phone_place(yr_phone *p, yr_phone_place_t *r);
+void yr_phone_zoom(yr_phone *p, float zoom);
+void yr_phone_touch_mode(yr_phone *p, int mode);
+/* fingers (touch.h), now in seconds (any clock that only goes on, the same for _tick) */
+void yr_phone_fingers(yr_phone *p, int what, const yr_finger *f, int n, double now);
+/* once a frame while it says true (again after each yr_phone_fingers, _area, _zoom) */
+bool yr_phone_tick(yr_phone *p, double now);
+
+/* a key of a keyboard: its HID usage */
+void yr_phone_key(yr_phone *p, uint16_t usage, bool down);
+/* a key of the key bar: down and up; the bar's modifiers go up after it */
+void yr_phone_tap_key(yr_phone *p, uint16_t usage);
+/* a modifier of the key bar (0xE0..0xE7): down until the next key or text, or until it is said again */
+void yr_phone_mod(yr_phone *p, uint16_t usage);
+/* what an input method finished (UTF-8). With a modifier of the bar down a single letter, digit or sign is its key */
+void yr_phone_text(yr_phone *p, const char *utf8);
+void yr_phone_clip(yr_phone *p, const char *utf8);
+void yr_phone_display(yr_phone *p, int index);
+
+/* the app put away: nothing held stays down over there, no picture comes. In front again: viewer.h yr_viewer_back */
+void yr_phone_away(yr_phone *p);
+void yr_phone_back(yr_phone *p, double away_s);
+void yr_phone_network_changed(yr_phone *p);
+
+/* a character's key on a US keyboard, shift set when it needs one; 0 none (for yr_phone_text; tests) */
+uint16_t yr_phone_char_key(char c, bool *shift);
+
+#endif

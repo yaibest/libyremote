@@ -1,8 +1,11 @@
-/* os/audio.h on macOS: playback through an AudioQueue (three 10 ms buffers, refilled from the shared ring). Capturing
+/* os/audio.h on macOS and iOS (there the app sets its AVAudioSession; no mute of the system's): playback through an AudioQueue (three 10 ms buffers, refilled from the shared ring). Capturing
  * what the Mac plays needs ScreenCaptureKit's audio (capturesAudio) and the Screen Recording permission: not yet
  * (docs/blockers.md). */
 #import <AudioToolbox/AudioToolbox.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
 #import <CoreAudio/CoreAudio.h>
+#endif
 
 #include "yremote/os/audio.h"
 #include "yremote/os/audio_ring.h"
@@ -74,6 +77,7 @@ yr_audio_cap *yr_audio_capture_start(yr_audio_fn fn, void *u, char *err, size_t 
 }
 void yr_audio_capture_stop(yr_audio_cap *c) { (void)c; }
 
+#if TARGET_OS_OSX
 /* the default output device's mute (scope output, the main element): -1 when it has none (HDMI, some interfaces) */
 static AudioObjectID default_output(void) {
     AudioObjectID dev = kAudioObjectUnknown;
@@ -104,3 +108,7 @@ int yr_audio_mute_set(bool muted) {
     UInt32 m = muted ? 1 : 0;
     return AudioObjectSetPropertyData(dev, &a, 0, NULL, sizeof m, &m) == noErr ? 0 : -1;
 }
+#else
+int yr_audio_mute_get(bool *muted) { (void)muted; return -1; }
+int yr_audio_mute_set(bool muted) { (void)muted; return -1; }
+#endif

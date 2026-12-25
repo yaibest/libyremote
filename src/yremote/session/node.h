@@ -79,6 +79,12 @@ void yr_node_close(yr_node *n);   /* not from a hook */
 uint32_t yr_node_connect_direct(yr_node *n, const char *host, uint16_t port, const uint8_t psk[32], char *err, size_t errcap);
 uint32_t yr_node_connect_number(yr_node *n, uint64_t number, const char *password, char *err, size_t errcap);
 void yr_node_disconnect(yr_node *n, uint32_t peer);
+/* the network under this computer changed (another Wi-Fi, a phone's cellular): the sockets opened again, a session that is
+ * up moves over by itself. Not from a hook; nothing over the service's pipe (the service's node sees to it) */
+void yr_node_network_changed(yr_node *n);
+/* what this node holds is not to be trusted (a phone's app back after the system had stopped it: its sockets may be gone
+ * without a word): session (0 none) ended, the sockets opened again, peer called now. Not from a hook, no lock held */
+void yr_node_renew(yr_node *n, uint32_t session, uint32_t peer);
 
 /* viewer: asks the session's host for the service; the answer comes to hooks.answered. 0 or an NPF_E* */
 int yr_node_ask(yr_node *n, uint32_t session, const char *body_json, uint32_t *service);

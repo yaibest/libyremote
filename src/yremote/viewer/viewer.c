@@ -86,6 +86,8 @@ struct yr_viewer {
     bool perms_tell;                /* it changed: the hook told after on_main, off the lock */
     unsigned host_feat;             /* (under lock) the welcome's YR_FEAT_* */
     bool stalled;
+    bool renew, moved_net;           /* (lock) yr_viewer_back, _network_changed: for the decoder's thread to do */
+    uint64_t look_from;              /* (lock) back from away: something heard since then, or all of it anew; 0 not looking */
     bool told;                       /* hooks.state has the state as it is */
     uint32_t files;                  /* the host's files channel (files granted) */
     uv_mutex_t hold_lock;
@@ -966,6 +968,20 @@ static void dec_run(void *arg) {
                 else if (v->session == session) reask_later(v, "asking again");
                 continue;
             }
+            if (v->look_from && now - v->look_from >= YR_BACK_LOOK_US) {
+                if (v->last_rx_us < v->look_from) v->renew = true;
+                v->look_from = 0;
+            }
+            if (v->renew || v->moved_net) {   /* (off the lock: node.h) */
+                bool renew = v->renew;
+                uint32_t session = v->session;
+                v->renew = v->moved_net = false;
+                uv_mutex_unlock(&v->lock);
+                if (renew) yr_node_renew(v->node, session, v->peer);
+                else yr_node_network_changed(v->node);
+                uv_mutex_lock(&v->lock);
+                continue;
+            }
             if (v->state == YR_VS_LIVE && v->last_rx_us && now - v->last_rx_us > STALL_US) {
                 v->stalled = true;
                 set_state(v, YR_VS_CONNECTING, "no data from the host");
@@ -1155,6 +1171,32 @@ void yr_viewer_close(yr_viewer *v) {
     yr_msg_reader_free(&v->fwd_rd);
     yr_msg_reader_free(&v->main_rd);
     free(v);
+}
+
+void yr_viewer_back(yr_viewer *v, double away_s) {
+    if (away_s < YR_BACK_LOOK_S) return;
+    uv_mutex_lock(&v->lock);
+    if (away_s >= YR_BACK_RENEW_S || !v->chan) v->renew = v->state != YR_VS_REFUSED && v->state != YR_VS_CLOSED;
+    else {
+        v->look_from = yr_now_us();
+        v->last_ping_us = 0;   /* (asked at once: the loop's next turn) */
+        if (away_s >= YR_BACK_ASK_S) {   /* (the session may well be there still, the service is not: another, now) */
+            v->stalled = false;
+            service_reset(v);
+            v->reask = true;
+            v->reask_at = v->look_from;
+            set_state(v, YR_VS_CONNECTING, "asking the host again");
+        }
+    }
+    uv_cond_signal(&v->cv);
+    uv_mutex_unlock(&v->lock);
+}
+
+void yr_viewer_network_changed(yr_viewer *v) {
+    uv_mutex_lock(&v->lock);
+    v->moved_net = true;
+    uv_cond_signal(&v->cv);
+    uv_mutex_unlock(&v->lock);
 }
 
 int yr_viewer_state(yr_viewer *v) {

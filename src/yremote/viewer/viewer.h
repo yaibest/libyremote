@@ -90,6 +90,16 @@ typedef struct yr_viewer yr_viewer;
 yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap);
 void yr_viewer_close(yr_viewer *v);
 int yr_viewer_state(yr_viewer *v);
+/* A phone (docs/design/mobile.md "离开和回来"). back: the app is in front again after away_s seconds (by the wall clock: this
+ * library's stops while a phone sleeps). Away a moment: nothing. Longer: the host asked whether it is there, and everything
+ * begun anew when nothing comes in YR_BACK_LOOK_US. YR_BACK_ASK_S and more: the host has let go of a viewer that said
+ * nothing (host.c, 5 s): asked for its service again without waiting to find that out. YR_BACK_RENEW_S and more: anew at once. network_changed: the system says the way out is another one. Any thread; neither waits */
+#define YR_BACK_LOOK_S 3.0
+#define YR_BACK_LOOK_US 2500000u
+#define YR_BACK_ASK_S 4.5
+#define YR_BACK_RENEW_S 20.0
+void yr_viewer_back(yr_viewer *v, double away_s);
+void yr_viewer_network_changed(yr_viewer *v);
 unsigned yr_viewer_grant(yr_viewer *v);   /* what the host grants now (YR_PERM_*), 0 before the welcome */
 /* input (any thread): seq, ms and a position's display (the one shown: what the person points at) are filled in here */
 /* false: it did not go (no channel yet, or its window full): what the host holds is not known then (a key's release may be lost) */

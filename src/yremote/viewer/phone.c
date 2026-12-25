@@ -1,0 +1,364 @@
+#include "yremote/viewer/phone.h"
+#include "yremote/base/keys.h"
+#include "yremote/base/yrutil.h"
+#include "yremote/proto/keymap.h"
+#include "yremote/proto/keystate.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <uv.h>
+
+#define SETTLE_S 0.35               /* a size said to the host once it stayed so long (each costs a key frame there) */
+#define WIN_WHEEL 0.4f              /* a wheel's unit is 1/40 of a notch on Windows (inject_win.c), a notch some 100 pixels */
+
+struct yr_phone {
+    yr_viewer *v;
+    yr_phone_cfg cfg;               /* (its strings: kept only for the call that opens, but for these) */
+    char name[YR_NAME_MAX], password[256];
+    uv_mutex_t lock;                /* from the hooks: */
+    yr_vpic pic;                    /*   the newest picture, not taken yet */
+    yr_pic_meta meta;
+    int state, cursor, host_os;
+    char why[200], host_name[YR_NAME_MAX];
+    bool displays_new;
+    /* the interface's */
+    yr_touch touch;
+    yr_keys keys;
+    yr_keymap map;
+    unsigned bar;                   /* the key bar's modifiers down */
+    bool unsure;                    /* something did not go: all let go before the next */
+    float density;
+    uint16_t want_w, want_h, said_w, said_h;
+    double want_t;                  /* want_* since then; < 0: from the next tick */
+    bool away;
+};
+
+static void news(yr_phone *p) { if (p->cfg.news) p->cfg.news(p->cfg.u); }
+
+/* ---- the engine's hooks: any thread ---- */
+
+static void hook_state(void *u, int state, const char *why) {
+    yr_phone *p = u;
+    uv_mutex_lock(&p->lock);
+    p->state = state;
+    yb_snprintf(p->why, sizeof p->why, "%s", why ? why : "");
+    uv_mutex_unlock(&p->lock);
+    news(p);
+}
+
+static void hook_welcome(void *u, const yr_welcome *w) {
+    yr_phone *p = u;
+    uv_mutex_lock(&p->lock);
+    p->host_os = w->os;
+    yr_name_clean(w->name, strlen(w->name), p->host_name, sizeof p->host_name);
+    p->displays_new = true;
+    uv_mutex_unlock(&p->lock);
+    news(p);
+}
+
+static void hook_displays(void *u) {
+    yr_phone *p = u;
+    uv_mutex_lock(&p->lock);
+    p->displays_new = true;
+    uv_mutex_unlock(&p->lock);
+    news(p);
+}
+
+static void hook_picture(void *u, yr_vpic *pic, const yr_pic_meta *m) {
+    yr_phone *p = u;
+    uv_mutex_lock(&p->lock);
+    yr_vpic old = p->pic;           /* (not taken in time: only the newest is shown) */
+    p->pic = *pic;
+    p->meta = *m;
+    uv_mutex_unlock(&p->lock);
+    if (old.image) yr_vdec_release(&old);
+    news(p);
+}
+
+static void hook_cursor(void *u, int kind) {
+    yr_phone *p = u;
+    uv_mutex_lock(&p->lock);
+    p->cursor = kind;
+    uv_mutex_unlock(&p->lock);
+    news(p);
+}
+
+static void hook_perms(void *u, unsigned grant) { (void)grant; news(u); }
+static void hook_clip(void *u, const char *text, size_t len) { yr_phone *p = u; if (p->cfg.clip) p->cfg.clip(p->cfg.u, text, len); }
+
+/* ---- */
+
+static void give(yr_phone *p, yr_input *e) {
+    if (!p->v || p->away || !(yr_viewer_grant(p->v) & YR_PERM_CONTROL)) return;
+    if (!yr_viewer_input(p->v, e) && e->type != YR_IN_MOVE) p->unsure = true;   /* (a lost move: the next one says it) */
+}
+
+static void on_emit(void *u, yr_input *e) { give(u, e); }
+static void on_sign(void *u, int what) { yr_phone *p = u; if (p->cfg.sign) p->cfg.sign(p->cfg.u, what); }
+
+static void let_go(yr_phone *p) {
+    yr_keys_clear(&p->keys);
+    p->bar = 0;
+    p->unsure = false;
+    yr_input e;
+    memset(&e, 0, sizeof e);
+    e.type = YR_IN_RELEASE_ALL;
+    give(p, &e);
+}
+
+yr_phone *yr_phone_open(const yr_phone_cfg *c, char *err, size_t errcap) {
+    yr_phone *p = yb_calloc(1, sizeof *p);
+    p->cfg = *c;
+    yb_snprintf(p->name, sizeof p->name, "%s", c->name ? c->name : "");
+    yb_snprintf(p->password, sizeof p->password, "%s", c->access_password ? c->access_password : "");
+    p->cursor = YR_CK_ARROW;
+    p->density = 1;
+    uv_mutex_init(&p->lock);
+    yr_touch_init(&p->touch, c->touch);
+    p->touch.emit = on_emit;
+    p->touch.sign = on_sign;
+    p->touch.u = p;
+    yr_keymap_init(&p->map);
+    p->map.preset = YR_KM_AUTO;
+    uint8_t psk[32];
+    yr_viewer_cfg vc;
+    memset(&vc, 0, sizeof vc);
+    vc.node.data_dir = c->data_dir;
+    vc.node.app_name = "yremote";
+    vc.node.platform_json = c->platform_json;
+    vc.node.platform_len = c->platform_len;
+    if (c->number) {
+        vc.number = c->number;
+        vc.password = c->code;
+    } else {
+        yr_node_psk_from(c->key ? c->key : "", psk);
+        vc.direct_host = c->host;
+        vc.direct_port = c->port;
+        vc.psk = psk;
+    }
+    vc.name = p->name;
+    vc.access_password = p->password[0] ? p->password : NULL;   /* (the engine keeps the pointer) */
+    vc.files_dir = c->data_dir;      /* (no file is asked for: nothing lands there) */
+    vc.want = YR_PERM_VIEW | YR_PERM_CONTROL | YR_PERM_CLIP | YR_PERM_LOGIN | (c->sound ? YR_PERM_AUDIO : 0);
+    vc.play_audio = c->sound;
+    vc.hooks = (yr_viewer_hooks){ .state = hook_state, .welcome = hook_welcome, .displays = hook_displays, .picture = hook_picture,
+                                  .clip = hook_clip, .cursor = hook_cursor, .perms = hook_perms, .u = p };
+    p->v = yr_viewer_open(&vc, err, errcap);
+    memset(psk, 0, sizeof psk);
+    p->cfg.data_dir = p->cfg.name = p->cfg.host = p->cfg.key = p->cfg.platform_json = p->cfg.code = p->cfg.access_password = NULL;
+    if (!p->v) { yr_phone_close(p); return NULL; }
+    return p;
+}
+
+void yr_phone_close(yr_phone *p) {
+    if (!p) return;
+    if (p->v) {
+        yr_touch_let_go(&p->touch);
+        let_go(p);
+        yr_viewer_close(p->v);      /* (no hook after this) */
+    }
+    if (p->pic.image) yr_vdec_release(&p->pic);
+    uv_mutex_destroy(&p->lock);
+    memset(p->password, 0, sizeof p->password);
+    free(p);
+}
+
+void yr_phone_look(yr_phone *p, yr_phone_looks *l) {
+    memset(l, 0, sizeof *l);
+    uv_mutex_lock(&p->lock);
+    l->state = p->state;
+    memcpy(l->why, p->why, sizeof l->why);
+    memcpy(l->host_name, p->host_name, sizeof l->host_name);
+    l->host_os = p->host_os;
+    l->cursor = p->cursor;
+    bool fresh = p->displays_new;
+    p->displays_new = false;
+    uv_mutex_unlock(&p->lock);
+    l->grant = yr_viewer_grant(p->v);
+    l->mods = p->bar;
+    yr_display d[YR_DISPLAYS_MAX];
+    l->ndisplays = yr_viewer_displays(p->v, d, YR_DISPLAYS_MAX, &l->display);
+    if (l->ndisplays > YR_DISPLAYS_MAX) l->ndisplays = YR_DISPLAYS_MAX;
+    if (fresh && l->display >= 0 && l->display < l->ndisplays) {
+        float s = d[l->display].scale > 0 ? d[l->display].scale : 1;
+        p->touch.wheel_w = (float)d[l->display].w / s * (l->host_os == YR_OS_WINDOWS ? WIN_WHEEL : 1);
+    }
+}
+
+void yr_phone_stats(yr_phone *p, yr_viewer_stats *s) { yr_viewer_stats_get(p->v, s); }
+
+bool yr_phone_picture(yr_phone *p, yr_vpic *pic, yr_pic_meta *m) {
+    uv_mutex_lock(&p->lock);
+    *pic = p->pic;
+    *m = p->meta;
+    memset(&p->pic, 0, sizeof p->pic);
+    uv_mutex_unlock(&p->lock);
+    if (!pic->image) return false;
+    yr_touch_pic(&p->touch, pic->w, pic->h);
+    return true;
+}
+
+/* ---- where it is ---- */
+
+static void size_want(yr_phone *p) {   /* the area's pixels, more when it is looked at closer (the host never sends more than its display has) */
+    double k = (double)p->density * p->touch.zoom;
+    double w = p->touch.aw * k, h = p->touch.ah * k;
+    if (w < 1 || h < 1) return;
+    double over = fmax(w, h) / (YR_DIM_MAX - 1);   /* (YR_DIM_MAX itself says "the display's own": viewer.h) */
+    if (over > 1) { w /= over; h /= over; }
+    uint16_t iw = (uint16_t)w, ih = (uint16_t)h;
+    if (iw == p->want_w && ih == p->want_h) return;
+    p->want_w = iw;
+    p->want_h = ih;
+    p->want_t = -1;
+}
+
+void yr_phone_area(yr_phone *p, float w, float h, float density, float cover) {
+    p->density = density > 0 ? density : 1;
+    yr_touch_area(&p->touch, w, h, cover);
+    size_want(p);
+}
+
+void yr_phone_place(yr_phone *p, yr_phone_place_t *r) {
+    const yr_touch *t = &p->touch;
+    r->x = t->ox;
+    r->y = t->oy;
+    r->w = t->pw * t->scale;
+    r->h = t->ph * t->scale;
+    r->px = r->x + (float)t->cx * r->w;
+    r->py = r->y + (float)t->cy * r->h;
+    r->zoom = t->zoom;
+}
+
+void yr_phone_zoom(yr_phone *p, float zoom) { yr_touch_zoom(&p->touch, zoom); size_want(p); }
+
+void yr_phone_touch_mode(yr_phone *p, int mode) {
+    yr_touch_let_go(&p->touch);
+    p->touch.mode = mode;
+}
+
+void yr_phone_fingers(yr_phone *p, int what, const yr_finger *f, int n, double now) {
+    if (p->unsure && what == YR_TP_DOWN && !p->touch.n) let_go(p);
+    yr_touch_points(&p->touch, what, f, n, now);
+    size_want(p);
+}
+
+bool yr_phone_tick(yr_phone *p, double now) {
+    bool more = yr_touch_tick(&p->touch, now);
+    if (p->want_w == p->said_w && p->want_h == p->said_h) return more;
+    if (p->want_t < 0 || p->touch.n > 1) p->want_t = now;   /* (two fingers still on it: not settled) */
+    if (now - p->want_t < SETTLE_S) return true;
+    p->said_w = p->want_w;
+    p->said_h = p->want_h;
+    yr_viewer_size(p->v, p->said_w, p->said_h);
+    return more;
+}
+
+/* ---- keys ---- */
+
+static void key(yr_phone *p, uint16_t usage, bool down) {
+    if (!usage || usage > 255) return;
+    if (p->unsure) let_go(p);
+    uv_mutex_lock(&p->lock);
+    int os = p->host_os;
+    uv_mutex_unlock(&p->lock);
+    yr_input e[YR_KEYS_OUT];
+    int n = yr_keys_key(&p->keys, &p->map, YR_OS_HERE, os, usage, down, false, e);
+    for (int i = 0; i < n; i++) give(p, &e[i]);
+}
+
+static void bar_up(yr_phone *p) {
+    for (int i = 0; i < 8; i++) if (p->bar >> i & 1) key(p, (uint16_t)(0xe0 + i), false);
+    if (p->bar) { p->bar = 0; news(p); }
+}
+
+void yr_phone_key(yr_phone *p, uint16_t usage, bool down) {
+    key(p, usage, down);
+    if (!down && !YR_HID_MOD(usage)) bar_up(p);
+}
+
+void yr_phone_tap_key(yr_phone *p, uint16_t usage) {
+    key(p, usage, true);
+    key(p, usage, false);
+    bar_up(p);
+}
+
+void yr_phone_mod(yr_phone *p, uint16_t usage) {
+    if (!YR_HID_MOD(usage)) return;
+    unsigned bit = 1u << (usage - 0xe0);
+    p->bar ^= bit;
+    key(p, usage, (p->bar & bit) != 0);
+    news(p);
+}
+
+uint16_t yr_phone_char_key(char c, bool *shift) {
+    static const char plain[] = "1234567890\n\x1b\b\t -=[]\\\0;'`,./", shifted[] = "!@#$%^&*()\0\0\0\0\0_+{}|\0:\"~<>?";   /* (from usage 0x1E on) */
+    *shift = c >= 'A' && c <= 'Z';
+    if (*shift) return (uint16_t)(0x04 + c - 'A');
+    if (c >= 'a' && c <= 'z') return (uint16_t)(0x04 + c - 'a');
+    if (!c) return 0;
+    for (int i = 0; i < (int)sizeof plain - 1; i++) {
+        if (plain[i] == c) return (uint16_t)(0x1e + i);
+        if (shifted[i] == c) { *shift = true; return (uint16_t)(0x1e + i); }
+    }
+    return 0;
+}
+
+void yr_phone_text(yr_phone *p, const char *s) {
+    if (!s || !*s) return;
+    bool shift;
+    uint16_t u = !s[1] ? yr_phone_char_key(s[0], &shift) : 0;
+    if (u && (p->bar || s[0] == '\n' || s[0] == '\t')) {   /* (a shortcut; Enter and Tab are always keys) */
+        shift = shift && !(p->bar & YR_HID_MODS_SHIFT);
+        if (shift) key(p, 0xe1, true);
+        key(p, u, true);
+        key(p, u, false);
+        if (shift) key(p, 0xe1, false);
+        bar_up(p);
+        return;
+    }
+    bar_up(p);
+    if (p->unsure) let_go(p);
+    for (size_t len = strlen(s); len;) {
+        size_t n = len > YR_TEXT_MAX ? yb_utf8_cut(s, len, YR_TEXT_MAX) : len;
+        if (!n) return;
+        yr_input e;
+        memset(&e, 0, sizeof e);
+        e.type = YR_IN_TEXT;
+        e.text = s;
+        e.text_len = n;
+        give(p, &e);
+        s += n;
+        len -= n;
+    }
+}
+
+void yr_phone_clip(yr_phone *p, const char *s) { if (s) yr_viewer_clip(p->v, s, strlen(s)); }
+void yr_phone_display(yr_phone *p, int index) {
+    yr_viewer_display(p->v, index);
+    uv_mutex_lock(&p->lock);
+    p->displays_new = true;
+    uv_mutex_unlock(&p->lock);
+    news(p);
+}
+
+/* ---- put away and back ---- */
+
+void yr_phone_away(yr_phone *p) {
+    if (p->away) return;
+    yr_touch_let_go(&p->touch);
+    let_go(p);
+    p->away = true;
+    yr_viewer_pause(p->v, true);
+}
+
+void yr_phone_back(yr_phone *p, double away_s) {
+    if (p->away) {
+        p->away = false;
+        yr_viewer_pause(p->v, false);
+    }
+    yr_viewer_back(p->v, away_s);
+}
+
+void yr_phone_network_changed(yr_phone *p) { yr_viewer_network_changed(p->v); }

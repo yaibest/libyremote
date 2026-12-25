@@ -5,6 +5,7 @@
  * the next frame (kVTEncodeFrameOptionKey_AcknowledgedLTRTokens); a refresh (ForceLTRRefresh) is a frame from an
  * acknowledged LTR, or an IDR when none is. The bitstream on the wire is AVCC (4-byte lengths); parameter sets as
  * u16 length + bytes each (os/video.h). */
+#include <TargetConditionals.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
@@ -335,6 +336,11 @@ struct yr_vdec {
 
 int yr_vdec_caps(yr_codec_cap *out, int max) {
     int n = 0;
+#if TARGET_OS_SIMULATOR   /* (nothing in hardware there; the Mac's own decoder does these) */
+    if (n < max) out[n++] = (yr_codec_cap){ YR_CODEC_HEVC, YR_CHROMA_420, 8192, 4320, 60, true };
+    if (n < max) out[n++] = (yr_codec_cap){ YR_CODEC_H264, YR_CHROMA_420, 4096, 2304, 60, true };
+    return n;
+#endif
     if (hevc444_ok() && n < max) out[n++] = (yr_codec_cap){ YR_CODEC_HEVC, YR_CHROMA_444, 8192, 4320, 60, true };
     if (VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) && n < max)
         out[n++] = (yr_codec_cap){ YR_CODEC_HEVC, YR_CHROMA_420, 8192, 4320, 60, true };

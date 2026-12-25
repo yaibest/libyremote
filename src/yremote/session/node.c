@@ -340,6 +340,17 @@ void yr_node_disconnect(yr_node *n, uint32_t peer) {
     else npf_peer_remove(n->n, peer);
 }
 
+void yr_node_network_changed(yr_node *n) {
+    if (!n->pipe) npf_network_changed(n->n);
+}
+
+void yr_node_renew(yr_node *n, uint32_t session, uint32_t peer) {
+    if (n->pipe) return;
+    if (session) npf_session_end(n->n, session);
+    npf_network_changed(n->n);
+    if (peer) npf_peer_connect_now(n->n, peer);
+}
+
 int yr_node_ask(yr_node *n, uint32_t session, const char *body_json, uint32_t *service) {
     if (n->pipe) return yr_npipe_ask(n->pipe, session, body_json, service);
     return npf_service_open(n->n, session, YR_RESOURCE, YR_PROTO_NAME, body_json, cb_answered, n, service);

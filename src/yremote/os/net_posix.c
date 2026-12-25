@@ -12,7 +12,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
 #include <libproc.h>
+#endif
 #endif
 
 void yr_local_ipv4(char *out, size_t cap) {
@@ -73,7 +76,7 @@ bool yr_port_is_taken(uint16_t port) {
 
 void yr_port_only_us(intptr_t fd) { (void)fd; }
 
-#ifdef __APPLE__
+#if defined(__APPLE__) && TARGET_OS_OSX
 static const char *file_name(const char *path) { const char *s = strrchr(path, '/'); return s ? s + 1 : path; }
 
 static bool listens(pid_t pid, uint16_t port) {
@@ -108,5 +111,5 @@ bool yr_port_is_ours(uint16_t port) {
     return yes;
 }
 #else
-bool yr_port_is_ours(uint16_t port) { (void)port; return false; }   /* (no host there yet: plans/07) */
+bool yr_port_is_ours(uint16_t port) { (void)port; return false; }   /* (no host there yet: plans/07; a phone is never one) */
 #endif

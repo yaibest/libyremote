@@ -10,6 +10,9 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && TARGET_OS_OSX
 #include <CoreServices/CoreServices.h>
 #include "yremote/base/ident.h"
 #endif
@@ -95,7 +98,7 @@ long long yr_disk_free(const char *dir) {
 }
 
 bool yr_mark_foreign(const char *path) {
-#ifdef __APPLE__   /* (LaunchServices' own: Gatekeeper checks a program marked so, Finder asks before the first opening) */
+#if defined(__APPLE__) && TARGET_OS_OSX   /* (LaunchServices' own: Gatekeeper checks a program marked so, Finder asks before the first opening) */
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
     CFStringRef agent = CFStringCreateWithCString(NULL, yr_ident_get()->title, kCFStringEncodingUTF8);
     bool ok = false;
@@ -109,7 +112,7 @@ bool yr_mark_foreign(const char *path) {
     if (url) CFRelease(url);
     return ok;
 #else
-    (void)path;   /* (no such mark that the desktops agree on) */
+    (void)path;   /* (no such mark that the desktops agree on; none on a phone) */
     return false;
 #endif
 }

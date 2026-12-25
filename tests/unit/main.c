@@ -65,6 +65,9 @@ int unit_failures, unit_checks;
     X(proto_fwd)          \
     X(session_fwd)        \
     X(viewer_local_fs)    \
+    X(viewer_touch)       \
+    X(viewer_touch_view)  \
+    X(viewer_phone_keys)  \
     X(session_relay)      \
     X(relay_viewers)      \
     X(proto_mp4)          \
