@@ -905,6 +905,40 @@ static void hook_media_frame(void *u, uint32_t media, const void *buf, size_t le
 
 /* ---- the decoder ---- */
 
+/* the frames given to the decoder lately: one that works behind hands out the picture of an earlier one (video.h "late") */
+#define PAST 16
+#define REST_MS 4                   /* no frame waiting: how long the decoder is waited for at a time ... */
+#define REST_US 200000u             /* ... and how long in all; after it the picture is not awaited any more */
+typedef struct {
+    yr_pic_meta m[PAST];
+    bool input[PAST];               /* it says which input it shows */
+    uint32_t n;                     /* frames given */
+    int inside;                     /* of them, the last ones without a picture */
+    uint64_t since;                 /* the last one was given then */
+} past;
+
+/* a picture came out: its frame's times, and to the program (behind: newer ones wait already, it is not shown) */
+static void dec_out(yr_viewer *v, past *pa, yr_vpic *pic, bool behind, uint64_t now) {
+    uint32_t late = pic->late < PAST && pic->late < pa->n ? pic->late : 0;
+    yr_pic_meta m = pa->m[(pa->n - 1 - late) % PAST];
+    pa->inside = (int)late;
+    m.t_decoded = now;
+    uv_mutex_lock(&v->lock);
+    v->dec_ms[v->ndec++ % DECODE_SAMPLES] = (float)((double)(now - m.t_recv) / 1000.0);
+    if (pa->input[(pa->n - 1 - late) % PAST]) {
+        uint32_t s = m.input_seq;
+        if (s > v->input_shown && v->inputs[s % INPUT_RING].seq == s) {
+            m.input_ms = (double)(now - v->inputs[s % INPUT_RING].sent_us) / 1000.0;
+            v->in_ms[v->nin++ % DECODE_SAMPLES] = (float)m.input_ms;
+            v->input_shown = s;
+        }
+    }
+    if (behind) v->caught_up++;
+    uv_mutex_unlock(&v->lock);
+    if (!behind && v->cfg.hooks.picture) v->cfg.hooks.picture(v->cfg.hooks.u, pic, &m);
+    else yr_vdec_release(pic);
+}
+
 static void dec_run(void *arg) {
     yr_viewer *v = arg;
     char err[64];
@@ -912,8 +946,21 @@ static void dec_run(void *arg) {
     outbox ob;
     ob.n = 0;
     uint64_t rtt_at = 0;
+    past pa;
+    memset(&pa, 0, sizeof pa);
     for (;;) {
         uint64_t t = yr_now_us();
+        if (pa.inside) {   /* (the last frames' picture is still in the decoder: the screen would stay a frame behind) */
+            uv_mutex_lock(&v->lock);
+            bool more = v->queue.n > 0 || v->stop;
+            uv_mutex_unlock(&v->lock);
+            if (!more) {
+                yr_vpic pic;
+                int r = yr_vdec_rest(dec, REST_MS, &pic);
+                if (r == 0) dec_out(v, &pa, &pic, false, yr_now_us());
+                else if (r < 0 || t - pa.since > REST_US) pa.inside = 0;
+            }
+        }
         tools_run(v);
         uv_mutex_lock(&v->lock);
         bool mw = v->moves_want && v->service && v->session;
@@ -1019,7 +1066,7 @@ static void dec_run(void *arg) {
         if (ok && v->vs.waiting && !(f.flags & YR_FF_STANDALONE)) { v->vs.skipped++; ok = false; }
         uv_mutex_unlock(&v->lock);
         if (!ok) { free(b.p); continue; }
-        yr_vpic pic;
+        yr_vpic pic = { NULL, f.w, f.h, 0 };
         int r = yr_vdec_decode(dec, f.codec, f.chroma, f.params, f.params_len, f.data, f.data_len, &pic);
         uint64_t now = yr_now_us();
         if (r < 0 && getenv("YREMOTE_DEBUG"))
@@ -1028,11 +1075,9 @@ static void dec_run(void *arg) {
         uv_mutex_lock(&v->lock);
         ob.chan = v->chan;
         bool behind = v->queue.n >= YR_CATCHUP_BEHIND && !getenv("YREMOTE_LAB_SHOW_ALL");   /* (the lab's A/B) */
-        if (r == 0 && behind) v->caught_up++;
         bool tell = yr_vstate_decoded(&v->vs, f.frame, r >= 0, now);
         if (r >= 0) {
             v->decoded++;
-            v->dec_ms[v->ndec++ % DECODE_SAMPLES] = (float)((double)(now - b.tag) / 1000.0);
             if (f.flags & YR_FF_LTR) {
                 yr_ltr_ack a = { 0, f.ltr_token };
                 out_add(&ob, yr_ltr_ack_put(ob.b + ob.n, sizeof ob.b - ob.n, &a));
@@ -1054,22 +1099,15 @@ static void dec_run(void *arg) {
         }
         uv_mutex_unlock(&v->lock);
         out_send(v, &ob);
-        double input_ms = 0;
-        if (r >= 0 && (f.flags & YR_FF_INPUT)) {
-            uv_mutex_lock(&v->lock);
-            uint32_t s = f.input_seq;
-            if (s > v->input_shown && v->inputs[s % INPUT_RING].seq == s) {
-                input_ms = (double)(now - v->inputs[s % INPUT_RING].sent_us) / 1000.0;
-                v->in_ms[v->nin++ % DECODE_SAMPLES] = (float)input_ms;
-                v->input_shown = s;
-            }
-            uv_mutex_unlock(&v->lock);
-        }
-        if (r == 0 && behind) yr_vdec_release(&pic);   /* (newer ones queued: this one is old already) */
-        else if (r == 0) {
-            yr_pic_meta m = { f.frame, f.t_capture, f.t_encoded, b.tag, now, f.input_seq, input_ms };
-            if (v->cfg.hooks.picture) v->cfg.hooks.picture(v->cfg.hooks.u, &pic, &m);
-            else yr_vdec_release(&pic);
+        if (r >= 0) {
+            pa.m[pa.n % PAST] = (yr_pic_meta){ f.frame, f.t_capture, f.t_encoded, b.tag, now, f.input_seq, 0 };
+            pa.input[pa.n % PAST] = f.flags & YR_FF_INPUT;
+            pa.n++;
+            pa.inside++;
+            pa.since = now;
+            if (r == 0) dec_out(v, &pa, &pic, behind, now);
+        } else {
+            pa.inside = 0;     /* (what was in it went with it) */
         }
         if (r >= 0) {   /* (recorded: what the decoder took, so what a player will take too) */
             uv_mutex_lock(&v->mv_lock);

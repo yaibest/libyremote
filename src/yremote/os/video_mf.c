@@ -1205,6 +1205,8 @@ int yr_vdec_decode(yr_vdec *d, uint8_t codec, uint8_t chroma, const uint8_t *par
     return r;
 }
 
+int yr_vdec_rest(yr_vdec *d, int wait_ms, yr_vpic *out) { (void)d; (void)wait_ms; (void)out; return -1; }   /* (yr_vdec_decode waits long enough) */
+
 void yr_vdec_release(yr_vpic *p) {
     if (p && p->image) { yr_image_release(p->image); p->image = NULL; }
 }

@@ -317,30 +317,32 @@ bool yr_phone_tick(yr_phone *p, double now) {
 
 /* ---- keys ---- */
 
-static void key(yr_phone *p, uint16_t usage, bool down) {
+/* map: a real keyboard's key, by what its place means on the other system (Ctrl and Command change places between a Mac
+ * and a PC); NULL: a key with its name on the screen, which is that key there too */
+static void key(yr_phone *p, const yr_keymap *map, uint16_t usage, bool down) {
     if (!usage || usage > 255) return;
     if (p->unsure) let_go(p);
     uv_mutex_lock(&p->lock);
     int os = p->host_os;
     uv_mutex_unlock(&p->lock);
     yr_input e[YR_KEYS_OUT];
-    int n = yr_keys_key(&p->keys, &p->map, YR_OS_HERE, os, usage, down, false, e);
+    int n = yr_keys_key(&p->keys, map, YR_OS_HERE, os, usage, down, false, e);
     for (int i = 0; i < n; i++) give(p, &e[i]);
 }
 
 static void bar_up(yr_phone *p) {
-    for (int i = 0; i < 8; i++) if (p->bar >> i & 1) key(p, (uint16_t)(0xe0 + i), false);
+    for (int i = 0; i < 8; i++) if (p->bar >> i & 1) key(p, NULL, (uint16_t)(0xe0 + i), false);
     if (p->bar) { p->bar = 0; news(p); }
 }
 
 void yr_phone_key(yr_phone *p, uint16_t usage, bool down) {
-    key(p, usage, down);
+    key(p, &p->map, usage, down);
     if (!down && !YR_HID_MOD(usage)) bar_up(p);
 }
 
 void yr_phone_tap_key(yr_phone *p, uint16_t usage) {
-    key(p, usage, true);
-    key(p, usage, false);
+    key(p, NULL, usage, true);
+    key(p, NULL, usage, false);
     bar_up(p);
 }
 
@@ -348,7 +350,7 @@ void yr_phone_mod(yr_phone *p, uint16_t usage) {
     if (!YR_HID_MOD(usage)) return;
     unsigned bit = 1u << (usage - 0xe0);
     p->bar ^= bit;
-    key(p, usage, (p->bar & bit) != 0);
+    key(p, NULL, usage, (p->bar & bit) != 0);
     news(p);
 }
 
@@ -371,10 +373,10 @@ void yr_phone_text(yr_phone *p, const char *s) {
     uint16_t u = !s[1] ? yr_phone_char_key(s[0], &shift) : 0;
     if (u && (p->bar || s[0] == '\n' || s[0] == '\t')) {   /* (a shortcut; Enter and Tab are always keys) */
         shift = shift && !(p->bar & YR_HID_MODS_SHIFT);
-        if (shift) key(p, 0xe1, true);
-        key(p, u, true);
-        key(p, u, false);
-        if (shift) key(p, 0xe1, false);
+        if (shift) key(p, NULL, 0xe1, true);
+        key(p, NULL, u, true);
+        key(p, NULL, u, false);
+        if (shift) key(p, NULL, 0xe1, false);
         bar_up(p);
         return;
     }

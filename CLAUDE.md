@@ -31,6 +31,8 @@ YRemote 的引擎拆出来的库（2026-12-22，YRemote 的第 12 批 E1）：�
 
 手机（iOS、Android，CMake 里的 `YR_PHONE`）只构建控制端：没有 host、service、ui 和桌面的注入、截屏。手势和画面摆在哪的规则在 `viewer/touch.c`，应用只交手指、画图；**Swift、Kotlin 的画面组件不放在这个库里**，在 YRemote 的 `apps/`（YRemote 的 `docs/design/mobile.md`）。
 
+Android 上系统接口只在 Java 里有的两样由应用告诉库（`os/android.h`，JNI 装好引擎前说一次）：有哪些解码器，和怎么发 HTTPS 请求。
+
 CMake 目标：每层一个静态库（`yr_base` … `yr_service`），程序链接 `yremote_core`（`yr_service`、`yr_host`、`yr_viewer`）和 `yremote_ui`。新文件放进所属的层并更新 `CMakeLists.txt`。
 
 ## 构建与测试

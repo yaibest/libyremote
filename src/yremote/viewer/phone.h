@@ -74,9 +74,9 @@ void yr_phone_fingers(yr_phone *p, int what, const yr_finger *f, int n, double n
 /* once a frame while it says true (again after each yr_phone_fingers, _area, _zoom) */
 bool yr_phone_tick(yr_phone *p, double now);
 
-/* a key of a keyboard: its HID usage */
+/* a key of a real keyboard: its HID usage (between a Mac and a PC Ctrl and Command change places, as on a desktop) */
 void yr_phone_key(yr_phone *p, uint16_t usage, bool down);
-/* a key of the key bar: down and up; the bar's modifiers go up after it */
+/* a key of the key bar, sent as what it is named: down and up; the bar's modifiers go up after it */
 void yr_phone_tap_key(yr_phone *p, uint16_t usage);
 /* a modifier of the key bar (0xE0..0xE7): down until the next key or text, or until it is said again */
 void yr_phone_mod(yr_phone *p, uint16_t usage);

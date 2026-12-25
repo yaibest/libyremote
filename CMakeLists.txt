@@ -101,8 +101,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(YR_OS_LIBS "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework Accelerate"
         "-framework Foundation" "-framework AudioToolbox")
 elseif(ANDROID)
-    set(yr_os files time_posix files_posix tree_posix net_posix fetch_none ipc_none video_none audio_none)
-    set(YR_OS_LIBS)
+    set(yr_os files time_posix files_posix tree_posix net_posix fetch_android ipc_none video_mc audio_aaudio audio_ring)
+    set(YR_OS_LIBS mediandk aaudio)
 elseif(APPLE)
     set(yr_os dispmode_mac files time_posix files_posix tree_posix tree_mac.m video_vt.m capture_sck.m desk_mac.m ask_mac.m fetch_mac.m net_posix font_mac.m
         inject_mac clipboard_mac.m cursor_mac.m ipc_posix spawn_posix person_mac.m svc_posix progdir_posix admin_posix keygrab_mac.m audio_mac.m

@@ -24,6 +24,7 @@ int yr_vdec_decode(yr_vdec *d, uint8_t codec, uint8_t chroma, const uint8_t *p, 
     (void)d; (void)codec; (void)chroma; (void)p; (void)pl; (void)data; (void)len; (void)out;
     return -1;
 }
+int yr_vdec_rest(yr_vdec *d, int wait_ms, yr_vpic *out) { (void)d; (void)wait_ms; (void)out; return -1; }
 void yr_vdec_release(yr_vpic *p) { (void)p; }
 bool yr_vpic_rgba(const yr_vpic *p, uint8_t *out, size_t cap) { (void)p; (void)out; (void)cap; return false; }
 void yr_vdec_close(yr_vdec *d) { (void)d; }

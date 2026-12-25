@@ -80,17 +80,22 @@ void yr_venc_close(yr_venc *e);
 typedef struct {
     void *image;               /* the system's image, the caller's reference (yr_vdec_release) */
     uint16_t w, h;
+    uint16_t late;             /* it is of the frame given this many before the last one (a decoder that works behind the caller: Android's) */
 } yr_vpic;
 
 typedef struct yr_vdec yr_vdec;
 int yr_vdec_caps(yr_codec_cap *out, int max);   /* what this machine decodes in hardware */
 yr_vdec *yr_vdec_open(char *err, size_t errcap);
-/* one frame (frame.h, parsed): a picture in *out (0), nothing yet (1), or failed (-1: wants a standalone frame) */
+/* one frame (frame.h, parsed): a picture in *out (0), nothing yet (1), or failed (-1: wants a standalone frame).
+ * out->w, h beforehand: the size its header says (a hint for the decoder's buffers) */
 int yr_vdec_decode(yr_vdec *d, uint8_t codec, uint8_t chroma, const uint8_t *params, size_t params_len,
                    const uint8_t *data, size_t len, yr_vpic *out);
+/* no frame came after one whose picture was not out yet: waits up to wait_ms for the newest there is. 0 a picture, 1 not
+ * yet, -1 none will come (a decoder that is done when yr_vdec_decode returns) */
+int yr_vdec_rest(yr_vdec *d, int wait_ms, yr_vpic *out);
 void yr_vdec_release(yr_vpic *p);
 /* the picture as the renderer takes it without a copy (CUI's cui_image_wrap: macOS the CVPixelBufferRef, Windows a
- * shareable texture's NT handle), or NULL when there is none (then yr_vpic_rgba) */
+ * shareable texture's NT handle; Android the AHardwareBuffer, of which the picture is the top left w x h), or NULL when there is none (then yr_vpic_rgba) */
 void *yr_vpic_native(const yr_vpic *p);
 /* the picture's pixels as RGBA in out (w * h * 4, stride w * 4): for software paths and tests */
 bool yr_vpic_rgba(const yr_vpic *p, uint8_t *out, size_t cap);
