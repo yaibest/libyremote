@@ -120,6 +120,92 @@ void test_video_codec(void) {
     nouts = 0;
 }
 
+/* A new rate counts in the stream, up and down, and none is a key frame: until 2026-12-25 Intel's encoder kept the one it was
+ * opened with, whatever it was told. Another page in every picture, so that the rate is what bounds it */
+static void rates(uint8_t codec, const char *name) {
+    static const uint32_t kbps[] = { 12000, 3000, 12000, 6000 };
+    enum { EACH = 40, LAST = 20 };   /* (the first ones after a change settle) */
+    for (int i = 0; i < nouts; i++) free(outs[i].data);
+    nouts = 0;
+    yr_venc_cfg c = { codec, YR_CHROMA_420, W, H, 60, 6000, 0, 0, true, 0 };
+    char err[128] = "";
+    yr_venc *e = yr_venc_open(&c, got, NULL, err, sizeof err);
+    CHECK(e != NULL);
+    if (!e) { fprintf(stderr, "  %s: %s\n", name, err); return; }
+    uint8_t *px = yb_malloc((size_t)W * H * 4);
+    size_t bytes[4] = { 0 };
+    int keys = 0, n = 0;
+    for (int r = 0; r < 4; r++) {
+        yr_venc_rate(e, kbps[r], 0, 60);
+        for (int i = 0; i < EACH; i++, n++) {
+            paint(px, n * 97);
+            void *img = yr_image_from_bgra(px, W, H, W * 4);
+            CHECK_EQ(yr_venc_encode(e, img, 1000000u + (uint64_t)n * 16667u, 0, n ? YR_ENC_NORMAL : YR_ENC_KEY), 0);
+            yr_venc_flush(e);
+            yr_image_release(img);
+            for (int k = 0; k < nouts; k++) {   /* (each frame counted and let go: more than outs holds) */
+                if (i >= EACH - LAST) bytes[r] += outs[k].len;
+                keys += n && outs[k].key;
+                free(outs[k].data);
+            }
+            nouts = 0;
+        }
+    }
+    printf("  %s: %d frames at 12000, 3000, 12000, 6000 kbit/s: %zu, %zu, %zu, %zu B; %d key frames after the first%s\n", name, LAST,
+           bytes[0], bytes[1], bytes[2], bytes[3], keys, yr_venc_rate_anew(e) ? "; its rate begins anew with each" : "");
+    CHECK_EQ(keys, 0);
+    CHECK(bytes[1] * 2 < bytes[0]);
+    CHECK(bytes[1] * 2 < bytes[2]);
+    CHECK(bytes[3] < bytes[2] && bytes[3] > bytes[1]);
+    free(px);
+    yr_venc_close(e);
+}
+
+void test_video_rate(void) {
+    rates(YR_CODEC_H264, "H.264");
+    rates(YR_CODEC_HEVC, "HEVC");
+}
+
+/* Taken away again, a floor leaves the encoder as it was before it: VideoToolbox went on finer than it does by itself, 36 %
+ * more bytes in a scroll (2026-12-25). And while it is there the pictures are smaller */
+static void floors(uint8_t codec, const char *name) {
+    enum { FLOOR = 20, ALL = 60 };
+    size_t bytes[2][2] = { { 0 } };   /* never asked for, asked for and taken away; while it was there, after */
+    uint8_t *px = yb_malloc((size_t)W * H * 4);
+    for (int k = 0; k < 2; k++) {
+        for (int i = 0; i < nouts; i++) free(outs[i].data);
+        nouts = 0;
+        yr_venc_cfg c = { codec, YR_CHROMA_420, W, H, 60, 40000, 0, 0, true, 0 };
+        char err[128] = "";
+        yr_venc *e = yr_venc_open(&c, got, NULL, err, sizeof err);
+        CHECK(e != NULL);
+        if (!e) { fprintf(stderr, "  %s: %s\n", name, err); break; }
+        if (k && !yr_venc_min_qp(e, 36)) { printf("  %s: no floors here\n", name); yr_venc_close(e); break; }
+        for (int i = 0; i < ALL; i++) {
+            if (k && i == FLOOR) CHECK(yr_venc_min_qp(e, 0));
+            paint(px, i);
+            void *img = yr_image_from_bgra(px, W, H, W * 4);
+            CHECK_EQ(yr_venc_encode(e, img, 1000000u + (uint64_t)i * 16667u, 0, i ? YR_ENC_NORMAL : YR_ENC_KEY), 0);
+            yr_venc_flush(e);
+            yr_image_release(img);
+        }
+        CHECK_EQ(nouts, ALL);
+        for (int i = 1; i < nouts; i++) if (i < FLOOR || i >= ALL / 2) bytes[k][i >= FLOOR] += outs[i].len;
+        yr_venc_close(e);
+        if (!k) continue;
+        printf("  %s: a scroll without a floor %zu B, at 36 %zu; after it %zu, never one %zu\n", name, bytes[0][0], bytes[1][0], bytes[1][1],
+               bytes[0][1]);
+        CHECK(bytes[1][0] * 3 < bytes[0][0] * 2);
+        CHECK(bytes[1][1] * 10 < bytes[0][1] * 11 && bytes[1][1] * 10 > bytes[0][1] * 9);
+    }
+    free(px);
+}
+
+void test_video_floor(void) {
+    floors(YR_CODEC_H264, "H.264");
+    floors(YR_CODEC_HEVC, "HEVC");
+}
+
 /* the list a viewer is given and the one the injection counts by: the same displays, in the same order */
 void test_video_displays(void) {
 #ifdef __APPLE__

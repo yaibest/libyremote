@@ -58,9 +58,16 @@ bool yr_venc_thumbnail(yr_venc *e, void *image, uint8_t *out);
  * only (-1 as usual: a scene seen before comes back). Media Foundation; elsewhere nothing */
 void yr_venc_scene(yr_venc *e, int mark, int use);
 void yr_venc_rate(yr_venc *e, uint32_t kbps, uint32_t frame_cap, uint16_t fps);
+/* with each yr_venc_rate, the same rate again too, its rate control begins anew: the next frame may be worth 100 to 160 ms of the
+ * rate, whatever went before it. So not one for every small change, and one for a still picture to be made sharp (policy.h
+ * yr_rate_far). Media Foundation's, Intel (video_mf.c); fixed for the encoder's life */
+bool yr_venc_rate_anew(const yr_venc *e);
 /* another cap on the QP from the next frame on (YR_QP_NONE, 51: none), the stream kept: false when this encoder cannot
  * (then only one made again has it) */
 bool yr_venc_max_qp(yr_venc *e, int max_qp);
+/* no finer than this QP from the next frame on (0: as fine as the encoder goes by itself), the stream kept, over the cap
+ * where the two meet; false when this encoder cannot (policy.h yr_floor). VideoToolbox from macOS 13 on */
+bool yr_venc_min_qp(yr_venc *e, int min_qp);
 /* does this platform's encoder give up frames when short of rate? VideoToolbox does: it finds the frame rate itself, and a
  * QP cap too fine for the rate stops the picture (yr_qp_cap). Media Foundation's (Intel) does not: every picture comes
  * out, over the rate if need be (docs/lab.md, 2026-12-23) */

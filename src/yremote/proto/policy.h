@@ -20,7 +20,10 @@ typedef struct {
     uint16_t max_age_ms;     /* libnpf's max_age_ms for the video stream */
 } yr_tier_params;
 
-/* the tier for the path, its round trip and libnpf's target rate (bytes/s); 0 rtt: not known yet */
+/* the tier for the path, its round trip and libnpf's target rate (bytes/s); 0 rtt: not known yet. Its rate no more than
+ * the viewer's window (frame.h YR_FRAME_WND) lets through in 2.25 round trips, 8.7 Mbit/s at 240 ms: a packet lost is there
+ * after two and a little, and nothing past the window until then. At 12 Mbit/s over 240 ms with 1 % lost the frames waited
+ * here 0.8 to 1.9 s, until they were too old, 34 fps; 50 with this (docs/lab.md, 2026-12-24) */
 yr_tier_params yr_tier_pick(int path, int rtt_ms, uint32_t target_bytes_s);
 /* the encoder's rate (kbit/s) for libnpf's target and the tier: 85 % of the target, at most the tier's, at least 150 */
 uint32_t yr_rate_kbps(uint32_t target_bytes_s, const yr_tier_params *t);
@@ -115,6 +118,124 @@ bool yr_fit_tick(yr_fit *f, uint32_t full, uint32_t kbps, bool limited, uint64_t
  * about 1 KB, 3346 x 1882 1 to 2 KB) */
 #define YR_SHARP_FRAMES 2
 #define YR_SHARP_BYTES(pixels) ((pixels) / 1000u)
+/* ... but this many of an encoder that never drops a frame (yr_venc_drops): it pays back a new page first. Intel's at 9
+ * Mbit/s: three of 98 to 625 bytes in a row with the page at 30 dB still, 1080p, and there it stayed (docs/lab.md, 2026-12-25) */
+#define YR_SHARP_KEPT 8
+
+/* An encoder that takes every rate anew (yr_venc_rate_anew: Intel's) never gives a frame up, and where a photograph comes into a
+ * scroll one frame is up to 0.3 s of its rate: of what the path takes it is asked for half. A page scrolled at 10 Mbit/s: 95 %
+ * of the frames there within 46 to 60 ms, 90 to 100 with two thirds; new pages sharp as soon (docs/lab.md, 2026-12-25) */
+static inline uint32_t yr_rate_kept(uint32_t kbps) { return kbps / 2; }
+/* Is that rate worth giving to it while the picture moves? In a scroll at 4.5 Mbit/s the frame after one is 40 to 84 KB, 70 to
+ * 150 ms of the path, the others 2 to 8. A third less than it has, or twice as much; a still picture brings any (more_wanted) */
+static inline bool yr_rate_far(uint32_t has, uint32_t want) {
+    return (uint64_t)want * 3 <= (uint64_t)has * 2 || want / 2 >= has;
+}
+
+/* ---- a new page: small at first, sharp a moment later (video.md "翻到新的一页") ---- */
+
+/* How fast the path takes what is sent on it, headers and FEC taken off. libnpf's bottleneck sinks to what goes while the
+ * screen stands still (0.4 to 1.6 Mbit/s at half of the 75 congestions of a real session, its path 7 to 29, 2026-12-24),
+ * so it is measured by the frames themselves: of a run of them with no gap on the path in between, the bytes the viewer
+ * got, over the time since the first of them could have been there. Whatever holds a frame up makes that less, so a faster
+ * one counts at once, however small (over YR_THRU_LEAST_US at least), up to half as much again before the run is
+ * YR_THRU_SURE_US long: what a Wi-Fi held back for a moment comes all at once, 54 Mbit/s on a path of 20. A slower one only
+ * of YR_THRU_BYTES, and by how long it took: wholly from YR_THRU_SURE_US on (one packet lost holds a run up by a round
+ * trip). The first frame gives no more than its bytes over its whole trip: the shortest round trip known then is the
+ * handshake's, 200 ms on a path of 42, and the key frame of 75 KB, there in 130, made 120 Mbit/s of a path of 7: a second
+ * of queue at the start of a scroll (2026-12-25) */
+#define YR_THRU_BYTES 49152u
+#define YR_THRU_LEAST_US 5000u
+#define YR_THRU_PACKET 1200u         /* taken off a run's first frame: that much is in the shortest trip already. One of 1.6 KB
+                                      * made 2 to 3.4 Mbit/s of a path of 1.5 */
+#define YR_THRU_SURE_US 250000u
+#define YR_THRU_RUN_US 1000000u      /* a run without an end (a long scroll): a new one this often */
+#define YR_THRU_TRIP_US 15000000u    /* the shortest trip of a frame: of the last one or two of these (a still screen's round
+                                      * trips are long, few packets: 60 to 80 ms on a path of 40) */
+typedef struct {
+    uint32_t kbps;               /* 0: not known */
+    uint32_t bytes;              /* got in the run */
+    uint32_t most;               /* no more than this by it while it is short: half as much again as before it */
+    uint64_t from_us, last_us;   /* the first of the run could have been there then, its newest was; 0 none */
+    uint64_t trip_us, trip_was_us, trip_at_us;   /* the shortest trip since trip_at_us, and of the spell before it */
+} yr_thru;
+/* the viewer says now that it got a frame sent then; rtt_ms, the path's shortest round trip as libnpf has it (0: not known,
+ * the frame says nothing) */
+void yr_thru_got(yr_thru *t, uint32_t bytes, uint64_t sent_us, uint32_t rtt_ms, uint64_t now_us);
+
+/* The floor, the finest QP a picture may have (yr_venc_min_qp). Left alone, VideoToolbox answers a new page after a still spell with
+ * all the rate it has saved up: 607 KB at 3298 x 1854, given 8, 15 or 35 Mbit/s alike, half a second of a path of 10 with
+ * nothing to see and every input behind it. At 36 the same page is 142 KB and easily read, and the pictures after it bring
+ * the rest (16 % more in all). So a picture with a new page: as fine as goes through the path in YR_PAGE_MS, what is
+ * queued there taken off. Each one after it: finer by what goes through in YR_FINER_MS, the most an input waits behind it,
+ * until there is no floor any more, or no eye would see one QP finer and it takes the path longer than that: a
+ * photograph's grain is 150 to 330 KB a QP there, a page of text 30 (docs/lab.md, 2026-12-24) */
+#define YR_PAGE_MS 100u
+#define YR_FINER_MS 60u
+#define YR_PAGE_KEY 150              /* the area of a key frame, all new: half as much again as the same page after another one
+                                      * (142 KB to 97 at 40, 202 to 143 at 36, 311 to 235 at 30) */
+#define YR_FLOOR_WORST 40            /* coarser is hard to read, however narrow the path ... */
+#define YR_FLOOR_MAX 51              /* ... and only for a picture too large to send even so (yr_floor_cut) */
+#define YR_FLOOR_NONE 16             /* that is none: the encoder goes no finer by itself */
+#define YR_FLOOR_FINE 20             /* no eye sees finer: text at 47 dB */
+#define YR_FLOOR_STEP 6              /* finer by this much at once at most, by less from 31 on, 1 from 22 */
+#define YR_FLOOR_REST_US 450000u     /* it stays there, but while nobody does anything and nothing moves (rest) it gets finer after
+                                      * all, by 1 this often (a still picture is handed out again every 0.5 s) ... */
+#define YR_FLOOR_REST_MS 200u        /* ... where the path takes no longer for it than this: photographs end at 45 dB, not 42 */
+typedef struct {
+    int qp;                      /* the floor now, 0 none */
+    int step;                    /* finer by this much at the last change; 0: a new page */
+    uint8_t area;                /* that page: how much of the picture was new, percent (YR_PAGE_KEY); 0 none yet */
+    bool done;                   /* it stays as it is until the next page, but for YR_FLOOR_REST_US (YR_FLOOR_FINE) */
+    int stop;                    /* no finer than this until the next page: the step after it was too large to send; 0 none */
+    int least;                   /* the page no finer than this: finer, it was too large to send itself; 0 none */
+    bool again;                  /* a frame was not sent: the next page is that same picture (yr_floor_cut) */
+    bool out;                    /* a frame came out since the last change ... */
+    uint64_t at;                 /* ... of the picture of that time, or a later one */
+    uint32_t cost, cost_was;     /* what one QP finer cost, bytes: the last time, the one before */
+    uint32_t dense;              /* the pages here against the table's, percent, 100 to 400; 0 not known */
+} yr_floor;
+/* The floor for the picture of time t (they grow). area: how much of it is new, percent (YR_PAGE_KEY for a key frame), 0
+ * when it is no new page; kbps, what the path takes; queue_ms, what is on its way there; largest, the most bytes a frame
+ * may have; rest: no input lately, and nothing moved */
+int yr_floor_next(yr_floor *f, uint64_t t, uint8_t area, uint32_t kbps, uint32_t queue_ms, uint32_t pixels, uint32_t largest, bool rest);
+/* finer pictures are to come still */
+static inline bool yr_floor_on(const yr_floor *f) { return f->qp && !f->done; }
+/* the frame of the picture of time t is a new page's (before yr_floor_out) */
+static inline bool yr_floor_page(const yr_floor *f, uint64_t t) { return f->area && !f->step && !f->out && t >= f->at; }
+/* the frame of that picture came out; sure: its area was how much was new (not a refresh from an older frame) */
+void yr_floor_out(yr_floor *f, uint64_t t, uint32_t bytes, uint32_t pixels, bool sure);
+/* A frame no new page was seen in (yr_look_page), as large as one: a scroll that ends on another page, 1 MB at 12 Mbit/s,
+ * 0.7 s of it. True: not worth sending, the path has it longer than YR_OVER_MS, and the whole picture again, with the floor
+ * a new page has, is less than half of it (kbps: what the path takes). As a refresh, that is (yr_ltr_refreshes): a key
+ * frame in its place, 74 KB for one of 78, the second within a second at 1.1 Mbit/s, and VideoToolbox gave 10 pictures a
+ * second of a scroll from then on, 13 KB each, not 60 of 2 (docs/lab.md, 2026-12-25) */
+#define YR_OVER_MS 250u
+bool yr_floor_over(const yr_floor *f, uint32_t bytes, uint32_t kbps, uint32_t pixels);
+/* the frame of the picture of time t is not sent, for that or for YR_FRAME_SEND_MAX, and the picture comes again, as a
+ * refresh or a key frame; page: it was a new page's itself (yr_floor_page before yr_floor_out). Coarser each time */
+void yr_floor_cut(yr_floor *f, uint64_t t, bool page);
+
+/* How much of a picture is new: its YR_LOOK_W x YR_LOOK_H luma samples against the ones of the picture before it, in blocks
+ * of YR_LOOK_BLOCK a side; a block is new with 3 samples in 100 changed (one page of text to another: 14 in 100; a letter
+ * typed: none or one). Percent of the blocks */
+#define YR_LOOK_W 160
+#define YR_LOOK_H 90
+#define YR_LOOK_BLOCK 10
+uint8_t yr_look_area(const uint8_t *was, const uint8_t *now);
+
+/* Is it a new page? From YR_LOOK_PAGE on (a window opened; a menu is 2), with nothing like it for YR_LOOK_CALM_US before,
+ * or YR_LOOK_MORE more than was changing (another page while a video plays in a corner, a cut in the video). Of a scroll,
+ * an animation only the first picture is one, the others the encoder keeps in its rate by itself, mostly (yr_floor_over).
+ * The area (0: no new page); *moves: as much was changing a moment ago */
+#define YR_LOOK_PAGE 5
+#define YR_LOOK_MORE 30
+#define YR_LOOK_CALM_US 60000u
+typedef struct {
+    uint8_t area;                /* how much changed of late, the most of it, sinking to what does */
+    uint64_t at;                 /* when it last did; 0 never */
+} yr_look;
+uint8_t yr_look_page(yr_look *l, uint8_t area, uint64_t now, bool *moves);
 
 /* What the encoder may use on a path that has just turned out too narrow and is not measured again yet. libnpf's target
  * follows what is sent and its bottleneck stays the old path's while little is: after a step from 20 to 2 Mbit/s over a
@@ -190,6 +311,7 @@ typedef struct {
     uint32_t recover_frame;  /* the frame that recovered last: acked means it worked; when it was encoded */
     uint64_t recover_us;
     int fails;
+    uint32_t key_frame;      /* the last key frame: an encoder refers to nothing from before it */
     bool supported;          /* the encoder does LTRs; false: every recovery is a key frame */
     /* counters */
     uint32_t keys, recoveries, marks;
@@ -213,6 +335,11 @@ void yr_ltr_seen(yr_ltr *l, uint32_t frame, uint32_t token);
 void yr_ltr_frame_acked(yr_ltr *l, uint32_t frame);                     /* the viewer got this frame */
 /* the viewer lost frames, or frames were dropped here (too old, queue full): a recovery, rate limited */
 void yr_ltr_lost(yr_ltr *l, uint64_t now_us);
+/* a frame not sent at all (too large: YR_FRAME_SEND_MAX): the next one is not to refer to it, however lately there was a
+ * recovery, and none has failed */
+void yr_ltr_unsent(yr_ltr *l, uint64_t now_us);
+/* the viewer has a long-term reference, of after the last key frame: a recovery asked for now is a refresh, not a key frame */
+bool yr_ltr_refreshes(const yr_ltr *l);
 /* the viewer's loss, its last picture `last`, told before it can have got the recovery already on its way (trip_us: there
  * and back, and the recovery's own time on the path): not a new one. Two key frames in a row, 57 KB each, on a path just
  * found narrow, and both too old before they were through (2026-12-23) */

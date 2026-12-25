@@ -19,6 +19,12 @@
 #define YR_FRAME_HEAD_MAX (YR_FRAME_HEAD_MIN + 8 + 2 + YR_PARAMS_MAX)
 #define YR_PARAMS_MAX 1024           /* parameter sets (SPS/PPS/VPS); more is refused */
 #define YR_FRAME_MAX (4u << 20)      /* NPF_MEDIA_FRAME_MAX */
+/* a video stream's window at the viewer: 512 packets past the first one missing (libnpf's NPF_ANL_MEDIA_WND), in bytes of
+ * frames; a viewer of an older version takes no larger one */
+#define YR_FRAME_WND 589312u
+/* the most a frame may have to be sent: one that does not fit the window was never delivered, without a word (a page of
+ * photographs, 596 KB: 4.8 s until the next key frame, 2026-12-24), so the host makes the picture coarser (host.c enc_out) */
+#define YR_FRAME_SEND_MAX (560u << 10)
 enum {
     YR_FF_KEY = 1,          /* an IDR / key frame */
     YR_FF_STANDALONE = 2,   /* decodable from what the viewer acknowledged: a key frame, or one referencing an acked LTR */

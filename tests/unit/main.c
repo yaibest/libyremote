@@ -36,6 +36,11 @@ int unit_failures, unit_checks;
     X(policy_give)        \
     X(policy_over)        \
     X(policy_lid)         \
+    X(policy_thru)        \
+    X(policy_floor)       \
+    X(policy_floor_over)  \
+    X(policy_look)        \
+    X(policy_page)        \
     X(policy_ltr)         \
     X(policy_vstate)      \
     X(session_auth)     \
@@ -68,7 +73,7 @@ int unit_failures, unit_checks;
     VIDEO(X)
 
 #ifdef YR_HAVE_VIDEO
-#define VIDEO(X) X(video_codec) X(video_displays)
+#define VIDEO(X) X(video_codec) X(video_rate) X(video_floor) X(video_displays)
 #else
 #define VIDEO(X)
 #endif

@@ -410,6 +410,7 @@ struct yr_venc {
     int need;                       /* input requests not answered yet */
     int scene_mark, scene_use;      /* plans/10 X3: the next frame's long-term slot to keep it in, and to refer to (-1 none) */
     bool scene_on;                  /* the encoder took cfg.scene_ltr slots */
+    bool vbr, anew;                 /* a variable rate; a new one is taken, and begins its rate control anew (enc_intel) */
     vproc thumb;
     ID3D11Texture2D *thumb_tex, *stage;
     struct { uint64_t t; uint32_t seq; uint8_t scene_slot; } ring[ENC_RING];
@@ -464,7 +465,21 @@ static IMFMediaType *video_type(const GUID *sub, int w, int h, int fps, uint32_t
     return t;
 }
 
-yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, size_t errcap) {
+/* Intel's encoder, at a constant rate, keeps the one it started with: from BEGIN_STREAMING on IsModifiable and SetValue say
+ * S_FALSE and nothing changes, so until 2026-12-25 a Windows host sent at the rate its encoder was opened for, whatever the
+ * path. At a variable one it takes another in the stream; as long as none comes its frames are the same to the byte. One
+ * higher than any it has had is a key frame: so it is opened for the highest there is, and told the one wanted before its first
+ * picture. The other makers' (not seen here): a constant rate, as before */
+#define RATE_TOP_KBPS 40000u   /* (over every tier's, policy.c yr_tier_pick) */
+static bool enc_intel(IMFActivate *a) {
+    static const GUID vendor = { 0x3aecb0cc, 0x035b, 0x4bcc, { 0x81, 0x85, 0x2b, 0x8d, 0x55, 0x1e, 0xf3, 0xaf } };   /* MFT_ENUM_HARDWARE_VENDOR_ID_Attribute */
+    WCHAR v[32] = L"";
+    return SUCCEEDED(IMFActivate_GetString(a, &vendor, v, 32, NULL)) && !wcscmp(v, L"VEN_8086");
+}
+
+static bool enc_rate_moves(yr_venc *e) { return e->api && ICodecAPI_IsModifiable(e->api, &CODECAPI_AVEncCommonMeanBitRate) == S_OK; }
+
+static yr_venc *enc_open(const yr_venc_cfg *c, bool steady, yr_venc_fn fn, void *u, char *err, size_t errcap) {
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if (!yr_win_device() || !g_mgr) { yb_snprintf(err, errcap, "no D3D11 device"); return NULL; }
     if (c->codec != YR_CODEC_H264 && c->codec != YR_CODEC_HEVC) { yb_snprintf(err, errcap, "codec %d not here", c->codec); return NULL; }
@@ -481,6 +496,8 @@ yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, s
     e->fn = fn;
     e->u = u;
     e->sp.hevc = hevc;
+    e->vbr = !steady && enc_intel(acts[0]);
+    uint32_t start = e->vbr && c->kbps < RATE_TOP_KBPS ? RATE_TOP_KBPS : c->kbps;
     HRESULT hr = IMFActivate_ActivateObject(acts[0], &IID_IMFTransform, (void **)&e->mft);
     for (UINT32 k = 0; k < cnt; k++) IMFActivate_Release(acts[k]);
     CoTaskMemFree(acts);
@@ -495,7 +512,7 @@ yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, s
     if (FAILED(hr)) mf_hr("SET_D3D_MANAGER", hr);
     if (IMFTransform_GetStreamIDs(e->mft, 1, &e->in_id, 1, &e->out_id) == E_NOTIMPL) e->in_id = e->out_id = 0;
     UINT32 profile = hevc ? eAVEncH265VProfile_Main_420_8 : eAVEncH264VProfile_High;
-    IMFMediaType *ot = video_type(hevc ? &MFVideoFormat_HEVC : &MFVideoFormat_H264, c->w, c->h, c->fps, c->kbps, profile);
+    IMFMediaType *ot = video_type(hevc ? &MFVideoFormat_HEVC : &MFVideoFormat_H264, c->w, c->h, c->fps, start, profile);
     IMFMediaType *it = video_type(&MFVideoFormat_NV12, c->w, c->h, c->fps, 0, 0);
     hr = ot ? IMFTransform_SetOutputType(e->mft, e->out_id, ot, 0) : E_FAIL;
     if (SUCCEEDED(hr)) hr = it ? IMFTransform_SetInputType(e->mft, e->in_id, it, 0) : E_FAIL;
@@ -504,8 +521,8 @@ yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, s
     if (FAILED(hr)) { yb_snprintf(err, errcap, "the encoder's types: %#lx", (unsigned long)hr); yr_venc_close(e); return NULL; }
     if (SUCCEEDED(IMFTransform_QueryInterface(e->mft, &IID_ICodecAPI, (void **)&e->api))) {
         set_bool(e->api, &CODECAPI_AVLowLatencyMode, true);
-        set_ui4(e->api, &CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
-        set_ui4(e->api, &CODECAPI_AVEncCommonMeanBitRate, c->kbps * 1000);
+        set_ui4(e->api, &CODECAPI_AVEncCommonRateControlMode, e->vbr ? eAVEncCommonRateControlMode_UnconstrainedVBR : eAVEncCommonRateControlMode_CBR);
+        set_ui4(e->api, &CODECAPI_AVEncCommonMeanBitRate, start * 1000);
         set_ui4(e->api, &CODECAPI_AVEncMPVDefaultBPictureCount, 0);
         set_ui4(e->api, &CODECAPI_AVEncMPVGOPSize, (ULONG)(c->fps ? c->fps : 60) * 3600);   /* (key frames when asked) */
         if (c->max_qp > 0) set_ui4(e->api, &CODECAPI_AVEncVideoMaxQP, (ULONG)c->max_qp);   /* (not every encoder takes it) */
@@ -534,6 +551,8 @@ yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, s
         return NULL;
     }
     IMFTransform_ProcessMessage(e->mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+    e->anew = e->vbr && enc_rate_moves(e) && set_ui4(e->api, &CODECAPI_AVEncCommonMeanBitRate, c->kbps * 1000);
+    if (!e->vbr && !enc_rate_moves(e)) mf_log("the encoder keeps the rate it was opened for");
     IMFTransform_ProcessMessage(e->mft, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
     yr_win_lock();
     bool vp = vproc_open(&e->vp, c->w, c->h, c->w, c->h);
@@ -557,13 +576,25 @@ yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, s
     return e;
 }
 
+yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, size_t errcap) {
+    yr_venc *e = enc_open(c, getenv("YREMOTE_MF_CBR") != NULL, fn, u, err, errcap);   /* (the lab's comparison: a constant rate) */
+    if (e && e->vbr && !e->anew) {   /* (an Intel one that takes no other so either: not at that highest rate for good) */
+        yr_venc_close(e);
+        e = enc_open(c, true, fn, u, err, errcap);
+    }
+    return e;
+}
+
 bool yr_venc_has_ltr(const yr_venc *e) { (void)e; return false; }
 
 void yr_venc_rate(yr_venc *e, uint32_t kbps, uint32_t frame_cap, uint16_t fps) {
     (void)frame_cap; (void)fps;
+    if (e->anew && kbps == e->cfg.kbps) kbps++;   /* (the same one again it takes for no change) */
     if (e->api) set_ui4(e->api, &CODECAPI_AVEncCommonMeanBitRate, kbps * 1000);
     e->cfg.kbps = kbps;
 }
+
+bool yr_venc_rate_anew(const yr_venc *e) { return e->anew; }
 
 bool yr_venc_max_qp(yr_venc *e, int max_qp) {   /* (S_OK: may change while streaming; not every encoder takes it) */
     if (!e->api || ICodecAPI_IsModifiable(e->api, &CODECAPI_AVEncVideoMaxQP) != S_OK) return false;
@@ -571,6 +602,8 @@ bool yr_venc_max_qp(yr_venc *e, int max_qp) {   /* (S_OK: may change while strea
     e->cfg.max_qp = max_qp;
     return true;
 }
+
+bool yr_venc_min_qp(yr_venc *e, int min_qp) { (void)e; (void)min_qp; return false; }
 
 bool yr_venc_drops(void) { return false; }
 

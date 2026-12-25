@@ -20,6 +20,8 @@ yr_tier_params yr_tier_pick(int path, int rtt_ms, uint32_t target_bytes_s) {
          * none; a path that narrows is met as soon with either, docs/lab.md) */
         t = (yr_tier_params){ YR_TIER_STANDARD, 60, 35000, 10, 500 };
     }
+    uint32_t most = rtt_ms > 0 ? YR_FRAME_WND * 8u / (uint32_t)rtt_ms * 4u / 9u : t.max_kbps;
+    if (t.max_kbps > most) t.max_kbps = most < 500 ? 500 : most;
     return t;
 }
 
@@ -143,6 +145,151 @@ bool yr_fit_tick(yr_fit *f, uint32_t full, uint32_t kbps, bool limited, uint64_t
     return true;
 }
 
+/* a run begins at from_us, what came until then not in it */
+static void thru_run(yr_thru *t, uint64_t from_us) {
+    t->from_us = from_us;
+    t->bytes = 0;
+    t->most = t->kbps + t->kbps / 2 + 1;
+}
+
+void yr_thru_got(yr_thru *t, uint32_t bytes, uint64_t sent_us, uint32_t rtt_ms, uint64_t now_us) {
+    if (!rtt_ms || now_us <= sent_us) return;
+    uint64_t trip = now_us - sent_us, least = (uint64_t)rtt_ms * 1000u, k;
+    if (t->trip_us && t->trip_us < least) least = t->trip_us;
+    if (t->trip_was_us && t->trip_was_us < least) least = t->trip_was_us;
+    if (!t->trip_at_us || now_us - t->trip_at_us > YR_THRU_TRIP_US) {
+        t->trip_was_us = t->trip_us;
+        t->trip_us = trip;
+        t->trip_at_us = now_us;
+    } else if (trip < t->trip_us) t->trip_us = trip;
+    if (!t->kbps || trip <= least) {   /* (the first, or the shortest yet: how much of its trip its bytes took is not known) */
+        k = (uint64_t)bytes * 8000u / trip;
+        if (k > t->kbps) t->kbps = k > UINT32_MAX / 2 ? UINT32_MAX / 2 : (uint32_t)k;
+        t->last_us = now_us;
+        thru_run(t, now_us);
+        return;
+    }
+    uint64_t from = sent_us + least;   /* (the path empty, and nothing to carry: it would have been told then) */
+    if (from > t->last_us) {   /* (the path had a gap; the shortest trip has a packet of its own in it) */
+        thru_run(t, from);
+        bytes -= bytes < YR_THRU_PACKET ? bytes : YR_THRU_PACKET;
+    } else if (now_us - t->from_us > YR_THRU_RUN_US) thru_run(t, t->last_us);   /* (cut, the path busy till then) */
+    t->bytes += bytes;
+    t->last_us = now_us;
+    uint64_t us = now_us - t->from_us;
+    if (us < YR_THRU_LEAST_US) us = YR_THRU_LEAST_US;
+    k = (uint64_t)t->bytes * 8000u / us;
+    if (us < YR_THRU_SURE_US && k > t->most) k = t->most;
+    if (k >= t->kbps) t->kbps = (uint32_t)k;
+    else if (t->bytes >= YR_THRU_BYTES)
+        t->kbps -= (uint32_t)((t->kbps - k) * (us < YR_THRU_SURE_US ? us : YR_THRU_SURE_US) / YR_THRU_SURE_US);
+}
+
+/* a page of text by its QP, 1/1000 bit a pixel: 3298 x 1854, HEVC and H.264 alike (docs/lab.md, 2026-12-24); 0, no floor:
+ * what the encoder makes of it by itself (YR_FLOOR_NONE) */
+static const struct { uint8_t qp; uint16_t bits; } PAGE[] = {
+    { 0, 690 }, { 18, 630 }, { 20, 570 }, { 22, 520 }, { 24, 470 }, { 27, 390 }, { 30, 315 }, { 33, 247 }, { 36, 190 },
+    { YR_FLOOR_WORST, 128 } };
+#define PAGES (sizeof PAGE / sizeof PAGE[0])
+
+/* the finest QP at which that much of a picture, new, has no more than so many bits (0: any): its place in PAGE */
+static unsigned page_at(const yr_floor *f, uint64_t new_px, uint64_t bits) {
+    uint64_t dense = f->dense ? f->dense : 100;
+    unsigned i = 0;
+    while (i < PAGES - 1 && new_px * PAGE[i].bits * dense > bits * 100000u) i++;
+    return i;
+}
+
+int yr_floor_next(yr_floor *f, uint64_t t, uint8_t area, uint32_t kbps, uint32_t queue_ms, uint32_t pixels, uint32_t largest, bool rest) {
+    if (area && pixels) {
+        uint32_t ms = queue_ms < YR_PAGE_MS * 2 / 3 ? YR_PAGE_MS - queue_ms : YR_PAGE_MS / 3;
+        uint64_t bits = (uint64_t)kbps * ms, most = (uint64_t)largest * 8u;
+        f->qp = PAGE[page_at(f, (uint64_t)pixels * area / 100u, bits < most ? bits : most)].qp;
+        if (!f->again) f->stop = f->least = 0;
+        if (f->qp < f->stop) f->qp = f->stop;
+        if (f->qp < f->least) f->qp = f->least;
+        f->step = 0;
+        f->area = area;
+        f->done = f->out = f->again = false;
+        f->at = t;
+        f->cost = f->cost_was = 0;
+        return f->qp;
+    }
+    if (!f->qp || !f->out || queue_ms > YR_FINER_MS / 2) return f->qp;
+    uint64_t may = (uint64_t)kbps * (YR_FINER_MS - queue_ms) / 8u, cost = f->cost, step = 1;
+    if (f->done) {
+        if (!rest || f->qp <= f->stop || t - f->at < YR_FLOOR_REST_US || cost * 8u > (uint64_t)kbps * YR_FLOOR_REST_MS) return f->qp;
+    } else {
+        /* (each QP finer costs more than the one before: a photograph's grain, coded from about 24 on, ten times as much) */
+        if (f->cost_was && f->cost > f->cost_was) cost = cost * f->cost / f->cost_was;
+        if (f->qp <= f->stop || (f->qp <= YR_FLOOR_FINE && cost * 8u > (uint64_t)kbps * YR_FINER_MS)) { f->done = true; return f->qp; }
+        step = cost ? (may * 2u + cost) / (cost * 2u) : YR_FLOOR_STEP;
+    }
+    /* (VideoToolbox may take a frame or two to follow the floor, so the grain tells its cost late: 28 to 22 was 49 KB, 22 to
+     * 18 then 365. From 24 on no eye sees a step: 44 dB) */
+    unsigned most = f->qp > 28 ? (unsigned)f->qp - 26u : f->qp > 22 ? 2 : 1;
+    if (most > YR_FLOOR_STEP) most = YR_FLOOR_STEP;
+    f->step = step < 1 ? 1 : step > most ? (int)most : (int)step;
+    f->qp -= f->step;
+    if (f->qp < f->stop) f->qp = f->stop;
+    if (f->qp <= YR_FLOOR_NONE) f->qp = 0;
+    f->out = false;
+    f->at = t;
+    return f->qp;
+}
+
+void yr_floor_cut(yr_floor *f, uint64_t t, bool page) {
+    if (t < f->at || f->again) return;
+    f->again = true;
+    if (page) f->least = !f->qp ? YR_FLOOR_FINE : f->qp + YR_FLOOR_STEP < YR_FLOOR_MAX ? f->qp + YR_FLOOR_STEP : YR_FLOOR_MAX;
+    else if (yr_floor_on(f) && f->step) f->stop = f->qp + 1;
+}
+
+void yr_floor_out(yr_floor *f, uint64_t t, uint32_t bytes, uint32_t pixels, bool sure) {
+    if (f->out || t < f->at) return;
+    f->out = true;
+    f->cost_was = f->cost;
+    f->cost = bytes / (f->step ? (unsigned)f->step : 8u);   /* (a page of text at 36 or 40: an eighth of it a QP finer) */
+    if (f->step || !sure || f->area < 25 || f->area > 100 || !pixels) return;
+    unsigned i = 0;
+    while (i < PAGES - 1 && PAGE[i].qp < f->qp) i++;
+    uint64_t d = (uint64_t)bytes * 8u * 100000u / ((uint64_t)pixels * f->area / 100u * PAGE[i].bits);
+    if (d < 50) return;   /* (photographs, a scroll's first picture: say nothing of the next page of text) */
+    d = d < 100 ? 100 : d > 400 ? 400 : d;
+    f->dense = d < f->dense ? (uint32_t)(d + f->dense) / 2 : (uint32_t)d;
+}
+
+bool yr_floor_over(const yr_floor *f, uint32_t bytes, uint32_t kbps, uint32_t pixels) {
+    if (f->qp >= YR_FLOOR_WORST || (uint64_t)bytes * 8u <= (uint64_t)kbps * YR_OVER_MS) return false;
+    unsigned i = page_at(f, pixels, (uint64_t)kbps * YR_PAGE_MS);
+    return (uint64_t)bytes * 8u * 100000u > (uint64_t)pixels * PAGE[i].bits * (f->dense ? f->dense : 100) * 2u;
+}
+
+uint8_t yr_look_area(const uint8_t *was, const uint8_t *now) {
+    int n = 0, of = 0;
+    for (int by = 0; by < YR_LOOK_H; by += YR_LOOK_BLOCK)
+        for (int bx = 0; bx < YR_LOOK_W; bx += YR_LOOK_BLOCK, of++) {
+            int c = 0;
+            for (int y = by; y < by + YR_LOOK_BLOCK; y++)
+                for (int x = bx; x < bx + YR_LOOK_BLOCK; x++) {
+                    int d = was[y * YR_LOOK_W + x] - now[y * YR_LOOK_W + x];
+                    c += d > 12 || d < -12;
+                }
+            n += c >= YR_LOOK_BLOCK * YR_LOOK_BLOCK * 3 / 100;
+        }
+    return (uint8_t)(n * 100 / of);
+}
+
+uint8_t yr_look_page(yr_look *l, uint8_t area, uint64_t now, bool *moves) {
+    *moves = false;
+    if (area < YR_LOOK_PAGE) return 0;
+    *moves = l->at && now - l->at <= YR_LOOK_CALM_US;
+    unsigned was = *moves ? l->area : 0;
+    l->at = now;
+    l->area = area >= was ? area : (uint8_t)((was * 7u + area) / 8u);
+    return !*moves || area >= was + YR_LOOK_MORE ? area : 0;
+}
+
 void yr_lid_sign(yr_lid *l, uint32_t target_kbps, uint32_t got_kbps, uint32_t least_kbps, uint64_t now_us) {
     if (yr_lid_draining(l, now_us)) return;   /* (the same queue's) */
     /* (hardly anything got: the screen was still, one large frame is still on its way, or the queue was just drained) */
@@ -241,7 +388,7 @@ yr_enc_plan yr_ltr_plan(yr_ltr *l, uint64_t now_us) {
 }
 
 void yr_ltr_encoded(yr_ltr *l, uint32_t frame, const yr_enc_plan *p, uint64_t now_us) {
-    if (p->mode == YR_ENC_KEY) { l->need_key = false; l->need_recover = false; l->keys++; l->recover_frame = frame; l->recover_us = now_us; }
+    if (p->mode == YR_ENC_KEY) { l->need_key = false; l->need_recover = false; l->keys++; l->key_frame = l->recover_frame = frame; l->recover_us = now_us; }
     if (p->mode == YR_ENC_REF_LTR) { l->need_recover = false; l->recoveries++; l->recover_frame = frame; l->recover_us = now_us; }
     if (p->mark) {
         /* the slot replaced: an unused one, else the oldest that is not the newest acked */
@@ -287,6 +434,17 @@ void yr_ltr_lost(yr_ltr *l, uint64_t now_us) {
     l->last_recover_us = now_us;
     if (++l->fails >= YR_RECOVER_FAILS || !l->supported) { l->need_key = true; l->fails = 0; }
     else l->need_recover = true;
+}
+
+void yr_ltr_unsent(yr_ltr *l, uint64_t now_us) {
+    l->last_recover_us = now_us;
+    if (l->supported) l->need_recover = true;
+    else l->need_key = true;
+}
+
+bool yr_ltr_refreshes(const yr_ltr *l) {
+    int a = l->supported && !l->need_key ? newest_acked(l) : -1;
+    return a >= 0 && l->slot[a].frame >= l->key_frame;
 }
 
 bool yr_ltr_on_way(const yr_ltr *l, uint32_t last, uint64_t now_us, uint64_t trip_us) {

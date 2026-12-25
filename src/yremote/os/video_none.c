@@ -13,6 +13,8 @@ int yr_venc_encode(yr_venc *e, void *image, uint64_t t, uint32_t s, int mode) { 
 void yr_venc_ack(yr_venc *e, uint32_t token) { (void)e; (void)token; }
 void yr_venc_rate(yr_venc *e, uint32_t kbps, uint32_t cap, uint16_t fps) { (void)e; (void)kbps; (void)cap; (void)fps; }
 bool yr_venc_max_qp(yr_venc *e, int max_qp) { (void)e; (void)max_qp; return false; }
+bool yr_venc_rate_anew(const yr_venc *e) { (void)e; return false; }
+bool yr_venc_min_qp(yr_venc *e, int min_qp) { (void)e; (void)min_qp; return false; }
 bool yr_venc_drops(void) { return false; }
 void yr_venc_flush(yr_venc *e) { (void)e; }
 void yr_venc_close(yr_venc *e) { (void)e; }

@@ -42,6 +42,12 @@
 #define TICK_US 250000u
 #define KEY_THIN 4u          /* bits a pixel a second: under it a key frame of an encoder that never drops goes without its cap
                               * (Intel's, 1080p: 202 to 211 KB at 36, a second of a 2 Mbit/s path, 60 to 85 without) */
+#define RUSH_KBPS 35000u     /* an encoder's rate while a floor holds its pictures down (rush): more than it needs, or it falls
+                              * behind the floor and puts out all that is missing at once when there is none any more: at
+                              * 8 Mbit/s 41 dB after nine pictures, 49.5 with this; frames of 559 KB then, 100 (2026-12-24) */
+#define REST_US 1000000u     /* no input this long, nothing moved: the last of the sharpness then (policy.h YR_FLOOR_REST_US) */
+#define CUTS_MAX 5           /* frames too large to send in a row: down to a 32nd of the rate, no further (conn.cuts) */
+typedef char frame_max_fits[YR_FRAME_SEND_MAX <= NPF_MEDIA_SEND_MAX ? 1 : -1];   /* (libnpf refuses a larger one) */
 #define BIG_MS 200u          /* a frame that takes the path this long at the encoder's rate: kept, and those behind it ... */
 #define BIG_FOR_US 3000000u  /* ... at most (big_behind) */
 #define BIG_LEFT_MS 250u     /* its queue is out: the next ones are in time by themselves */
@@ -139,7 +145,22 @@ typedef struct conn {
     bool full;                      /* pictures left out since the last tick: the path is full (path_full) */
     yr_over over;                   /* its frame rate halved: its encoder goes over the rate (path_full) */
     yr_stall stall;                 /* pictures put into its encoder and no frame out yet: given up, or it has stopped */
-    uint8_t sharp_n;                /* frames in a row with nothing left to add (YR_SHARP_BYTES): YR_SHARP_FRAMES, sharp */
+    uint8_t sharp_n;                /* frames in a row with nothing left to add (YR_SHARP_BYTES): see sharp() */
+    bool finer;                     /* its still picture comes again next, to be made sharper (more_wanted) */
+    bool anew;                      /* its encoder begins its rate control anew with each rate given (yr_venc_rate_anew) ... */
+    uint32_t enc_kbps;              /* ... the last one ... */
+    uint64_t anew_t;                /* ... given for this picture, a still one again ... */
+    bool anew_done;                 /* ... which got nothing from it: on without, until the picture changes */
+    yr_thru thru;                   /* how fast the path takes its frames (path_kbps) */
+    yr_floor floor;                 /* its encoder's QP no finer than this: a new page small at first (on_picture) */
+    bool floors;                    /* its encoder takes such a one (yr_venc_min_qp) */
+    int enc_floor;                  /* the one it has (under enc_lock) */
+    uint32_t odd_kbps;              /* its encoder has this rate for now, not kbps (RUSH_KBPS, cuts); 0 it has kbps (under enc_lock) */
+    uint8_t page;                   /* a new page came since its last picture: how much of it was new, percent (new_page) */
+    uint64_t last_t;                /* its last picture's time: they grow */
+    bool cut;                       /* a frame was too large to send: none goes until one that does not refer to it (enc_out) */
+    uint8_t cuts;                   /* and so many of those in a row too: an encoder that takes no floor gets half the rate each time */
+    uint64_t calm_us;               /* frames were too old while hardly any were sent, then (CALM_US) */
     uint8_t display;                /* its display: an index into the list last sent (h->disp) */
     uint8_t display_id;             /* that display's id, to find it again when the list changes */
     yr_tier_params tier;
@@ -173,8 +194,8 @@ typedef struct conn {
     uint32_t got_frame;             /* the newest frame the viewer said it got (path_full) */
     uint32_t big_frame;             /* a large one on its way (big_behind), since when; 0 none */
     uint64_t big_us;
-    uint64_t got_bytes;             /* of its frames, those the viewer said it got; and that GOT_N ticks back to now */
-    struct { uint64_t at_us, bytes; } got[GOT_N];
+    uint64_t got_bytes;             /* of its frames, those the viewer said it got; that, GOT_N ticks back to now */
+    struct { uint64_t at_us, bytes, sent; } got[GOT_N];   /* (and what was sent) */
     int got_at;
     float oneway[ONEWAY_N], encode[ONEWAY_N];
     int noneway, nencode;
@@ -220,6 +241,7 @@ struct yr_host {
     yr_codec_cap enc_caps[8];
     int nenc;
     uint32_t input_seq;             /* the newest input injected (into the next frames' headers: input to photon) */
+    uint64_t input_us;              /* and when */
     int cursor_kind;
     struct { uint32_t session; yr_pake p; uint64_t at; } pw[PW_TRIES];
     struct { char dev[YR_DEV_ID]; unsigned perms; uint64_t at; } taken[TAKEN_N];   /* taken back from a device lately
@@ -274,6 +296,11 @@ struct yr_host {
     bool muted_by_us, mute_before;
     uint8_t *thumb_prev, *thumb_cur, *thumb_anchor;
     bool thumb_have, anchor_set;
+    /* the last picture's samples, to tell a new page by (new_page), and what changed of late (the capture's thread's) */
+    uint8_t look[2][YR_LOOK_W * YR_LOOK_H];
+    int look_i;
+    bool look_have;
+    yr_look looks;
     uint32_t anchor_round;          /* the learner's round the anchor is of */
 };
 
@@ -344,6 +371,40 @@ static void ctxs_init(void) { uv_mutex_init(&ctxs_lock); }
 
 static bool big_behind(conn *c, uint64_t now);
 
+/* the picture its viewer has is as good as it gets (the engine's lock) */
+static bool sharp(const conn *c) { return c->sharp_n >= (yr_venc_drops() ? YR_SHARP_FRAMES : YR_SHARP_KEPT); }
+
+/* what its encoder is asked for of the rate it may use (the engine's lock) */
+static uint32_t enc_rate(const conn *c) { return c->anew ? yr_rate_kept(c->kbps) : c->kbps; }
+
+/* what the path takes of the frames, kbit/s: as fast as the last ones went, or libnpf's bottleneck where that is more;
+ * nothing known yet, what the encoder is asked for; in a congestion no more than may be used (the engine's lock) */
+static uint32_t path_kbps(const conn *c) {
+    uint32_t k = c->thru.kbps > c->cap_kbps ? c->thru.kbps : c->cap_kbps;
+    if (!k) k = c->kbps;
+    if (c->lid.kbps && k > c->lid.kbps) k = c->lid.kbps;
+    return k < 150 ? 150 : k;
+}
+
+/* how long a frame sent now waits for the ones before it: those the viewer has not said it got, less what the path did of
+ * them since the oldest went (the engine's lock) */
+static uint32_t queued_ms(const conn *c, uint64_t now) {
+    uint64_t bits = 0, first_us = 0, first_ms = 0, kbps = path_kbps(c);
+    uint32_t f = c->got_frame + (c->got_bytes ? 1 : 0);
+    for (unsigned n = 0; f != c->frame && n < SENT_RING; f++, n++) {
+        unsigned i = f % SENT_RING;
+        if (c->sent[i].frame != f || !c->sent[i].sent_us) continue;
+        bits += (uint64_t)c->sent[i].bytes * 8u;
+        if (!first_us) { first_us = c->sent[i].sent_us; first_ms = bits / kbps; }
+    }
+    if (!first_us) return 0;
+    uint64_t ms = bits / kbps, out = now > first_us ? (now - first_us) / 1000u : 0;
+    /* (the oldest should have been told by now: the path is slower than it was, and how much of them it did is not known) */
+    if (out > first_ms + (uint64_t)(c->rtt_ms > 0 ? c->rtt_ms : 50) + YR_FINER_MS / 2) out = 0;
+    ms = ms > out ? ms - out : 0;
+    return ms > UINT32_MAX ? UINT32_MAX : (uint32_t)ms;
+}
+
 /* runs on the encoder's thread, one frame at a time for a connection: c->frame and c->out are its alone */
 static void enc_out(void *u, const yr_venc_out *o) {
     enc_ctx *x = u;
@@ -377,15 +438,41 @@ static void enc_out(void *u, const yr_venc_out *o) {
     yr_stall_out(&c->stall, (uint32_t)o->len);
     c->give.out++;
     c->over.bytes += (uint32_t)o->len;
-    c->sharp_n = o->len > YR_SHARP_BYTES((uint32_t)c->w * c->h) ? 0 : c->sharp_n < YR_SHARP_FRAMES ? c->sharp_n + 1 : c->sharp_n;
-    if (!hl) { c->busy++; yr_ltr_lost(&c->ltr, now); }   /* (too big for a frame: the cap failed) */
-    /* (a key frame whatever the rate: at the start it is a guess, 3000 kbit/s for a path of 1500) */
-    bool big = o->key || o->refresh || (uint64_t)(hl + o->len) * 8u >= (uint64_t)c->kbps * BIG_MS, keep = big || big_behind(c, now);
+    uint32_t px = (uint32_t)c->w * c->h, path = path_kbps(c);
+    bool page = yr_floor_page(&c->floor, o->t_capture);
+    int floor = c->floor.qp;
+    yr_floor_out(&c->floor, o->t_capture, (uint32_t)o->len, px, o->key || !o->refresh);
+    if (yr_floor_on(&c->floor) || o->len > YR_SHARP_BYTES(px)) c->sharp_n = 0;
+    else {
+        if (c->sharp_n < YR_SHARP_KEPT) c->sharp_n++;
+        if (o->t_capture == c->anew_t) c->anew_done = true;
+    }
+    /* (more than the viewer's window takes, or far more than the path: not sent, nor what refers to it, until the refresh or
+     * key frame that is asked for here, smaller as its floor is: on_picture) */
+    bool too_large = !hl || hl + o->len > YR_FRAME_SEND_MAX, told = c->cut;
+    if (c->floors && !o->key && !o->refresh && !page && yr_ltr_refreshes(&c->ltr) &&
+        yr_floor_over(&c->floor, (uint32_t)o->len, path, px)) too_large = true;
+    if (too_large) {
+        c->busy++;
+        c->cut = true;
+        yr_floor_cut(&c->floor, o->t_capture, page);
+        if ((o->key || o->refresh) && c->cuts < CUTS_MAX) c->cuts++;
+    } else if (o->key || o->refresh) { c->cut = false; c->cuts = 0; }
+    bool cut = c->cut;
+    if (cut) yr_ltr_unsent(&c->ltr, now);   /* (asked for again with each: the encoder may have given that picture up) */
+    /* (a key frame and a new page whatever the rate: at the start that is a guess, 3000 kbit/s for a path of 1500; and in
+     * 原画 it was 35 Mbit/s on any path, so a new page of 600 KB was given up half sent on one of 8, again and again) */
+    bool big = o->key || o->refresh || page || (uint64_t)(hl + o->len) * 8u >= (uint64_t)(path < c->kbps ? path : c->kbps) * BIG_MS;
+    bool keep = big || big_behind(c, now);
     uv_mutex_unlock(&h->lock);
-    if (!hl || !media) return;
+    if (too_large && !told)
+        fprintf(stderr, "yremote host: a frame of %zu bytes (%ux%u, QP from %d on) is too large to send on a path of %u kbit/s: a smaller one next\n",
+                o->len, c->w, c->h, floor, path);
+    if (cut || !media) return;
     memcpy(c->out + hl, o->data, o->len);
     if (getenv("YREMOTE_LAB_FRAME_LOG") && o->len > (size_t)atoi(getenv("YREMOTE_LAB_FRAME_LOG")))   /* (the lab: frames past N bytes) */
-        fprintf(stderr, "frame %u: %zu bytes%s\n", frame, o->len, o->key ? " (key)" : "");
+        fprintf(stderr, "frame %u: %zu bytes%s%s, QP from %d on\n", frame, o->len, o->key ? " (key)" : o->refresh ? " (refresh)" : "",
+                page ? " (new page)" : "", floor);
     c->frame++;
     int rc = yr_node_send_frame(h->node, media, (o->key ? YR_SEND_KEY : 0) | (keep ? YR_SEND_KEEP : 0), c->out, hl + o->len);
     uv_mutex_lock(&h->lock);
@@ -460,6 +547,21 @@ static bool big_behind(conn *c, uint64_t now) {
     if ((now < c->big_us || now - c->big_us < BIG_FOR_US) && (out || behind_ms(c, now) > BIG_LEFT_MS)) return true;
     c->big_us = 0;
     return false;
+}
+
+/* is this picture a new page, and how much of it is new, percent; 0 it is not (policy.h yr_look_page, *moves too). Looked at
+ * only while an encoder takes a floor under its QP: 0.02 to 0.1 ms a picture there (macOS). The capture's thread */
+static uint8_t new_page(yr_host *h, void *image, uint64_t now, bool *moves) {
+    bool any = false;
+    *moves = false;
+    uv_mutex_lock(&h->lock);
+    for (int i = 0; i < YR_HOST_CONNS; i++) any |= h->conns[i].live && !h->conns[i].dead && h->conns[i].floors;
+    uv_mutex_unlock(&h->lock);
+    if (!any || !yr_image_luma(image, h->look[!h->look_i], YR_LOOK_W, YR_LOOK_H)) { h->look_have = false; return 0; }
+    uint8_t area = h->look_have ? yr_look_area(h->look[h->look_i], h->look[!h->look_i]) : 100;
+    h->look_i = !h->look_i;
+    h->look_have = true;
+    return yr_look_page(&h->looks, area, now, moves);
 }
 
 static void on_picture(void *u, void *image, uint64_t t_capture) {
@@ -540,10 +642,16 @@ static void on_picture(void *u, void *image, uint64_t t_capture) {
         size_t hn = yr_scroll_hint_put(hb, sizeof hb, &hint);
         for (int i = 0; i < nhint && hn; i++) yr_node_send(h->node, hint_to[i], hb, hn);
     }
+    bool moves;
+    uint8_t page = new_page(h, image, now, &moves);
     for (int i = 0; i < YR_HOST_CONNS; i++) {
         conn *c = &h->conns[i];
         uv_mutex_lock(&h->lock);
         bool go = c->live && !c->dead && !c->paused && c->enc && c->display == h->src_display && (!sized || (iw == c->w && ih == c->h));
+        if (page > c->page) c->page = page;   /* (until its encoder is given a picture) */
+        if (!c->finer) c->anew_done = false;
+        bool fresh = c->finer && c->anew && !c->anew_done;
+        c->finer = false;
         /* the tier's frame rate, when below the source's: on a running beat (a picture arriving a little early is not
          * skipped, so the source's own jitter costs no frames) */
         uint16_t src_fps = h->cfg.max_fps ? h->cfg.max_fps : 60;
@@ -554,7 +662,10 @@ static void on_picture(void *u, void *image, uint64_t t_capture) {
         }
         if (refresh_waits(c, now) || (big_behind(c, now) && behind_ms(c, now) > BIG_FULL_MS)) go = false;
         if (go && path_full(c, now)) { go = false; c->full = true; c->over.out_skip++; }
-        int mode = YR_ENC_NORMAL;
+        fresh = fresh && go;
+        int mode = YR_ENC_NORMAL, floor = 0;
+        bool rush = false;
+        uint64_t t = t_capture > c->last_t ? t_capture : c->last_t + 1;   /* (one captured before the last was handed out again) */
         if (go) {
             yr_enc_plan p = yr_ltr_plan(&c->ltr, now);
             mode = p.mode;
@@ -564,25 +675,41 @@ static void on_picture(void *u, void *image, uint64_t t_capture) {
             yr_stall_in(&c->stall, now);
             c->give.in++;
             c->over.in++;
+            if (c->floors) {   /* (all of a key frame is new, and of a refresh it may be) */
+                uint32_t queue = queued_ms(c, now);
+                floor = yr_floor_next(&c->floor, t, mode == YR_ENC_NORMAL ? c->page : mode == YR_ENC_KEY ? YR_PAGE_KEY : 100, path_kbps(c),
+                                      queue, (uint32_t)c->w * c->h, YR_FRAME_SEND_MAX, now - h->input_us > REST_US && now - h->looks.at > REST_US);
+                rush = yr_floor_on(&c->floor) && !moves && queue <= YR_PAGE_MS;   /* (its size is the floor's to keep, else the rate's) */
+            }
+            c->page = 0;
+            c->last_t = t;
+            if (fresh) c->anew_t = t;
         }
         uv_mutex_unlock(&h->lock);
         if (!go) continue;
         uv_mutex_lock(&h->lock);
         uint32_t seq = h->input_seq;
+        uint32_t kbps = enc_rate(c), cap = c->frame_cap, odd = rush && kbps < RUSH_KBPS ? RUSH_KBPS : 0;
+        if (c->cuts && !c->floors) odd = kbps >> c->cuts;
+        if (odd) kbps = odd;
+        if (odd != c->odd_kbps) fresh = true;   /* (its own: no other thread writes it while there is an encoder) */
+        if (fresh) c->enc_kbps = kbps;
+        uint16_t fps = c->fps;
         uv_mutex_unlock(&h->lock);
         uv_mutex_lock(&c->enc_lock);
         uint8_t thumb[YR_SCENE_W * YR_SCENE_H];
         if (c->enc && mode == YR_ENC_NORMAL && yr_venc_thumbnail(c->enc, image, thumb)) {
             uv_mutex_lock(&h->lock);
-            yr_scene_plan plan = yr_scene_pick(&c->scenes, thumb, t_capture);
+            yr_scene_plan plan = yr_scene_pick(&c->scenes, thumb, t);
             uv_mutex_unlock(&h->lock);
             if (plan.switched && getenv("YREMOTE_LAB_FRAME_LOG"))
                 fprintf(stderr, "scene: a switch, %s\n", plan.use >= 0 ? "a kept one back" : "new");
             yr_venc_scene(c->enc, plan.mark, plan.use);
         }
-        if (c->enc && mode == YR_ENC_KEY && !yr_venc_drops() && c->mode != YR_Q_ORIGINAL) {
+        if (c->enc && mode == YR_ENC_KEY && !yr_venc_drops()) {   /* (or the last one was too large to send) */
             uv_mutex_lock(&h->lock);
-            bool open = !c->qp_fixed && c->enc_qp < YR_QP_NONE && c->kbps * 1000ull < (uint64_t)c->w * c->h * KEY_THIN;
+            bool open = !c->qp_fixed && c->enc_qp < YR_QP_NONE &&
+                        (c->cut || (c->mode != YR_Q_ORIGINAL && c->kbps * 1000ull < (uint64_t)c->w * c->h * KEY_THIN));
             uv_mutex_unlock(&h->lock);
             if (open && yr_venc_max_qp(c->enc, YR_QP_NONE)) {
                 uv_mutex_lock(&h->lock);
@@ -590,21 +717,29 @@ static void on_picture(void *u, void *image, uint64_t t_capture) {
                 uv_mutex_unlock(&h->lock);
             }
         }
-        if (c->enc) yr_venc_encode(c->enc, image, t_capture, seq, mode);
+        if (c->enc && floor != c->enc_floor && yr_venc_min_qp(c->enc, floor)) c->enc_floor = floor;
+        if (c->enc && fresh) {   /* (or for a still picture to be made sharp: the rate it has, whatever it owes) */
+            c->odd_kbps = odd;
+            yr_venc_rate(c->enc, kbps, cap, fps);
+        }
+        if (c->enc) yr_venc_encode(c->enc, image, t, seq, mode);
         uv_mutex_unlock(&c->enc_lock);
     }
 }
 
 /* the source asks: the still picture once more soon? While some viewer of it is not sharp yet: its encoder's last
- * frames still had something to add, or it gave the last picture up (out of rate) and the viewer has an older one */
+ * frames still had something to add, or it gave the last picture up (out of rate) and the viewer has an older one. Not
+ * while the path is still busy with those before: what is done here next waits behind it */
 static bool more_wanted(void *u) {
     yr_host *h = u;
     bool more = false;
+    uint64_t now = yr_now_us();
     uv_mutex_lock(&h->lock);
-    for (int i = 0; i < YR_HOST_CONNS && !more; i++) {
+    for (int i = 0; i < YR_HOST_CONNS; i++) {
         conn *c = &h->conns[i];
-        more = c->live && !c->dead && !c->paused && c->enc && c->display == h->src_display &&
-               (c->stall.given || c->sharp_n < YR_SHARP_FRAMES);
+        c->finer = c->live && !c->dead && !c->paused && c->enc && c->display == h->src_display && (c->stall.given || !sharp(c)) &&
+                   queued_ms(c, now) <= YR_FINER_MS / 2;
+        more |= c->finer;
     }
     uv_mutex_unlock(&h->lock);
     return more;
@@ -769,6 +904,9 @@ static bool conn_encoder(yr_host *h, conn *c, char *err, size_t cap) {
     if (!x) { yb_snprintf(err, cap, "no encoder slot"); return false; }
     yr_venc *e = yr_venc_open(&vc, enc_out, x, err, cap);
     if (!e) return false;
+    bool floors = !getenv("YREMOTE_NO_FLOOR") && yr_venc_min_qp(e, 0), anew = yr_venc_rate_anew(e);   /* (the lab's comparison without) */
+    uint32_t start = anew ? yr_rate_kept(vc.kbps) : vc.kbps;
+    if (start != vc.kbps) yr_venc_rate(e, start, vc.frame_cap, vc.fps);   /* (before its first picture: that is all it knows) */
     uv_mutex_lock(&c->enc_lock);
     uv_mutex_lock(&h->lock);
     memset(&c->scenes, 0, sizeof c->scenes);
@@ -776,6 +914,17 @@ static bool conn_encoder(yr_host *h, conn *c, char *err, size_t cap) {
     c->w = w;
     c->h = hh;
     c->sharp_n = 0;
+    c->finer = false;
+    c->anew = anew;
+    c->anew_t = 0;
+    c->anew_done = false;
+    c->enc_kbps = start;
+    c->floors = floors;
+    c->enc_floor = 0;
+    c->odd_kbps = 0;
+    c->floor = (yr_floor){ .dense = c->floor.dense };
+    c->cut = false;
+    c->cuts = 0;
     c->key_open = false;
     memset(&c->stall, 0, sizeof c->stall);
     yr_ltr_init(&c->ltr, yr_venc_has_ltr(e));
@@ -822,6 +971,7 @@ static int on_main(void *u, const yr_msg *m) {
             if (c->sent[fr % SENT_RING].frame != fr || !c->sent[fr % SENT_RING].sent_us) continue;
             double trip = (double)(now - c->sent[fr % SENT_RING].sent_us) / 1000.0;
             sample(c->oneway, &c->noneway, trip - (c->rtt_ms > 0 ? c->rtt_ms / 2.0 : 0));
+            yr_thru_got(&c->thru, c->sent[fr % SENT_RING].bytes, c->sent[fr % SENT_RING].sent_us, c->rtt_ms > 0 ? (uint32_t)c->rtt_ms : 0, now);
             c->sent[fr % SENT_RING].sent_us = 0;
             c->got_bytes += c->sent[fr % SENT_RING].bytes;
             if ((int32_t)(fr - c->got_frame) > 0) c->got_frame = fr;
@@ -971,6 +1121,7 @@ static void input_one(yr_host *h, conn *c, const yr_input *e) {
         for (int i = 0; i < n; i++) h->cfg.hooks.inject(h->cfg.hooks.u, &in[i]);
     }
     h->input_seq = e->seq;   /* (under the engine's lock: the hook holds it) */
+    h->input_us = yr_now_us();
 }
 
 static int on_input(void *u, const yr_msg *m) {
@@ -1838,6 +1989,7 @@ static void conn_free(yr_host *h, conn *c) {
 #define CONG_HOLD_US 4000000u   /* after a sign of congestion: the old path's capacity not used this long */
 #define PATH_NEW_US 1000000u     /* another path: its first estimates (a few packets', 0.2 Mbit/s) not used this long */
 #define BW_PEAK_US 15000000u    /* (longer than from a path's narrowing to the first frames dropped for it) */
+#define CALM_US 3000000u        /* frames too old while hardly any were sent: let go once in this long (tick_conn) */
 
 /* the encoder's rate (kbit/s) the path's measured capacity allows: BBR's bottleneck (wire bytes/s) less a quarter for
  * headers, FEC and a margin; an old measurement (the screen still for minutes: no samples) trusted less: full up to
@@ -1860,6 +2012,7 @@ static void path_left(conn *c, uint64_t now) {
     c->cap_seen = c->cap_kbps = c->bw_peak = c->cong_bw = 0;
     c->cap_seen_us = c->bw_peak_us = c->cong_until = 0;
     c->cong_measured = c->was_short = false;
+    memset(&c->thru, 0, sizeof c->thru);
     memset(c->got, 0, sizeof c->got);
     yr_lid_start(&c->lid, yr_rate_kbps(0, &t), now);
     c->drain_ping = c->path_new = true;
@@ -1930,12 +2083,24 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
     c->libnpf_dropped_seen = ms.frames_dropped;
     c->was_short = ms.capacity_short;
     if (ms.bw_bytes_s >= c->bw_peak || now - c->bw_peak_us > BW_PEAK_US) { c->bw_peak = ms.bw_bytes_s; c->bw_peak_us = now; }
-    /* what the viewer got in the last second */
-    uint64_t was_us = c->got[c->got_at].at_us, was = c->got[c->got_at].bytes;
+    /* what the viewer got in the last second, and what was sent */
+    uint64_t was_us = c->got[c->got_at].at_us, was = c->got[c->got_at].bytes, was_sent = c->got[c->got_at].sent;
     c->got[c->got_at].at_us = now;
     c->got[c->got_at].bytes = c->got_bytes;
+    c->got[c->got_at].sent = c->bytes;
     c->got_at = (c->got_at + 1) % GOT_N;
     uint32_t got = was_us && now > was_us ? (uint32_t)((c->got_bytes - was) * 8000u / (now - was_us)) : 0;
+    uint32_t gave = was_us && now > was_us ? (uint32_t)((c->bytes - was_sent) * 8000u / (now - was_us)) : 0;
+    /* Too old, though what was sent is far less than the path was found to carry: it stood still for a moment (a Wi-Fi does),
+     * which says nothing of how much it carries. The viewer gets its refresh (yr_ltr_lost above), and that is all: each of
+     * these took the encoder down to a median of 563 kbit/s on a path of 7 to 29 Mbit/s, for seconds, and the picture stood
+     * still for 92 s in all of one session (2026-12-24). Again within CALM_US: it is the path */
+    uint32_t known = c->thru.kbps > c->cap_kbps ? c->thru.kbps : c->cap_kbps;
+    if (dropped_now && !full && !ms.capacity_short && !c->lid.kbps && now >= c->cong_until && gave < known / 4 && now - c->calm_us > CALM_US) {
+        c->calm_us = now;
+        sign = dropped_now = false;
+        fprintf(stderr, "yremote host: frames dropped as too old with %u kbit/s sent on a path of %u: the path stood still, a refresh\n", gave, known);
+    }
     if (ms.capacity_short || dropped_now || full) {
         if (now >= c->cong_until) {
             c->cong_bw = c->bw_peak;
@@ -1967,7 +2132,9 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
     /* (a fresh one and no queue in the path: what was dropped waited here, the encoder over its rate or a second of bad
      * Wi-Fi, the path as wide as before: not under a third of it. Down from 2 to 0.16 Mbit/s on a path of 3 without that;
      * and without any lid down with the target, from 4.3 to 0.17 on a path of 15) */
-    uint32_t least = fresh && queue_ms <= YR_LID_LONG_MS ? capk / 3 : 0;
+    /* (the frames' own bytes, headers and FEC are off it already; a quarter left free: at 7/8 a scroll waited 3 ms longer) */
+    uint32_t thru = c->thru.kbps / 4 * 3;
+    uint32_t least = queue_ms <= YR_LID_LONG_MS ? (fresh && capk > thru ? capk : thru) / 3 : 0;
     if (sign && (!measured || queue_ms > YR_LID_LONG_MS)) {
         if (!yr_lid_draining(&c->lid, now)) c->drain_ping = true;
         /* (VideoToolbox's refresh from an older frame, the page scrolled on since: 190 to 250 KB seven times of seven,
@@ -1978,11 +2145,15 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
         if (dropped_now && yr_venc_drops()) c->enc_again = true;
         yr_lid_sign(&c->lid, c->cong_measured && c->cap_seen ? c->cap_seen : c->path_new ? c->lid.kbps : ms.target_bytes_s / 125, got, least, now);
         c->path_new = false;
+        c->thru.kbps = 0;   /* (in question too: by what comes from now on) */
     }
+    /* (and as fast as the frames went, where that is more: after a still minute libnpf's estimate was a twentieth of it) */
+    thru = c->thru.kbps / 4 * 3;
+    if (thru > capk) capk = thru;
     bool had = c->lid.kbps != 0;
     /* (the viewer has all that was sent: no queue, whatever the last round trips were. A frame of 25 KB takes a path of
      * 1.5 Mbit/s 130 ms by itself, and at 2 fps of them the lid stayed at 365 kbit/s for good) */
-    uint32_t lid = yr_lid_tick(&c->lid, capk, measured, c->got_bytes && c->got_frame + 1 == c->frame ? 0 : queue_ms, now);
+    uint32_t lid = yr_lid_tick(&c->lid, capk, measured || thru > c->lid.kbps, c->got_bytes && c->got_frame + 1 == c->frame ? 0 : queue_ms, now);
     /* (grown up to what the path was found to carry: that is what it carries, also while libnpf goes on saying short; its
      * target followed the little that was sent, from 527 down to 210 kbit/s on a path found to carry 1200, 2 fps) */
     if (c->lid.kbps) c->lid_out = false;
@@ -1996,14 +2167,17 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
     if (may > t.max_kbps) may = t.max_kbps;
     if (may > k) k = may;
     if (getenv("YREMOTE_LAB_RATE_LOG"))   /* (the lab: the rate's inputs each tick) */
-        fprintf(stderr, "rate: target %u bw %u age %u%s short %d dropped %u cap %u rtt %u/%u -> %u kbit/s\n", ms.target_bytes_s / 125,
-                ms.bw_bytes_s / 125, ms.bw_age_ms, ms.app_limited ? " app-limited" : "", ms.capacity_short, ms.frames_dropped,
-                c->cap_kbps, ms.srtt_ms, ms.min_rtt_ms, k);
+        fprintf(stderr, "rate: target %u bw %u age %u%s short %d dropped %u thru %u lid %u cap %u rtt %u/%u -> %u kbit/s\n", ms.target_bytes_s / 125,
+                ms.bw_bytes_s / 125, ms.bw_age_ms, ms.app_limited ? " app-limited" : "", ms.capacity_short, ms.frames_dropped, c->thru.kbps,
+                c->lid.kbps, c->cap_kbps, ms.srtt_ms, ms.min_rtt_ms, k);
     if (getenv("YREMOTE_LAB_RATE_FLOOR")) {   /* (experiment, research/: the encoder's rate held up while the screen is still) */
         uint32_t f = (uint32_t)atoi(getenv("YREMOTE_LAB_RATE_FLOOR"));
         if (k < f) k = f > t.max_kbps ? t.max_kbps : f;
     }
-    if (c->mode == YR_Q_ORIGINAL && now >= c->cong_until && !c->path_new && k < t.max_kbps) k = t.max_kbps;   /* (原画: the tier's whole rate) */
+    /* (原画: the tier's whole rate for an encoder with neither way to a small page first, the floor or its rate anew: at the
+     * path's rate its pages took seconds to get sharp. The others start as in any mode: 35 Mbit/s for the 0.3 to 0.5 s until
+     * the path is known was a second and more of queue on one of 8) */
+    if (c->mode == YR_Q_ORIGINAL && !(c->floors || c->anew) && now >= c->cong_until && !c->path_new && k < t.max_kbps) k = t.max_kbps;
     /* the frame rate given up only when the path is short (libnpf says so, or frames were dropped lately), and only for an
      * encoder that never drops one itself (yr_fps_for): a page that scrolls for 2 Mbit/s at 60 fps was held at 30 because
      * its 5 Mbit/s budget "was thin for 1080p60" (bits a pixel from the budget, not from what the encoder needs),
@@ -2569,7 +2743,13 @@ static void tick_run(void *arg) {
             uv_mutex_lock(&h->lock);
             bool live = c->live && !c->dead && c->session == session, dead = c->used && c->dead;
             bool rate = live && tick_conn(h, c, now, &si, have_si, &ms, have_ms);
-            uint32_t k = c->kbps, cap = c->frame_cap;
+            uint32_t k = enc_rate(c), cap = c->frame_cap;
+            /* (one that begins anew with each: only one far off, no guess at a path not measured yet, and what it did at the last
+             * one says nothing of this: a scroll at 3 Mbit/s stayed at 30 fps for 4 s and more, two times of six) */
+            if (rate && c->anew) {
+                rate = yr_rate_far(c->enc_kbps, k) && (k < c->enc_kbps || c->cap_kbps);
+                if (rate) { c->enc_kbps = k; c->over = (yr_over){ .since_us = now, .settle = true }; }
+            }
             uint16_t fps = c->fps;
             bool drain = live && c->drain_ping;
             uint64_t ping_us = yr_now_us();
@@ -2581,7 +2761,7 @@ static void tick_run(void *arg) {
             }
             if (rate) {
                 uv_mutex_lock(&c->enc_lock);
-                if (c->enc) yr_venc_rate(c->enc, k, cap, fps);
+                if (c->enc && !c->odd_kbps) yr_venc_rate(c->enc, k, cap, fps);   /* (else once that is over: on_picture) */
                 uv_mutex_unlock(&c->enc_lock);
             }
             if (live) qp_follow(h, c);

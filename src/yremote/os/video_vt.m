@@ -21,6 +21,8 @@
 
 #define ENC_RING 64     /* frames in the encoder, by sequence: their capture time, input and mode */
 #define ACKS_MAX 16     /* tokens acknowledged since the last frame: more than that, the oldest go (a later one does) */
+#define QP_NONE 51      /* the coarsest there is: no cap (policy.h YR_QP_NONE) */
+#define QP_OWN 16       /* the finest it goes by itself: H.264 and HEVC, any size, 4:4:4 too (docs/lab.md, 2026-12-25) */
 
 struct yr_venc {
     VTCompressionSessionRef s;
@@ -28,6 +30,7 @@ struct yr_venc {
     yr_venc_fn fn;
     void *u;
     bool ltr;
+    int min_qp, top_qp;                          /* the floor asked for, 0 none; the cap the session has (top_qp) */
     uint32_t seq;
     struct { uint64_t t_capture; uint32_t input_seq; int mode; } ring[ENC_RING];
     pthread_mutex_t lock;                        /* acks: from any thread to the next encode */
@@ -214,7 +217,8 @@ yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, s
         if (getenv("YREMOTE_VT_SPEED"))   /* (the lab: speed over quality, macOS 13+) */
             VTSessionSetProperty(e->s, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue);
         set_num(e->s, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 3600);   /* (key frames only when asked) */
-        if (c->max_qp > 0) set_num(e->s, kVTCompressionPropertyKey_MaxAllowedFrameQP, c->max_qp);
+        e->top_qp = QP_NONE;
+        if (c->max_qp > 0 && set_num(e->s, kVTCompressionPropertyKey_MaxAllowedFrameQP, c->max_qp)) e->top_qp = c->max_qp;
         if (c->ltr) e->ltr = VTSessionSetProperty(e->s, kVTCompressionPropertyKey_EnableLTR, kCFBooleanTrue) == noErr;
         yr_venc_rate(e, c->kbps, c->frame_cap, c->fps);
         VTCompressionSessionPrepareToEncodeFrames(e->s);
@@ -238,10 +242,33 @@ void yr_venc_rate(yr_venc *e, uint32_t kbps, uint32_t frame_cap, uint16_t fps) {
     e->cfg.fps = fps;
 }
 
+/* the session's cap: the one asked for, or the floor where that is coarser (never one under the other in between) */
+static bool top_qp(yr_venc *e, int top) {
+    if (top == e->top_qp) return true;
+    if (!set_num(e->s, kVTCompressionPropertyKey_MaxAllowedFrameQP, top)) return false;
+    e->top_qp = top;
+    return true;
+}
+
 bool yr_venc_max_qp(yr_venc *e, int max_qp) {   /* (taken in the session, no key frame: docs/lab.md, 2026-12-23) */
-    if (!set_num(e->s, kVTCompressionPropertyKey_MaxAllowedFrameQP, max_qp)) return false;
+    if (!top_qp(e, max_qp < e->min_qp ? e->min_qp : max_qp)) return false;
     e->cfg.max_qp = max_qp;
     return true;
+}
+
+bool yr_venc_rate_anew(const yr_venc *e) { (void)e; return false; }
+
+bool yr_venc_min_qp(yr_venc *e, int min_qp) {   /* (as the cap, in low-latency mode too, H.264 and HEVC: docs/lab.md, 2026-12-24) */
+    if (@available(macOS 13.0, *)) {
+        int cap = e->cfg.max_qp > 0 ? e->cfg.max_qp : QP_NONE;
+        if (min_qp > e->top_qp && !top_qp(e, min_qp)) return false;
+        /* (never finer than its own: nothing brings that back once it was told another, neither NULL nor 1, and it goes on to 12,
+         * a third more bytes in a scroll for what no eye sees) */
+        if (!set_num(e->s, kVTCompressionPropertyKey_MinAllowedFrameQP, min_qp > QP_OWN ? min_qp : QP_OWN)) return false;
+        e->min_qp = min_qp;
+        return top_qp(e, cap < min_qp ? min_qp : cap);
+    }
+    return false;
 }
 
 bool yr_venc_drops(void) { return true; }

@@ -40,7 +40,7 @@ typedef struct yr_capture yr_capture;
  * never. Each one is another frame for the encoder to spend its rate on: a new page at 12 Mbit/s and 3346 x 1882 had
  * 34 dB 800 ms after it came with the picture given again at 300 and 800 ms, 51 dB with one every 50 ms (2026-12-23) */
 typedef bool (*yr_capture_more_fn)(void *u);
-#define YR_SHARPEN_FROM_US 100000u
+#define YR_SHARPEN_FROM_US 50000u     /* (a new page comes in small now: the next one follows as its queue runs out, policy.h yr_floor) */
 #define YR_SHARPEN_EVERY_US 50000u
 #define YR_SHARPEN_MAX_US 3000000u
 /* index into yr_capture_displays' list; the pictures fitted into max_w x max_h (the aspect kept, never larger than

@@ -4,6 +4,8 @@
 #include "yremote/proto/policy.h"
 #include "yremote/session/scene.h"
 
+#include <string.h>
+
 void test_policy_tier(void) {
     yr_tier_params t = yr_tier_pick(YR_PATH_P2P, 20, 5000000);
     CHECK(t.tier == YR_TIER_STANDARD && t.max_fps == 60 && t.max_age_ms == 500);
@@ -19,6 +21,12 @@ void test_policy_tier(void) {
     CHECK(t.tier == YR_TIER_MIN && t.max_fps == 5);
     t = yr_tier_pick(YR_PATH_NONE, 0, 0);                        /* nothing known yet: standard, libnpf ramps */
     CHECK(t.tier == YR_TIER_STANDARD);
+    /* far away the viewer's window is the limit: 512 packets in 2.25 round trips */
+    CHECK_EQ(yr_tier_pick(YR_PATH_P2P, 170, 0).max_kbps, 12000);
+    t = yr_tier_pick(YR_PATH_P2P, 240, 0);
+    CHECK(t.tier == YR_TIER_RELAY && t.max_kbps > 8600 && t.max_kbps < 8800);
+    CHECK_EQ(yr_tier_pick(YR_PATH_WS_RELAY, 240, 0).max_kbps, 3000);
+    CHECK(yr_tier_pick(YR_PATH_P2P, 5000, 0).max_kbps >= 500);
     /* the frames' age limit grows with the round trip (a key frame takes several on a far path) */
     yr_tier_params s20 = yr_tier_pick(YR_PATH_P2P, 20, 0), r240 = yr_tier_pick(YR_PATH_P2P, 240, 0);
     CHECK_EQ(yr_max_age_for(&s20, 20), 500);                    /* near: the tier's */
@@ -75,6 +83,10 @@ void test_policy_rate(void) {
     CHECK_EQ(yr_fec_for_loss(25, 0), 20);
     CHECK_EQ(yr_fec_for_loss(60, 0), 30);
     CHECK_EQ(yr_fec_for_loss(0, 20), 20);
+    /* an encoder whose rate control begins anew with each rate: half of it, and while the picture moves only one far from what it has */
+    CHECK_EQ(yr_rate_kept(9000), 4500);
+    CHECK(!yr_rate_far(4500, 4500) && !yr_rate_far(4500, 3001) && yr_rate_far(4500, 3000));
+    CHECK(!yr_rate_far(4500, 8999) && yr_rate_far(4500, 9000));
 }
 
 /* the QP cap follows what the rate carries (docs/lab.md, 2026-12-23: the rates where each cap broke and held) */
@@ -130,6 +142,285 @@ void test_policy_fit(void) {
     CHECK(moved && m.px == YR_FIT_MIN_PX);
     yr_fit w = { 0 };
     for (int i = 0; i < 30; i++) CHECK(!yr_fit_tick(&w, 640 * 360, 100, true, t += s / 4));
+}
+
+/* how fast the path takes the frames, by what the viewer got of them and when (P: the packet the shortest trip has in it) */
+void test_policy_thru(void) {
+    enum { P = 1200 };
+    uint64_t ms = 1000u, t = 5000 * ms;
+    yr_thru p = { 0 };
+    yr_thru_got(&p, 100000, t, 0, t + 60 * ms);                   /* no round trip known: says nothing */
+    CHECK_EQ(p.kbps, 0u);
+    /* a key frame of 100 KB on an empty path of 20 Mbit/s and 40 ms: the first one, by its whole trip; the next ones tell */
+    yr_thru_got(&p, 100000, t, 40, t + 80 * ms);
+    CHECK_EQ(p.kbps, 10000u);
+    t += 100 * ms;
+    yr_thru_got(&p, 100000 + P, t, 40, t + 80 * ms);
+    CHECK_EQ(p.kbps, 15001u);
+    t += 100 * ms;
+    yr_thru_got(&p, 100000 + P, t, 40, t + 80 * ms);
+    CHECK_EQ(p.kbps, 20000u);
+    /* small ones: no more than their size over YR_THRU_LEAST_US, and they take nothing off */
+    for (int i = 0; i < 100; i++) { t += 100 * ms; yr_thru_got(&p, 2000, t, 40, t + 45 * ms); }
+    CHECK_EQ(p.kbps, 20000u);
+    /* three at once behind each other: a run, not three slow ones */
+    t += 100 * ms;
+    for (int i = 0; i < 3; i++) yr_thru_got(&p, 100000 + (i ? 0 : P), t, 40, t + (40 + 40 * (uint64_t)(i + 1)) * ms);
+    CHECK_EQ(p.kbps, 20000u);
+    /* one held up by a round trip: a sixth off or less; a faster one counts at once */
+    t += 1000 * ms;
+    yr_thru_got(&p, 100000 + P, t, 40, t + 120 * ms);
+    CHECK(p.kbps > 16500 && p.kbps < 17500);
+    t += 1000 * ms;
+    yr_thru_got(&p, 100000 + P, t, 40, t + 80 * ms);
+    CHECK_EQ(p.kbps, 20000u);
+    /* the path narrower: one large frame that took it a while tells all */
+    t += 1000 * ms;
+    yr_thru_got(&p, 100000 + P, t, 40, t + 440 * ms);
+    CHECK_EQ(p.kbps, 2000u);
+    /* wider again: small frames tell it, each half as much again at most (what was held back comes all at once) */
+    t += 1000 * ms;
+    yr_thru_got(&p, 20000 + P, t, 40, t + 48 * ms);
+    CHECK_EQ(p.kbps, 3001u);
+    for (int i = 0; i < 5; i++) { t += 100 * ms; yr_thru_got(&p, 20000 + P, t, 40, t + 48 * ms); }
+    CHECK_EQ(p.kbps, 20000u);
+    t += 1000 * ms;
+    for (int i = 0; i < 4; i++) yr_thru_got(&p, 60000, t + (uint64_t)i * 10 * ms, 40, t + (72 + (uint64_t)i) * ms);
+    CHECK_EQ(p.kbps, 30001u);                                     /* (240 KB in 35 ms: 55 Mbit/s) */
+    t += 1000 * ms;
+    yr_thru_got(&p, 400000, t, 40, t + 200 * ms);                  /* the next page puts it right */
+    CHECK(p.kbps < 24000);
+    t += 1000 * ms;
+    yr_thru_got(&p, 625000 + P, t, 40, t + 290 * ms);
+    CHECK_EQ(p.kbps, 20000u);
+    /* the shortest trip has a packet of its own in it: a frame of 1.6 KB, 8.5 ms of a path of 1.5 Mbit/s and 2.1 of them known
+     * already, does not make 1.9 or 2.6 of it (it did, and the scroll there stood in a queue) */
+    yr_thru n = { 0 };
+    uint32_t top = 0;
+    for (int i = 0; i < 400; i++) {
+        uint32_t bytes = i == 0 ? 60000 : i % 3 == 0 ? 400 : i % 3 == 1 ? 1600 : 2600;
+        t += i == 1 ? 1000 * ms : 33 * ms;
+        yr_thru_got(&n, bytes, t, 45, t + 42 * ms + bytes * 8000ull / 1500u);
+        if (i && n.kbps > top) top = n.kbps;
+    }
+    CHECK(top <= 1600);
+    /* a scroll without a gap for 3 s at 10 Mbit/s, each behind 300 ms of the ones before it: measured by the run */
+    yr_thru s = { 0 };
+    uint64_t at = t;
+    for (int i = 0; i < 190; i++) { at += 16 * ms; yr_thru_got(&s, 20000, at - 340 * ms, 40, at); }
+    CHECK(s.kbps >= 9900 && s.kbps <= 10800);
+    /* a connection's start, the round trip known the handshake's for a while, 200 ms of 42: never far over the path (7, 1.5
+     * and 40 Mbit/s), and right a second later. A key frame, a scroll of 4 KB a picture, 60 KB in it now and then */
+    static const uint32_t PATH[] = { 7000, 1500, 40000 };
+    for (int j = 0; j < 3; j++) {
+        yr_thru f = { 0 };
+        uint64_t from = t += 100000 * ms, busy = t;
+        uint32_t most = 0;
+        for (int i = 0; i < 90; i++) {
+            uint32_t bytes = i == 0 ? 75000 : i % 20 == 19 ? 60000 : PATH[j] < 2000 ? 1000 : 4000;
+            uint64_t sent = from + (uint64_t)i * 16667u;
+            busy = (busy > sent ? busy : sent) + bytes * 8000ull / PATH[j];
+            yr_thru_got(&f, bytes, sent, busy - from < 300 * ms ? 200 : 42, busy + 42 * ms);
+            if (f.kbps > most) most = f.kbps;
+        }
+        CHECK(most <= PATH[j] * 5 / 4);
+        CHECK(f.kbps >= PATH[j] * 4 / 5);
+    }
+    /* a still screen's round trips are long: the frames' own are the shorter ones */
+    yr_thru q = { 0 };
+    for (int i = 0; i < 5; i++) { t += 100 * ms; yr_thru_got(&q, 1000, t, 80, t + 42 * ms); }
+    t += 100 * ms;
+    yr_thru_got(&q, 100000 + P, t, 80, t + 442 * ms);
+    CHECK_EQ(q.kbps, 2000u);
+}
+
+/* a new page small at first, then finer by what the path takes */
+void test_policy_floor(void) {
+    uint32_t px = 3298 * 1854, most = 560u << 10;
+    uint64_t t = 1000;
+    yr_floor f = { 0 };
+    CHECK_EQ(yr_floor_next(&f, t++, 0, 20000, 0, px, most, false), 0);    /* nothing new: none */
+    CHECK(!yr_floor_page(&f, t));
+    CHECK_EQ(yr_floor_next(&f, t++, 100, 60000, 0, px, 4u << 20, false), 0);   /* a fast path: the whole page goes in time */
+    CHECK(yr_floor_page(&f, t - 1));                                /* ... and it is one all the same */
+    CHECK_EQ(yr_floor_next(&f, t++, 100, 200000, 0, px, 500u << 10, false), 18);   /* ... unless no frame may be so large */
+    CHECK_EQ(yr_floor_next(&f, t++, 100, 20000, 0, px, most, false), 30);
+    CHECK_EQ(yr_floor_next(&f, t++, 100, 20000, 40, px, most, false), 36); /* something is on its way there */
+    CHECK_EQ(yr_floor_next(&f, t++, 100, 12000, 0, px, most, false), 36);
+    CHECK_EQ(yr_floor_next(&f, t++, 100, 1500, 0, px, most, false), YR_FLOOR_WORST);
+    CHECK_EQ(yr_floor_next(&f, t++, 13, 5000, 0, px, most, false), 20);    /* a window opened */
+    CHECK_EQ(yr_floor_next(&f, t++, YR_PAGE_KEY, 20000, 0, px, most, false), 36);  /* a key frame of the page that had 30 */
+    CHECK_EQ(yr_floor_next(&f, t++, 100, 20000, 0, 1280 * 720, most, false), 0);   /* a small picture */
+
+    /* the page of the measurements over 12 Mbit/s: 142 KB at 36, then its cost told again and again until it is sharp */
+    f = (yr_floor){ 0 };
+    CHECK_EQ(yr_floor_next(&f, t, 100, 12000, 0, px, most, false), 36);
+    CHECK_EQ(yr_floor_next(&f, t + 1, 0, 12000, 0, px, most, false), 36);  /* not out yet: as it is */
+    yr_floor_out(&f, t - 1, 900, px, true);                         /* one of before the page */
+    CHECK(yr_floor_page(&f, t) && yr_floor_page(&f, t + 1));
+    yr_floor_out(&f, t, 142000, px, true);
+    CHECK(!yr_floor_page(&f, t + 1));
+    CHECK_EQ(yr_floor_next(&f, t + 2, 0, 12000, 40, px, most, false), 36); /* the path is busy: as it is */
+    int n = 0, was = 36;
+    uint32_t sent = 0;
+    for (t += 3; yr_floor_on(&f) && n < 40; t++, n++) {
+        int qp = yr_floor_next(&f, t, 0, 12000, 10, px, most, false);
+        CHECK(qp < was && (!qp || was - qp <= YR_FLOOR_STEP));
+        uint32_t b = 0;
+        for (int q = was; q > (qp ? qp : YR_FLOOR_NONE); q--) b += 11000 + (uint32_t)(36 - q) * 600;   /* (34 KB for 36 to 33, 56 for 21 to 18) */
+        CHECK(b <= 12000u * YR_FINER_MS / 8u * 5u / 4u);
+        sent += b;
+        yr_floor_out(&f, t, b, px, true);
+        was = qp;
+    }
+    CHECK(!f.qp && n <= 14);
+    CHECK(sent > 300000 && sent < 450000);
+
+    /* photographs: their grain costs ten times as much a QP from about 24 on. Small steps there, so none is far over what goes
+     * in its time, and no finer where no eye sees it: the floor stays until the next page */
+    f = (yr_floor){ 0 };
+    CHECK_EQ(yr_floor_next(&f, ++t, 100, 15000, 0, px, most, false), 36);
+    yr_floor_out(&f, t, 60000, px, true);
+    CHECK_EQ(f.dense, 0u);                                          /* (a third of a page of text: not one) */
+    for (was = 36, n = 0; yr_floor_on(&f) && n < 40; n++) {
+        int qp = yr_floor_next(&f, ++t, 0, 15000, 0, px, most, false);
+        uint32_t b = 0;
+        for (int q = was; q > (qp ? qp : YR_FLOOR_NONE); q--) b += q > 28 ? 5000 : q > 24 ? 14000 : q > 22 ? 57000 : 150000;
+        CHECK(b <= 160000);
+        yr_floor_out(&f, t, b, px, true);
+        was = qp;
+    }
+    CHECK(f.done && f.qp >= 18 && f.qp <= YR_FLOOR_FINE && n <= 12);
+    was = f.qp;
+    CHECK_EQ(yr_floor_next(&f, ++t, 0, 90000, 0, px, most, false), was);   /* (also on a faster path) */
+    /* nobody does anything: finer after all, by one at a time, down to where the encoder stops by itself */
+    CHECK_EQ(yr_floor_next(&f, t + 100000, 0, 15000, 0, px, most, true), was);   /* (too soon) */
+    for (n = 0; f.qp && n < 20; n++, was--) {
+        t += YR_FLOOR_REST_US;
+        CHECK_EQ(yr_floor_next(&f, t, 0, 15000, 0, px, most, false), was);
+        CHECK_EQ(yr_floor_next(&f, t, 0, 5000, 0, px, most, true), was);         /* (a narrow path: 240 ms a step) */
+        int qp = yr_floor_next(&f, t, 0, 15000, 0, px, most, true);
+        CHECK_EQ(qp, was - 1 > YR_FLOOR_NONE ? was - 1 : 0);
+        CHECK_EQ(yr_floor_next(&f, t + YR_FLOOR_REST_US, 0, 15000, 0, px, most, true), qp);   /* (not out yet) */
+        yr_floor_out(&f, t, 250000, px, true);
+    }
+    CHECK(!f.qp);
+    CHECK_EQ(yr_floor_next(&f, t += YR_FLOOR_REST_US, 0, 5000, 0, px, most, true), 0);
+    CHECK(yr_floor_next(&f, ++t, 100, 15000, 0, px, most, false) == 36 && yr_floor_on(&f));
+
+    /* a step's frame was too large to send: the same picture again, and that step not taken; the next page takes it */
+    for (int page = 0; page < 2; page++) {
+        for (n = 0; f.qp > 22 && n < 40; n++) {
+            yr_floor_out(&f, t, 20000, px, true);
+            yr_floor_next(&f, ++t, 0, 15000, 0, px, most, false);
+        }
+        CHECK(f.qp == 22 && yr_floor_on(&f));
+        yr_floor_out(&f, t, 600000, px, true);
+        yr_floor_cut(&f, t, false);
+        yr_floor_cut(&f, t, false);                                 /* (and one behind it, that refers to it) */
+        CHECK_EQ(yr_floor_next(&f, ++t, 100, 15000, 0, px, most, false), 36);
+        for (n = 0; yr_floor_on(&f) && n < 40; n++) {
+            yr_floor_out(&f, t, 2000, px, false);
+            yr_floor_next(&f, ++t, 0, 15000, 0, px, most, false);
+        }
+        CHECK(f.qp == 23 && f.done);
+        yr_floor_next(&f, ++t, 100, 15000, 0, px, most, false);
+    }
+    /* a page too large to send itself: coarser each time it comes back, down to the coarsest there is (noise on a display of
+     * 5120 x 2880), and from none too (photographs on a fast path) */
+    static const struct { uint32_t kbps, w, h; int qp[6]; } big[] = {
+        { 2000, 5120, 2880, { 40, 46, 51, 51, 51, 51 } }, { 90000, 5120, 2880, { 33, 39, 45, 51, 51, 51 } }, { 90000, 3298, 1854, { 0, 20, 26, 32, 38, 44 } } };
+    for (int k = 0; k < 3; k++) {
+        for (int i = 0; i < 6; i++) {
+            CHECK_EQ(yr_floor_next(&f, ++t, 100, big[k].kbps, 0, big[k].w * big[k].h, most, false), big[k].qp[i]);
+            CHECK(yr_floor_page(&f, t));
+            yr_floor_out(&f, t, 600000, big[k].w * big[k].h, false);
+            yr_floor_cut(&f, t, true);
+            yr_floor_cut(&f, t + 1, false);                         /* (one behind it) */
+        }
+        yr_floor_next(&f, ++t, 100, big[k].kbps, 0, big[k].w * big[k].h, most, false);
+        CHECK_EQ(yr_floor_next(&f, ++t, 100, big[k].kbps, 0, big[k].w * big[k].h, most, false), big[k].qp[0]);   /* another page */
+    }
+    f = (yr_floor){ 0 };
+    yr_floor_cut(&f, t, false);                                     /* (one in a scroll, no floor there: no such stop) */
+    yr_floor_next(&f, ++t, 100, 15000, 0, px, most, false);
+    CHECK_EQ(f.stop, 0);
+
+    /* a display without scaling: its text is 2.4 times as dense, and the next page knows */
+    f = (yr_floor){ 0 };
+    CHECK_EQ(yr_floor_next(&f, ++t, 100, 20000, 0, px, most, false), 30);
+    yr_floor_out(&f, t, 577000, px, true);
+    CHECK(f.dense > 230 && f.dense < 250);
+    CHECK_EQ(yr_floor_next(&f, ++t, 100, 20000, 0, px, most, false), YR_FLOOR_WORST);
+    yr_floor_out(&f, t, 5000, px, true);                            /* a scroll's first picture: says nothing of it */
+    CHECK(f.dense > 230);
+    yr_floor_next(&f, ++t, 100, 20000, 0, px, most, false);
+    yr_floor_out(&f, t, 577000, px, false);                         /* nor does a refresh */
+    CHECK(f.dense > 230 && f.dense < 250);
+    yr_floor_next(&f, ++t, YR_PAGE_KEY, 20000, 0, px, most, false);
+    yr_floor_out(&f, t, 577000, px, true);                          /* nor a key frame */
+    CHECK(f.dense > 230 && f.dense < 250);
+    yr_floor_next(&f, ++t, 100, 20000, 0, px, most, false);
+    yr_floor_out(&f, t, 100000, px, true);                          /* a page like the table's: halfway back */
+    CHECK(f.dense > 160 && f.dense < 180);
+}
+
+void test_policy_look(void) {
+    static uint8_t a[YR_LOOK_W * YR_LOOK_H], b[YR_LOOK_W * YR_LOOK_H];
+    for (int i = 0; i < YR_LOOK_W * YR_LOOK_H; i++) a[i] = b[i] = i * 7 % 100 < 14 ? 200 : 30;   /* a page of text, sampled */
+    CHECK_EQ(yr_look_area(a, b), 0);
+    b[5000] = 200 - b[5000];                                        /* a letter */
+    CHECK_EQ(yr_look_area(a, b), 0);
+    for (int i = 0; i < YR_LOOK_W * YR_LOOK_H; i++) b[i] = (i * 7 + 31) % 100 < 14 ? 200 : 30;
+    CHECK_EQ(yr_look_area(a, b), 100);                              /* another page */
+    for (int i = 0; i < YR_LOOK_W * YR_LOOK_H; i++) b[i] = (uint8_t)(a[i] + 8);
+    CHECK_EQ(yr_look_area(a, b), 0);                                /* a little lighter all over: a fade's step */
+    memcpy(b, a, sizeof b);
+    for (int y = 20; y < 50; y++) for (int x = 40; x < 80; x++) b[y * YR_LOOK_W + x] = 255;   /* a window opened */
+    int area = yr_look_area(a, b);
+    CHECK(area >= YR_LOOK_PAGE && area < 15);
+    memcpy(b, a, sizeof b);
+    for (int y = 0; y < 10; y++) for (int x = 40; x < 60; x++) b[y * YR_LOOK_W + x] = 255;    /* a menu */
+    CHECK(yr_look_area(a, b) < YR_LOOK_PAGE);
+}
+
+/* which of the changes are a new page */
+void test_policy_page(void) {
+    uint64_t ms = 1000u, t = 5000 * ms;
+    yr_look l = { 0 };
+    bool moves;
+    CHECK(yr_look_page(&l, 100, t, &moves) == 100 && !moves);       /* the first picture */
+    CHECK(!yr_look_page(&l, 0, t += 16 * ms, &moves) && !moves);
+    CHECK(!yr_look_page(&l, 2, t += 100 * ms, &moves) && !moves);   /* a menu */
+    CHECK_EQ(yr_look_page(&l, 60, t += 16 * ms, &moves), 60);       /* a scroll begins ... */
+    for (int i = 0; i < 100; i++) CHECK(!yr_look_page(&l, (uint8_t)(50 + i % 20), t += 16 * ms, &moves) && moves);   /* ... goes on ... */
+    CHECK(!yr_look_page(&l, 0, t += 16 * ms, &moves) && !moves);    /* ... and stands a moment */
+    CHECK(!yr_look_page(&l, 55, t += 30 * ms, &moves) && moves);
+    CHECK_EQ(yr_look_page(&l, 55, t += 100 * ms, &moves), 55);
+    /* a video in a corner after it: another page is seen once the scroll is forgotten, and a cut in a video over it all */
+    for (int i = 0; i < 40; i++) CHECK(!yr_look_page(&l, 12, t += 33 * ms, &moves) && moves);
+    CHECK(yr_look_page(&l, 85, t += 33 * ms, &moves) == 85 && moves);
+    CHECK(!yr_look_page(&l, 12, t += 33 * ms, &moves) && moves);
+    for (int i = 0; i < 40; i++) CHECK(!yr_look_page(&l, 45, t += 33 * ms, &moves));
+    CHECK(yr_look_page(&l, 100, t += 33 * ms, &moves) == 100);
+}
+
+/* frames that are not worth sending: the picture again, coarser, is there sooner */
+void test_policy_floor_over(void) {
+    uint32_t px = 3298 * 1854;
+    yr_floor f = { 0 };
+    CHECK(yr_floor_over(&f, 1069312, 12000, px));                   /* the scroll that ended on a page of photographs */
+    CHECK(yr_floor_over(&f, 420000, 12000, px));
+    CHECK(!yr_floor_over(&f, 360000, 12000, px));                   /* (240 ms) */
+    CHECK(!yr_floor_over(&f, 560000, 20000, px));                   /* a fast path */
+    CHECK(!yr_floor_over(&f, 100000, 1500, px));                    /* a narrow one: the whole page at 40 is as much */
+    CHECK(yr_floor_over(&f, 210000, 1500, px));
+    f.dense = 240;                                                  /* (no scaling there: 235 KB at 40) */
+    CHECK(!yr_floor_over(&f, 420000, 1500, px));
+    CHECK(yr_floor_over(&f, 480000, 1500, px));
+    f.dense = 0;
+    f.qp = YR_FLOOR_WORST;                                          /* as coarse as it gets already */
+    CHECK(!yr_floor_over(&f, 1069312, 12000, px));
 }
 
 void test_policy_stall(void) {
@@ -282,13 +573,16 @@ void test_policy_ltr(void) {
     CHECK(p.mode == YR_ENC_NORMAL && !p.mark);
     yr_ltr_encoded(&l, 1, &p, t + 16000);
     /* a loss before any ack: nothing to reference, a key frame */
+    CHECK(!yr_ltr_refreshes(&l));
     yr_ltr_lost(&l, t + 20000);
     p = yr_ltr_plan(&l, t + 33000);
     CHECK(p.mode == YR_ENC_KEY);
     yr_ltr_encoded(&l, 2, &p, t + 33000);
     uint32_t tok2 = p.mark_token;
     CHECK(tok2 != tok0);
+    CHECK(!yr_ltr_refreshes(&l));
     yr_ltr_acked(&l, tok2);
+    CHECK(yr_ltr_refreshes(&l));
     /* a loss now: reference the acked one */
     yr_ltr_lost(&l, t + 500000);
     p = yr_ltr_plan(&l, t + 510000);
@@ -313,11 +607,23 @@ void test_policy_ltr(void) {
     p = yr_ltr_plan(&l, t + 2610000); yr_ltr_encoded(&l, 7, &p, t + 2610000);
     yr_ltr_lost(&l, t + 2900000);
     p = yr_ltr_plan(&l, t + 2910000);
-    CHECK(p.mode == YR_ENC_KEY);
+    CHECK(p.mode == YR_ENC_KEY && !yr_ltr_refreshes(&l));
     yr_ltr_encoded(&l, 8, &p, t + 2910000);
+    CHECK(!yr_ltr_refreshes(&l));                               /* (the ones the viewer has are older than the key frame) */
+    yr_ltr_acked(&l, p.mark_token);
+    CHECK(yr_ltr_refreshes(&l));
     /* an ack of the recovery frame resets the count */
     yr_ltr_frame_acked(&l, 8);
     CHECK_EQ(l.fails, 0);
+    /* a frame not sent at all: the next one is a refresh, however lately there was one, and that is no failure */
+    yr_ltr_unsent(&l, t + 2920000);
+    p = yr_ltr_plan(&l, t + 2930000);
+    CHECK(p.mode == YR_ENC_REF_LTR);
+    yr_ltr_encoded(&l, 9, &p, t + 2930000);
+    yr_ltr_unsent(&l, t + 2940000);
+    p = yr_ltr_plan(&l, t + 2950000);
+    CHECK(p.mode == YR_ENC_REF_LTR && l.fails == 0);
+    yr_ltr_encoded(&l, 9, &p, t + 2950000);
     /* no LTR support: every recovery is a key frame */
     yr_ltr n;
     yr_ltr_init(&n, false);
@@ -325,7 +631,12 @@ void test_policy_ltr(void) {
     CHECK(p.mode == YR_ENC_KEY && !p.mark);
     yr_ltr_encoded(&n, 0, &p, t);
     yr_ltr_lost(&n, t + 300000);
-    CHECK(yr_ltr_plan(&n, t + 310000).mode == YR_ENC_KEY);
+    p = yr_ltr_plan(&n, t + 310000);
+    CHECK(p.mode == YR_ENC_KEY);
+    yr_ltr_encoded(&n, 1, &p, t + 310000);
+    CHECK(!yr_ltr_refreshes(&n));
+    yr_ltr_unsent(&n, t + 320000);
+    CHECK(yr_ltr_plan(&n, t + 330000).mode == YR_ENC_KEY);
 }
 
 void test_policy_vstate(void) {
