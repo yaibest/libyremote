@@ -149,6 +149,8 @@ typedef struct conn {
     bool finer;                     /* its still picture comes again next, to be made sharper (more_wanted) */
     bool anew;                      /* its encoder begins its rate control anew with each rate given (yr_venc_rate_anew) ... */
     uint32_t enc_kbps;              /* ... the last one ... */
+    uint64_t enc_kbps_t;            /* ... from this picture on ... */
+    uint32_t fits_kbps;             /* ... no more than this: at more its frames were too large to send (yr_rate_fits); 0 not known ... */
     uint64_t anew_t;                /* ... given for this picture, a still one again ... */
     bool anew_done;                 /* ... which got nothing from it: on without, until the picture changes */
     yr_thru thru;                   /* how fast the path takes its frames (path_kbps) */
@@ -375,7 +377,11 @@ static bool big_behind(conn *c, uint64_t now);
 static bool sharp(const conn *c) { return c->sharp_n >= (yr_venc_drops() ? YR_SHARP_FRAMES : YR_SHARP_KEPT); }
 
 /* what its encoder is asked for of the rate it may use (the engine's lock) */
-static uint32_t enc_rate(const conn *c) { return c->anew ? yr_rate_kept(c->kbps) : c->kbps; }
+static uint32_t enc_rate(const conn *c) {
+    if (!c->anew) return c->kbps;
+    uint32_t k = yr_rate_kept(c->kbps);
+    return c->fits_kbps && k > c->fits_kbps ? c->fits_kbps : k;
+}
 
 /* what the path takes of the frames, kbit/s: as fast as the last ones went, or libnpf's bottleneck where that is more;
  * nothing known yet, what the encoder is asked for; in a congestion no more than may be used (the engine's lock) */
@@ -456,9 +462,11 @@ static void enc_out(void *u, const yr_venc_out *o) {
         c->busy++;
         c->cut = true;
         yr_floor_cut(&c->floor, o->t_capture, page);
-        if ((o->key || o->refresh) && c->cuts < CUTS_MAX) c->cuts++;
+        if (!c->anew) { if ((o->key || o->refresh) && c->cuts < CUTS_MAX) c->cuts++; }
+        else if (o->t_capture >= c->enc_kbps_t) c->fits_kbps = yr_rate_fits(c->enc_kbps);   /* (not one of the rate before) */
     } else if (o->key || o->refresh) { c->cut = false; c->cuts = 0; }
     bool cut = c->cut;
+    uint32_t at = c->enc_kbps;
     if (cut) yr_ltr_unsent(&c->ltr, now);   /* (asked for again with each: the encoder may have given that picture up) */
     /* (a key frame and a new page whatever the rate: at the start that is a guess, 3000 kbit/s for a path of 1500; and in
      * 原画 it was 35 Mbit/s on any path, so a new page of 600 KB was given up half sent on one of 8, again and again) */
@@ -466,8 +474,8 @@ static void enc_out(void *u, const yr_venc_out *o) {
     bool keep = big || big_behind(c, now);
     uv_mutex_unlock(&h->lock);
     if (too_large && !told)
-        fprintf(stderr, "yremote host: a frame of %zu bytes (%ux%u, QP from %d on) is too large to send on a path of %u kbit/s: a smaller one next\n",
-                o->len, c->w, c->h, floor, path);
+        fprintf(stderr, "yremote host: a frame of %zu bytes (%ux%u, QP from %d on) is too large to send on a path of %u kbit/s, the encoder at %u: a smaller one next\n",
+                o->len, c->w, c->h, floor, path, at);
     if (cut || !media) return;
     memcpy(c->out + hl, o->data, o->len);
     if (getenv("YREMOTE_LAB_FRAME_LOG") && o->len > (size_t)atoi(getenv("YREMOTE_LAB_FRAME_LOG")))   /* (the lab: frames past N bytes) */
@@ -692,8 +700,9 @@ static void on_picture(void *u, void *image, uint64_t t_capture) {
         uint32_t kbps = enc_rate(c), cap = c->frame_cap, odd = rush && kbps < RUSH_KBPS ? RUSH_KBPS : 0;
         if (c->cuts && !c->floors) odd = kbps >> c->cuts;
         if (odd) kbps = odd;
+        if (c->anew && c->cut && kbps < c->enc_kbps) fresh = true;
         if (odd != c->odd_kbps) fresh = true;   /* (its own: no other thread writes it while there is an encoder) */
-        if (fresh) c->enc_kbps = kbps;
+        if (fresh) { c->enc_kbps = kbps; c->enc_kbps_t = t; }
         uint16_t fps = c->fps;
         uv_mutex_unlock(&h->lock);
         uv_mutex_lock(&c->enc_lock);
@@ -919,6 +928,8 @@ static bool conn_encoder(yr_host *h, conn *c, char *err, size_t cap) {
     c->anew_t = 0;
     c->anew_done = false;
     c->enc_kbps = start;
+    c->enc_kbps_t = 0;
+    c->fits_kbps = 0;
     c->floors = floors;
     c->enc_floor = 0;
     c->odd_kbps = 0;

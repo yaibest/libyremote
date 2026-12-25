@@ -126,6 +126,11 @@ bool yr_fit_tick(yr_fit *f, uint32_t full, uint32_t kbps, bool limited, uint64_t
  * scroll one frame is up to 0.3 s of its rate: of what the path takes it is asked for half. A page scrolled at 10 Mbit/s: 95 %
  * of the frames there within 46 to 60 ms, 90 to 100 with two thirds; new pages sharp as soon (docs/lab.md, 2026-12-25) */
 static inline uint32_t yr_rate_kept(uint32_t kbps) { return kbps / 2; }
+/* ... and where a frame came out too large to send (that new one of a photograph: 764 KB at 13 Mbit/s, 830 at
+ * 40; YR_FRAME_SEND_MAX is 560), from then on no more than this. Not only until a smaller one went: back at the
+ * rate it had it makes that same large one again, and so on for as long as the screen is still (docs/lab.md, 2026-12-25) */
+#define YR_RATE_FITS_MIN 1000u
+static inline uint32_t yr_rate_fits(uint32_t had) { return had / 2 > YR_RATE_FITS_MIN ? had / 2 : YR_RATE_FITS_MIN; }
 /* Is that rate worth giving to it while the picture moves? In a scroll at 4.5 Mbit/s the frame after one is 40 to 84 KB, 70 to
  * 150 ms of the path, the others 2 to 8. A third less than it has, or twice as much; a still picture brings any (more_wanted) */
 static inline bool yr_rate_far(uint32_t has, uint32_t want) {

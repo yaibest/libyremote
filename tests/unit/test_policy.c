@@ -87,6 +87,10 @@ void test_policy_rate(void) {
     CHECK_EQ(yr_rate_kept(9000), 4500);
     CHECK(!yr_rate_far(4500, 4500) && !yr_rate_far(4500, 3001) && yr_rate_far(4500, 3000));
     CHECK(!yr_rate_far(4500, 8999) && yr_rate_far(4500, 9000));
+    /* a frame of it too large to send: half the rate from then on, down to a floor and there it stays */
+    CHECK_EQ(yr_rate_fits(13342), 6671);
+    CHECK_EQ(yr_rate_fits(1500), YR_RATE_FITS_MIN);
+    CHECK_EQ(yr_rate_fits(YR_RATE_FITS_MIN), YR_RATE_FITS_MIN);
 }
 
 /* the QP cap follows what the rate carries (docs/lab.md, 2026-12-23: the rates where each cap broke and held) */
