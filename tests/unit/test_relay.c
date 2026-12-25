@@ -6,6 +6,7 @@
 #include "yremote/os/files.h"
 #include "yremote/os/ipc.h"
 #include "yremote/os/time.h"
+#include "yremote/proto/caps.h"
 #include "yremote/proto/npipe.h"
 #include "yremote/session/node_relay.h"
 #include "yremote/session/records.h"
@@ -217,6 +218,17 @@ void test_relay_viewers(void) {
         rc = yr_node_pipe_host(win, YR_NP_HOST_CLEAR, 0, 0, NULL, NULL);
         CHECK_EQ(yr_records_count(rec), rc == 0 ? 0 : 1);
         CHECK(yr_node_pipe_host(agent, YR_NP_HOST_WHO, 0, 0, NULL, NULL) != 0);
+        /* the settings changed while both are attached: both have the new ones, a window never the password */
+        yr_access_conf ac = { .has_password = true, .owner_free = true, .tools = YR_PERM_FS, .fwd_lan = false }, got;
+        memset(ac.pw_key, 7, sizeof ac.pw_key);
+        CHECK(yr_node_pipe_conf(win, &got) && !got.tools && !got.owner_free);
+        yr_relay_set_conf(r, &ac);
+        ac.tools |= YR_PERM_TERM | YR_PERM_FWD;
+        ac.fwd_lan = true;
+        yr_relay_set_conf(r, &ac);
+        yr_sleep_us(200000);
+        CHECK(yr_node_pipe_conf(win, &got) && got.tools == ac.tools && got.fwd_lan && got.owner_free && !got.has_password && !got.pw_key[0]);
+        CHECK(yr_node_pipe_conf(agent, &got) && got.tools == ac.tools && got.fwd_lan && got.has_password && got.pw_key[0] == 7);
         yr_node_close(agent);   /* (gone: nobody is here any more) */
         agent = NULL;
         yr_sleep_us(200000);

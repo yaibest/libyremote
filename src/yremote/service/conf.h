@@ -37,6 +37,12 @@ void yr_conf_access_load(const char *dir, yr_access_conf *a, bool *pw_old);
 bool yr_conf_rekey_ask(const char *dir);
 bool yr_conf_rekey_take(const char *dir);
 
+/* who may come in was changed (password, owner-no-password, tools): the service running on dir reads it again and tells the
+ * session process and the windows (a mark in dir, as rekey's), without starting again. Waits up to ms for it to have
+ * been read: false when nobody did (the service is not running, or an older one: the caller restarts it) */
+bool yr_conf_reread(const char *dir, int ms);
+bool yr_conf_reread_take(const char *dir);   /* the service's: asked? (the mark gone first, then it reads) */
+
 /* the access password: a new salt, its key into <dir>/access (written aside, renamed), and into c when given */
 bool yr_conf_set_password(const char *dir, const char *pw, size_t len, yr_conf *c);
 

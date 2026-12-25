@@ -151,7 +151,10 @@ int yr_agent_run_as(const char *dir, const char *pipe, yr_source *src, int mode)
     G.node = yr_host_node(h);
     yr_access_conf ac;
     if (yr_node_pipe_conf(yr_host_node(h), &ac)) yr_host_set_access(h, &ac);   /* (the service's) */
-    else if (!readable) fprintf(stderr, "yremote agent: no settings from the service, none readable: unattended refused\n");
+    else {
+        ac = c.acc;
+        if (!readable) fprintf(stderr, "yremote agent: no settings from the service, none readable: unattended refused\n");
+    }
     yr_node_pipe_release(yr_host_node(h));
     int64_t seen = yr_clip_count(), ours = seen;
     int kind = -1;
@@ -161,6 +164,18 @@ int yr_agent_run_as(const char *dir, const char *pipe, yr_source *src, int mode)
     while (!yr_node_lost(yr_host_node(h)) && !yr_service_stopping()) {
         yr_mark_pump(100);
         uint64_t tnow = yr_now_us();
+        yr_access_conf na;
+        if (yr_node_pipe_conf(yr_host_node(h), &na)) {   /* (the service read its settings again) */
+            if (na.has_password != ac.has_password || na.owner_free != ac.owner_free || memcmp(na.pw_salt, ac.pw_salt, sizeof ac.pw_salt) ||
+                memcmp(na.pw_key, ac.pw_key, sizeof ac.pw_key)) { exit_code = YR_AGENT_AGAIN; break; }
+            if (na.tools != ac.tools || na.fwd_lan != ac.fwd_lan) {
+                yr_host_set_access(h, &na);
+                ac = na;
+                char t[YR_TOOLS_TEXT];
+                yr_tools_text(ac.tools, ac.fwd_lan, t);
+                fprintf(stderr, "yremote agent: the tools open here now: %s\n", t[0] ? t : "none");
+            }
+        }
         if (mode && tnow - desk_at >= 1000000u) {   /* (which desktop takes the input: the right kind of process for it) */
             desk_at = tnow;
             int k = yr_input_desktop_kind();

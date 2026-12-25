@@ -27,7 +27,8 @@ void yr_relay_attach(yr_relay *r, yr_ipc *p);
 bool yr_relay_attach_ui(yr_relay *r, yr_ipc *p);
 /* waits up to ms for the session process attached to go away: true when none is attached */
 bool yr_relay_wait_detached(yr_relay *r, int ms);
-/* the access password settings each session process is sent first (it may not read the service's folder) */
+/* the access password settings each session process is sent first (it may not read the service's folder);
+ * changed later: told to everyone attached now too */
 void yr_relay_set_conf(yr_relay *r, const yr_access_conf *c);
 /* where what the session process records is kept, and read from by the windows; the caller's, longer than r. NULL: nowhere */
 void yr_relay_set_records(yr_relay *r, yr_records *rec);

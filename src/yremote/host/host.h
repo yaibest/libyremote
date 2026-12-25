@@ -161,7 +161,8 @@ void yr_host_revoke(yr_host *h, int slot, unsigned perms);
 unsigned yr_host_tools(void);
 /* a file to the first viewer with files granted: 0 when there is none (or no user's process yet) */
 uint32_t yr_host_send_file(yr_host *h, const char *path);
-/* the access password changed (or came late: a session process gets it from the service) */
+/* the access password or the tools changed (or came late: a session process gets them from the service). A tool closed
+ * is taken from the viewers here now too; the rest holds from the next connection on */
 void yr_host_set_access(yr_host *h, const yr_access_conf *c);
 /* the reason the viewers are told when the host closes (YR_BYE_UPDATE: they come back; default YR_BYE_HOST) */
 void yr_host_set_bye(yr_host *h, int reason);

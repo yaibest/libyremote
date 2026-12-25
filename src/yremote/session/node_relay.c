@@ -75,6 +75,7 @@ struct yr_relay {
     chan chans[CHANS];
     bool closing;
     yr_access_conf acc;
+    uv_mutex_t conflock;           /* one YR_NP_EV_CONF at a time, taken before lock: the last one sent is the newest */
     yr_records *rec;
     char who[YR_WHO_JSON + 1];     /* the viewers as the session process last told */
     size_t nwho;
@@ -802,7 +803,21 @@ static void reap(yr_relay *r, int ci) {
     uv_mutex_unlock(&r->lock);
 }
 
+/* the settings to a client (under conflock): the session process gets the access password; a window only what its page
+ * shows. Nobody there: nothing */
+static void conf_tell(yr_relay *r, int ci) {
+    uv_mutex_lock(&r->lock);
+    yr_access_conf ac = r->acc;
+    uv_mutex_unlock(&r->lock);
+    uint8_t pw[48];
+    memcpy(pw, ac.pw_salt, 16);
+    memcpy(pw + 16, ac.pw_key, 32);
+    bool full = ci == AGENT && ac.has_password;
+    ev_to(r, ci, YR_NP_EV_CONF, ac.owner_free, 1, ac.tools, ac.fwd_lan, full, 0, full ? pw : NULL, full ? sizeof pw : 0);
+}
+
 static void start(yr_relay *r, int ci, yr_ipc *p) {
+    uv_mutex_lock(&r->conflock);   /* (a change told meanwhile would come before the first one) */
     uv_mutex_lock(&r->lock);
     client *c = &r->c[ci];
     uint32_t gen = c->gen;   /* (kept over the reset: a late reply to the one before must not match) */
@@ -814,15 +829,9 @@ static void start(yr_relay *r, int ci, yr_ipc *p) {
     uv_cond_init(&c->wcv);
     r->args[ci].r = r;
     r->args[ci].ci = ci;
-    yr_access_conf ac = r->acc;
-    uint8_t pw[48];
-    memcpy(pw, ac.pw_salt, 16);
-    memcpy(pw + 16, ac.pw_key, 32);
     uv_mutex_unlock(&r->lock);
-    /* (first: the session process gets the access password; a window only that the service is there) */
-    if (ci == AGENT) ev_to(r, AGENT, YR_NP_EV_CONF, ac.owner_free, 1, ac.tools, ac.fwd_lan, ac.has_password, 0, ac.has_password ? pw : NULL,
-                           ac.has_password ? sizeof pw : 0);
-    else ev_to(r, ci, YR_NP_EV_CONF, ac.owner_free, 1, ac.tools, ac.fwd_lan, 0, 0, NULL, 0);   /* (what the page shows) */
+    conf_tell(r, ci);   /* (first) */
+    uv_mutex_unlock(&r->conflock);
     uv_thread_create(&c->writer, writer_run, &r->args[ci]);
     uv_thread_create(&c->reader, reader_run, &r->args[ci]);
 }
@@ -863,6 +872,7 @@ bool yr_relay_wait_detached(yr_relay *r, int ms) {
 yr_relay *yr_relay_open(const yr_node_cfg *c, char *err, size_t errcap) {
     yr_relay *r = yb_calloc(1, sizeof *r);
     uv_mutex_init(&r->lock);
+    uv_mutex_init(&r->conflock);
     uv_cond_init(&r->dcv);
     static const yr_node_hooks hooks = { h_session, h_request, h_answered, h_channel_open, h_channel_data, h_channel_writable,
                                          h_channel_closed, h_media_open, h_media_frame, h_media_closed, h_service_end };
@@ -874,6 +884,7 @@ yr_relay *yr_relay_open(const yr_node_cfg *c, char *err, size_t errcap) {
     r->node = yr_node_open(&nc, err, errcap);
     if (!r->node) {
         uv_cond_destroy(&r->dcv);
+        uv_mutex_destroy(&r->conflock);
         uv_mutex_destroy(&r->lock);
         free(r);
         return NULL;
@@ -882,9 +893,12 @@ yr_relay *yr_relay_open(const yr_node_cfg *c, char *err, size_t errcap) {
 }
 
 void yr_relay_set_conf(yr_relay *r, const yr_access_conf *c) {
+    uv_mutex_lock(&r->conflock);
     uv_mutex_lock(&r->lock);
     r->acc = *c;
     uv_mutex_unlock(&r->lock);
+    for (int i = 0; i <= YR_RELAY_CLIENTS; i++) conf_tell(r, i);
+    uv_mutex_unlock(&r->conflock);
 }
 
 void yr_relay_set_records(yr_relay *r, yr_records *rec) { r->rec = rec; }   /* (before anyone is attached) */
@@ -925,6 +939,7 @@ void yr_relay_close(yr_relay *r) {
     uv_mutex_unlock(&r->lock);
     yr_node_close(r->node);   /* (after: no hook queues anything once the node is gone) */
     uv_cond_destroy(&r->dcv);
+    uv_mutex_destroy(&r->conflock);
     uv_mutex_destroy(&r->lock);
     free(r);
 }

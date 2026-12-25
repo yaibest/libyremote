@@ -3,6 +3,7 @@
 #include "yremote/base/yrutil.h"
 #include "yremote/os/files.h"
 #include "yremote/os/net.h"
+#include "yremote/os/time.h"
 #include "yremote/proto/caps.h"
 
 #include <stdio.h>
@@ -182,6 +183,25 @@ bool yr_conf_rekey_take(const char *dir) {
     yr_remove(k);   /* (the key first: ended between the two, the mark is still there and it is done again) */
     yr_remove(p);
     return !yr_exists(p);   /* (a mark that will not go: not for ever again) */
+}
+
+bool yr_conf_reread_take(const char *dir) {
+    char p[1100];
+    yb_snprintf(p, sizeof p, "%s/reread", dir);
+    if (!yr_exists(p)) return false;
+    yr_remove(p);
+    return !yr_exists(p);   /* (a mark that will not go: not for ever again) */
+}
+
+bool yr_conf_reread(const char *dir, int ms) {
+    char p[1100];
+    yb_snprintf(p, sizeof p, "%s/reread", dir);
+    FILE *f = yr_fopen(p, "wb");
+    if (!f) return false;
+    fclose(f);
+    for (uint64_t end = yr_now_us() + (uint64_t)ms * 1000u; yr_now_us() < end; yr_sleep_us(20000)) if (!yr_exists(p)) return true;
+    yr_remove(p);
+    return false;
 }
 
 bool yr_conf_set_password(const char *dir, const char *pw, size_t len, yr_conf *c) {

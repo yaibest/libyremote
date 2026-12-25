@@ -34,8 +34,9 @@ struct yr_source;
 int yr_agent_run(const char *dir, const char *pipe, struct yr_source *src);
 /* the session process run as the person (host.md, security-review.md): it ends with YR_AGENT_WANTS_SYSTEM when the
  * secure desktop takes the input (it cannot reach it), the SYSTEM one with YR_AGENT_WANTS_USER when the normal desktop
- * is back; the service starts the other kind */
-enum { YR_AGENT_WANTS_SYSTEM = 3, YR_AGENT_WANTS_USER = 4 };
+ * is back; the service starts the other kind. YR_AGENT_AGAIN: the access password (or whether the owner's devices need it)
+ * changed: every viewer comes in again by the new one, in a session process started at once */
+enum { YR_AGENT_WANTS_SYSTEM = 3, YR_AGENT_WANTS_USER = 4, YR_AGENT_AGAIN = 5 };
 int yr_agent_run_as(const char *dir, const char *pipe, struct yr_source *src, int mode);   /* mode: 0 plain, 1 as user, 2 SYSTEM that
                                                                                             * steps aside for a user one */
 

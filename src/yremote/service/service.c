@@ -103,6 +103,7 @@ static void slog(const char *fmt, ...) {
 static int service_once(const yr_service_opts *o) {
     if (o->system_only && yr_dir_lock_system(o->dir) != 0) { slog("cannot lock the folder %s to the system", o->dir); return 1; }
     yr_conf c;
+    (void)yr_conf_reread_take(o->dir);   /* (read just below) */
     if (!yr_conf_load(o->dir, &c)) { slog("cannot use the folder %s", o->dir); return 1; }
     uint8_t psk[32];
     yr_node_psk_from(c.key, psk);
@@ -156,13 +157,22 @@ static int service_once(const yr_service_opts *o) {
     bool again = false;
     while (!stopping()) {
         if ((again = yr_conf_rekey_take(o->dir))) { slog("a new direct key: every session ends"); break; }
+        if (yr_conf_reread_take(o->dir)) {
+            yr_conf_access_load(o->dir, &c.acc, &c.pw_old);
+            yr_relay_set_conf(relay, &c.acc);
+            char t[YR_TOOLS_TEXT];
+            yr_tools_text(c.acc.tools, c.acc.fwd_lan, t);
+            slog("who may come in, read again: %s, the owner's devices %s, tools: %s", c.acc.has_password ? "a password" : "no password",
+                 c.acc.owner_free ? "without it" : "too", t[0] ? t : "none");
+        }
         uint64_t now = yr_now_us();
         if (o->spawn_agent) {
             int code = 0;
             if (agent && yr_proc_wait(agent, 0, &code)) {
                 if (o->verbose) slog("the session process ended (code %d)", code);
-                intentional = c.agent_as_user && (code == YR_AGENT_WANTS_SYSTEM || code == YR_AGENT_WANTS_USER);
-                if (intentional) as_user = code == YR_AGENT_WANTS_USER;
+                bool other = c.agent_as_user && (code == YR_AGENT_WANTS_SYSTEM || code == YR_AGENT_WANTS_USER);
+                if (other) as_user = code == YR_AGENT_WANTS_USER;
+                intentional = other || code == YR_AGENT_AGAIN;
                 yr_proc_free(agent);
                 agent = NULL;
             }
@@ -194,7 +204,7 @@ static int service_once(const yr_service_opts *o) {
                     child_pid = agent ? yr_proc_pid(agent) : 0;
                     uv_mutex_unlock(&child_lock);
                     if (agent && o->verbose && c.agent_as_user) slog("the session process started as %s", argv[6] && !strcmp(argv[6], "--as-user") ? "the person" : "SYSTEM");
-                    if (!intentional) {   /* (a hand-over between the two kinds is not a crash) */
+                    if (!intentional) {   /* (a hand-over between the two kinds, or new settings: not a crash) */
                         starts[si] = now;
                         si = (si + 1) % RESTARTS;
                     }

@@ -1653,6 +1653,7 @@ static void decide_run(void *arg) {
     }
     uv_mutex_lock(&h->lock);
     c->hello = hello;
+    grant &= yr_access_max(way, &h->cfg.access, h->cfg.login);   /* (a tool closed since it was reckoned: yr_host_set_access) */
     c->grant = grant;
     c->no_pic = tools;
     c->codec = tools ? 0 : ec[pick].codec;
@@ -2928,11 +2929,17 @@ void yr_host_clip(yr_host *h, const char *text, size_t len) {
     free(buf);
 }
 
+static int handle_of(yr_host *h, int i);
+static void take_back(yr_host *h, int slot, unsigned perms, bool noted);
 void yr_host_set_access(yr_host *h, const yr_access_conf *c) {
+    int slots[YR_HOST_CONNS], n = 0;
     uv_mutex_lock(&h->lock);
+    unsigned shut = h->cfg.access.tools & ~c->tools & YR_PERM_TOOLS;
     h->cfg.access = *c;
+    for (int i = 0; shut && i < YR_HOST_CONNS; i++) if (h->conns[i].live && (h->conns[i].grant & shut)) slots[n++] = handle_of(h, i);
     uv_mutex_unlock(&h->lock);
     user_lan(h);
+    for (int i = 0; i < n; i++) take_back(h, slots[i], shut, false);   /* (closed for everyone, now) */
 }
 
 void yr_host_set_bye(yr_host *h, int reason) {
@@ -3043,8 +3050,8 @@ void yr_host_drop(yr_host *h, int slot) {
     uv_mutex_unlock(&h->lock);
 }
 
-void yr_host_revoke(yr_host *h, int slot, unsigned perms) {
-    if (perms & YR_PERM_VIEW) { yr_host_drop(h, slot); return; }
+/* noted: the device does not get them back by coming again (taken_note) */
+static void take_back(yr_host *h, int slot, unsigned perms, bool noted) {
     uint32_t chan = 0, moves = 0, audio = 0, tools[TOOLS] = { 0 };
     uint16_t uid = 0;
     bool told = false;
@@ -3053,7 +3060,7 @@ void yr_host_revoke(yr_host *h, int slot, unsigned perms) {
     unsigned gone = c ? c->grant & perms : 0, now = 0;
     if (gone) {
         now = c->grant &= ~gone;
-        taken_note(h, c->dev, gone, yr_now_us());
+        if (noted) taken_note(h, c->dev, gone, yr_now_us());
         chan = c->chan;
         uid = c->uid;
         told = c->told;
@@ -3085,6 +3092,11 @@ void yr_host_revoke(yr_host *h, int slot, unsigned perms) {
     yr_rec e = { .kind = YR_REC_TAKEN, .perms = gone, .left = now };
     record_of(h, uid, &e);
     fprintf(stderr, "yremote host: taken back %#x, %#x left\n", gone, now);
+}
+
+void yr_host_revoke(yr_host *h, int slot, unsigned perms) {
+    if (perms & YR_PERM_VIEW) yr_host_drop(h, slot);
+    else take_back(h, slot, perms, true);
 }
 
 unsigned yr_host_tools(void) {
