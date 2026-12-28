@@ -6,6 +6,7 @@
 #ifndef YR_VIEWER_PHONE_H
 #define YR_VIEWER_PHONE_H
 
+#include "yremote/proto/keymap.h"
 #include "yremote/viewer/touch.h"
 #include "yremote/viewer/viewer.h"
 
