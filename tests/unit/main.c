@@ -78,6 +78,9 @@ int unit_failures, unit_checks;
     X(viewer_touch_buttons) \
     X(viewer_touch_mouse) \
     X(viewer_touch_fill)  \
+    X(viewer_touch_pan)   \
+    X(viewer_keypad)      \
+    X(viewer_shortcuts)   \
     X(proto_keys_phone)   \
     X(dmodes_fit)         \
     X(viewer_phone_keys)  \

@@ -2,15 +2,20 @@
  * (docs/design/mobile.md "触控"). One copy for iOS and Android, so both feel the same. Pure: no system calls, the times
  * are given; one thread (the interface's).
  *
- *                       YR_TOUCH_PAD (a phone)                  YR_TOUCH_DIRECT (a tablet)
- *   one finger moves    the pointer, by as much                 drags with the left button from where it went down
+ *                       YR_TOUCH_PAD                            YR_TOUCH_DIRECT
+ *   one finger moves    the pointer, by as much                 the picture here (it runs on when flicked)
  *   a tap               a click where the pointer is            a click there
- *   a tap, then a       drags with the left button              (a second click)
+ *   a tap, then a       drags with the left button              (the picture)
  *     finger that moves
- *   held still          the left button held: moves drag        a right click there
- *   two fingers         scroll (it runs on when flicked); apart or together: the picture here larger or smaller
+ *   held still          the left button held: moves drag        moves drag from there; lifted without: a right click there
+ *   two fingers         scroll (it runs on when flicked); apart or together: the picture here larger or smaller, and
+ *                       where they take it
  *   two fingers tap     a right click
  *   three fingers tap   YR_TS_KEYS: the keyboard shown or hidden
+ *
+ * With both on the glass (yr_touch_split: a pad drawn under the picture) the first finger's place says which: on the picture
+ * _DIRECT, below it _PAD. The pointer never stays behind out of sight: when the picture moves here, it is taken along at the
+ * edge.
  *
  * YR_TOUCH_LOOK, for somebody who only watches: one finger or two move the picture here, two taps make it larger or whole
  * again; nothing is sent.
@@ -65,14 +70,16 @@ typedef struct {
     int n, g;
     double t0, t2, held_t, tick_t, move_t;
     bool held, again;
+    bool split;                     /* yr_touch_split */
+    int kind;                       /* YR_TOUCH_*: whose rules these fingers go by, from the first one down */
     float mx, my, dist0, zoom0, ax, ay;     /* two fingers: their middle, how far apart at first, the picture under it */
     float wx, wy;                   /* a wheel's part smaller than a unit */
     float vx, vy;                   /* two fingers' speed, points a second: runs on after them */
-    bool runs;
+    bool runs, runs_pic;            /* the wheel; the picture here */
     double tap_t; float tap_x, tap_y;       /* the last direct tap: the next one near it is in the same place */
     bool fill, own;                 /* yr_touch_fill; the person chose another size since */
-    bool below;                     /* the fingers that pinch are not over the picture: about the pointer, which was at zx, zy */
-    float zx, zy;
+    bool below;                     /* the fingers that pinch are not over the picture: about the pointer, which was at zx, zy when their middle was at zmx, zmy */
+    float zx, zy, zmx, zmy;
     unsigned btn;                   /* the buttons held by one on the screen or by the mouse, a bit each (1 << YR_BTN_*) */
     bool mouse, beside;             /* a mouse is over the area; it is beside the picture */
     float msx, msy;
@@ -90,6 +97,9 @@ void yr_touch_zoom(yr_touch *t, float zoom);   /* about the pointer */
 /* on: a picture lower than what is left of the area is made as high (YR_TOUCH_FILL_MAX), so that a wide screen can be read on
  * a phone held upright; off: whole. Until the person chooses a size, and again from each call */
 void yr_touch_fill(yr_touch *t, bool on);
+
+/* a pad is drawn under the picture (YR_TOUCH_PAD): fingers on the picture are the picture's */
+void yr_touch_split(yr_touch *t, bool on);
 
 /* a button on the screen (YR_BTN_*), where the pointer is. A finger beside it only moves the pointer meanwhile: a drag */
 void yr_touch_button(yr_touch *t, int button, bool down);

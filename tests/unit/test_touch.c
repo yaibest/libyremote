@@ -2,10 +2,13 @@
 #include "unit.h"
 #include "yremote/base/dmode.h"
 #include "yremote/proto/keystate.h"
+#include "yremote/proto/caps.h"
 #include "yremote/viewer/phone.h"
 #include "yremote/viewer/touch.h"
 
 #include <math.h>
+
+#define CHECK_STR(a, b) CHECK(!strcmp(a, b))
 
 static char did[512];   /* what was sent: L l (left down, up), R r, M n (middle), m (moves in a row: one), w (wheels in a row: one) */
 static int wheel_y, signs, wheel_precise;
@@ -136,9 +139,14 @@ void test_viewer_touch(void) {
     one(YR_TP_DOWN, 1, 100, 100); pass(0.05); one(YR_TP_UP, 1, 100, 100);
     CHECK(!strcmp(did, ""));
     start(YR_TOUCH_DIRECT);
-    one(YR_TP_DOWN, 1, 200, 100); pass(0.05); one(YR_TP_MOVE, 1, 400, 200); one(YR_TP_UP, 1, 400, 200);
+    one(YR_TP_DOWN, 1, 200, 100); pass(0.6);
+    CHECK(!strcmp(did, "") && signs == 1 << YR_TS_DRAG);
+    one(YR_TP_MOVE, 1, 400, 200); one(YR_TP_UP, 1, 400, 200);
     CHECK(!strcmp(did, "mLml"));
     CHECK(fabs(T.cx - 0.5) < 1e-6);
+    start(YR_TOUCH_DIRECT);              /* moved at once: the picture is to move, and it is seen whole: nothing */
+    one(YR_TP_DOWN, 1, 200, 100); pass(0.05); one(YR_TP_MOVE, 1, 400, 200); one(YR_TP_UP, 1, 400, 200); pass(0.3);
+    CHECK(!strcmp(did, "") && T.ox == 0);
     start(YR_TOUCH_DIRECT);
     one(YR_TP_DOWN, 1, 200, 100); pass(0.6); one(YR_TP_UP, 1, 200, 100);
     CHECK(!strcmp(did, "mRr"));
@@ -293,9 +301,13 @@ void test_viewer_touch_fill(void) {
     float px = T.ox + (float)T.cx * T.pw * T.scale, z = T.zoom;
     both(YR_TP_DOWN, 100, 600, 200, 600);
     both(YR_TP_MOVE, 80, 600, 220, 600);
-    both(YR_TP_MOVE, 40, 600, 250, 600);
+    both(YR_TP_MOVE, 40, 600, 260, 600);
     CHECK(T.zoom > z * 1.2f && fabsf(T.ox + (float)T.cx * T.pw * T.scale - px) < 1);
-    both(YR_TP_UP, 40, 600, 250, 600);
+    float oy = T.oy;
+    px = T.ox;
+    both(YR_TP_MOVE, 30, 580, 250, 580); /* (they go on, as far apart: the picture goes with them) */
+    CHECK(fabsf(T.ox - (px - 10)) < 1 && fabsf(T.oy - (oy - 20)) < 1);
+    both(YR_TP_UP, 30, 580, 250, 580);
     z = T.zoom;
     yr_touch_area(&T, 400, 800, 400);
     CHECK(T.zoom == z);
@@ -327,6 +339,70 @@ void test_viewer_touch_fill(void) {
     yr_touch_mouse(&T, 10, 10); yr_touch_mouse_button(&T, YR_BTN_LEFT, true, 10, 10); yr_touch_wheel(&T, 0, 1, true);
     yr_touch_let_go(&T);
     CHECK(!strcmp(did, ""));
+}
+
+/* the picture moved here by a finger, and a pad under it */
+void test_viewer_touch_pan(void) {
+    start(YR_TOUCH_DIRECT);
+    yr_touch_zoom(&T, 2);                /* 1600 x 800 points, 800 x 400 seen; the pointer in the middle */
+    CHECK(T.ox == -400 && T.oy == -200);
+    one(YR_TP_DOWN, 1, 400, 200);
+    for (int i = 1; i <= 10; i++) { pass(1.0 / 60); one(YR_TP_MOVE, 1, 400 - (float)i * 10, 200); }
+    CHECK(!strcmp(did, "") && fabsf(T.ox + 500) < 1);        /* (the pointer still in sight: not told) */
+    one(YR_TP_UP, 1, 300, 200);
+    pass(2);                             /* flicked: it runs on, to the end; the pointer is taken along at the edge */
+    CHECK(T.ox < -560 && T.ox >= -800);
+    CHECK(!yr_touch_tick(&T, now));
+    one(YR_TP_DOWN, 1, 700, 200);
+    for (int i = 1; i <= 60; i++) { pass(1.0 / 60); one(YR_TP_MOVE, 1, 700 - (float)i * 10, 200); }
+    pass(0.3);
+    one(YR_TP_UP, 1, 100, 200);
+    CHECK(fabsf(T.ox + 800) < 1 && !strcmp(did, "m"));
+    float x = T.ox + (float)T.cx * T.pw * T.scale;
+    CHECK(x > 5 && x < 30);
+    pass(0.3);
+    CHECK(fabsf(T.ox + 800) < 1);        /* (it rested before it was lifted) */
+    /* a keyboard comes and goes: the same place, but for the pointer's sake */
+    float ox = T.ox;
+    yr_touch_area(&T, 800, 400, 200);
+    yr_touch_area(&T, 800, 400, 0);
+    CHECK(fabsf(T.ox - ox) < 1);
+    /* held, then dragged to the area's edge: the picture comes along */
+    did[0] = 0;
+    one(YR_TP_DOWN, 1, 400, 200); pass(0.6); one(YR_TP_MOVE, 1, 200, 200); one(YR_TP_MOVE, 1, 2, 200);
+    pass(1.5);
+    CHECK(fabsf(T.ox) < 1 && !strcmp(did, "mLm"));
+    one(YR_TP_UP, 1, 2, 200);
+    CHECK(!strcmp(did, "mLml"));
+
+    /* a pad under it: the first finger's place says whose it is */
+    start(YR_TOUCH_PAD);
+    yr_touch_split(&T, true);
+    yr_touch_area(&T, 400, 800, 400);
+    yr_touch_pic(&T, 1600, 900);
+    yr_touch_fill(&T, true);
+    ox = T.ox;
+    one(YR_TP_DOWN, 1, 200, 200);
+    for (int i = 1; i <= 10; i++) { pass(1.0 / 60); one(YR_TP_MOVE, 1, 200 + (float)i * 5, 200 + (float)i * 30); }    /* (to over the pad) */
+    pass(0.2);
+    one(YR_TP_UP, 1, 250, 500);
+    CHECK(fabsf(T.ox - (ox + 50)) < 1 && !strcmp(did, ""));
+    ox = T.ox;
+    double cx = T.cx;
+    one(YR_TP_DOWN, 1, 200, 600);
+    for (int i = 1; i <= 10; i++) { pass(1.0 / 60); one(YR_TP_MOVE, 1, 200 + (float)i * 3, 600); }
+    one(YR_TP_UP, 1, 230, 600);
+    CHECK(T.cx > cx && !strcmp(did, "m") && T.ox == ox);
+    one(YR_TP_DOWN, 1, 100, 200); pass(0.05); one(YR_TP_UP, 1, 100, 200);
+    CHECK(!strcmp(did, "mLl") && fabsf(T.ox + (float)T.cx * T.pw * T.scale - 100) < 1);
+    /* a button held on the screen: a finger on the picture moves the pointer then */
+    yr_touch_button(&T, YR_BTN_LEFT, true);
+    ox = T.ox;
+    one(YR_TP_DOWN, 1, 200, 200);
+    for (int i = 1; i <= 10; i++) { pass(1.0 / 60); one(YR_TP_MOVE, 1, 200 + (float)i * 3, 200); }
+    one(YR_TP_UP, 1, 230, 200);
+    yr_touch_button(&T, YR_BTN_LEFT, false);
+    CHECK(!strcmp(did, "mLlmLml") && fabsf(T.ox - ox) < 1);
 }
 
 void test_viewer_phone_keys(void) {
@@ -393,4 +469,79 @@ void test_dmodes_fit(void) {
     CHECK(!yr_dmodes_fit(&d, 1920, 1080, &m) && !yr_dmodes_fit(&d, 0, 5, &m));
     d.own = (yr_dmode){ 0, 0 };
     CHECK(!yr_dmodes_fit(&d, 4, 3, &m));
+}
+
+/* the drawn keyboard: its rows, what is written there, its modifiers */
+void test_viewer_keypad(void) {
+    yr_kp_key k[YR_KP_KEYS];
+    char l[32];
+    bool there[256] = { false };
+    for (int page = 0; page < YR_KP_PAGES; page++) {
+        int all = 0;
+        for (int row = 0; row < YR_KP_ROWS; row++) {
+            int n = yr_kp_row(page, row, k), w = 0;
+            CHECK(n > 0 && n < YR_KP_KEYS);
+            for (int i = 0; i < n; i++) {
+                w += k[i].width;
+                yr_kp_label(k[i].usage, false, page, YR_OS_WINDOWS, l, sizeof l);
+                CHECK((l[0] != 0) == (k[i].usage != YR_KP_GAP));
+                if (page < YR_KP_WIDE && k[i].usage < 256) there[k[i].usage] = true;
+            }
+            if (!row) all = w;
+            CHECK_EQ(w, all);
+        }
+    }
+    CHECK_EQ(yr_kp_row(0, YR_KP_ROWS, k), 0);
+    CHECK_EQ(yr_kp_row(YR_KP_PAGES, 0, k), 0);
+    for (int u = 0x04; u <= 0x63; u++) if (u != 0x32 && u != 0x47) CHECK(there[u]);      /* every key of a keyboard is on one of a phone's two pages (but Scroll Lock) */
+    yr_kp_label(0x1e, true, 0, YR_OS_MAC, l, sizeof l); CHECK_STR(l, "!");
+    yr_kp_label(0x1e, false, 0, YR_OS_MAC, l, sizeof l); CHECK_STR(l, "1");
+    yr_kp_label(0x34, true, 0, YR_OS_MAC, l, sizeof l); CHECK_STR(l, "\"");
+    yr_kp_label(0x38, true, 0, YR_OS_MAC, l, sizeof l); CHECK_STR(l, "?");
+    yr_kp_label(0x5f, true, 0, YR_OS_MAC, l, sizeof l); CHECK_STR(l, "7");
+    yr_kp_label(0xe3, false, 0, YR_OS_WINDOWS, l, sizeof l); CHECK_STR(l, "win");
+    yr_kp_label(0xffff, false, 0, YR_OS_WINDOWS, l, sizeof l); CHECK_STR(l, "");
+
+    yr_latch a = { 0 };
+    CHECK_EQ(yr_latch_mod(&a, 0, true, 1), 1);           /* touched: down for one key */
+    CHECK_EQ(yr_latch_mod(&a, 0, false, 1.1), 0);
+    CHECK_EQ(yr_latch_down(&a), 1);
+    yr_latch_used(&a);
+    CHECK_EQ(yr_latch_after(&a), 1);
+    CHECK_EQ(yr_latch_down(&a), 0);
+    yr_latch_mod(&a, 1, true, 2); yr_latch_mod(&a, 1, false, 2.1);       /* twice: stays, whatever is pressed; once more: up */
+    CHECK_EQ(yr_latch_mod(&a, 1, true, 2.3), 0);
+    CHECK_EQ(yr_latch_mod(&a, 1, false, 2.4), 0);
+    CHECK(a.locked == 2 && yr_latch_after(&a) == 0 && yr_latch_down(&a) == 2);
+    CHECK_EQ(yr_latch_mod(&a, 1, true, 9), 0);
+    CHECK_EQ(yr_latch_mod(&a, 1, false, 9.1), -1);
+    CHECK_EQ(yr_latch_down(&a), 0);
+    yr_latch_mod(&a, 3, true, 10); yr_latch_mod(&a, 3, false, 10.1);     /* again, but slowly: up (the Windows key alone) */
+    CHECK_EQ(yr_latch_mod(&a, 3, true, 11), 0);
+    CHECK_EQ(yr_latch_mod(&a, 3, false, 11.1), -1);
+    CHECK_EQ(yr_latch_down(&a), 0);
+    yr_latch_mod(&a, 2, true, 20);                       /* held while another is pressed: up with the finger */
+    yr_latch_used(&a);
+    CHECK_EQ(yr_latch_after(&a), 0);
+    CHECK_EQ(yr_latch_mod(&a, 2, false, 20.2), -1);
+    yr_latch_mod(&a, 2, true, 21);                       /* held long: so too */
+    CHECK_EQ(yr_latch_mod(&a, 2, false, 23), -1);
+    CHECK(yr_latch_mod(&a, 2, false, 24) == 0 && yr_latch_mod(&a, 8, true, 24) == 0 && yr_latch_mod(&a, -1, true, 24) == 0);
+}
+
+void test_viewer_shortcuts(void) {
+    uint8_t m;
+    uint16_t u;
+    char l[48];
+    for (int id = 0; id < YR_SC_COUNT; id++) for (int os = 0; os <= YR_OS_LINUX; os++) {
+        CHECK(yr_sc_keys(id, os, &m, &u) && u);
+        yr_sc_label(id, os, l, sizeof l);
+        CHECK(l[0]);
+    }
+    CHECK(!yr_sc_keys(-1, 1, &m, &u) && !yr_sc_keys(YR_SC_COUNT, 1, &m, &u));
+    yr_sc_label(YR_SC_SHOT, YR_OS_MAC, l, sizeof l); CHECK_STR(l, "⇧⌘4");
+    yr_sc_label(YR_SC_SHOT, YR_OS_WINDOWS, l, sizeof l); CHECK_STR(l, "Win+Shift+S");
+    yr_sc_label(YR_SC_COPY, YR_OS_WINDOWS, l, sizeof l); CHECK_STR(l, "Ctrl+C");
+    yr_sc_label(YR_SC_QUIT, YR_OS_WINDOWS, l, sizeof l); CHECK_STR(l, "Alt+F4");
+    yr_sc_label(YR_SC_START, YR_OS_WINDOWS, l, sizeof l); CHECK_STR(l, "Win");
 }

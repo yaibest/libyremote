@@ -7,6 +7,7 @@
 #define YR_VIEWER_PHONE_H
 
 #include "yremote/proto/keymap.h"
+#include "yremote/viewer/keypad.h"
 #include "yremote/viewer/touch.h"
 #include "yremote/viewer/viewer.h"
 
@@ -48,7 +49,7 @@ typedef struct {
     int host_os;                     /* YR_OS_* */
     int cursor;                      /* YR_CK_* */
     int ndisplays, display;
-    unsigned mods;                   /* the key bar's modifiers down (a bit each from usage 0xE0) */
+    unsigned mods, locked;           /* the drawn modifiers down (a bit each from usage 0xE0); those of them that stay so (keypad.h) */
     bool files, terms;               /* granted, and the host has them */
     bool tasks;                      /* the tasks' list has something new since the last look (yr_tasks_list) */
     bool sas;                        /* a computer that takes Ctrl+Alt+Del (yr_viewer_sas) */
@@ -72,6 +73,7 @@ void yr_phone_place(yr_phone *p, yr_phone_place_t *r);
 void yr_phone_zoom(yr_phone *p, float zoom);
 void yr_phone_fill(yr_phone *p, bool on);         /* touch.h yr_touch_fill: a phone held upright */
 void yr_phone_touch_mode(yr_phone *p, int mode);  /* YR_TOUCH_PAD, _DIRECT */
+void yr_phone_split(yr_phone *p, bool on);        /* touch.h yr_touch_split: a pad under the picture */
 void yr_phone_speed(yr_phone *p, float speed);    /* the pad's pointer (YR_TOUCH_SPEED_MIN.._MAX, 1 as made) */
 /* only watched from now on: nothing at all is sent, the fingers move the picture here (YR_TOUCH_LOOK) */
 void yr_phone_look_only(yr_phone *p, bool on);
@@ -98,11 +100,15 @@ void yr_phone_typing(yr_phone *p, bool on);       /* what types goes through thi
 /* what the systems do with keys of their own, by the keys they come with: every window side by side; the bare desktop */
 enum { YR_PD_WINDOWS = 0, YR_PD_DESKTOP = 1 };
 void yr_phone_desk(yr_phone *p, int what);
-/* a key of the key bar, sent as what it is named: down and up; the bar's modifiers go up after it */
+/* a finger on a key of the drawn keyboard (keypad.h), or off it: sent as what it is named. One held comes again and again
+ * (_tick); several may be down at once; the modifiers are keypad.h's yr_latch, and end with a click too */
+void yr_phone_pad_key(yr_phone *p, uint16_t usage, bool down);
+/* a key of the key bar: down and up */
 void yr_phone_tap_key(yr_phone *p, uint16_t usage);
-/* a modifier of the key bar (0xE0..0xE7): down until the next key or text, or until it is said again */
+/* a modifier of the key bar (0xE0..0xE7) touched */
 void yr_phone_mod(yr_phone *p, uint16_t usage);
-/* what an input method finished (UTF-8). With a modifier of the bar down a single letter, digit or sign is its key */
+void yr_phone_shortcut(yr_phone *p, int id);      /* YR_SC_* (keypad.h), the host's system's */
+/* what an input method finished (UTF-8). With a drawn modifier down a single letter, digit or sign is its key */
 void yr_phone_text(yr_phone *p, const char *utf8);
 void yr_phone_clip(yr_phone *p, const char *utf8);
 void yr_phone_display(yr_phone *p, int index);
