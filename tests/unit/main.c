@@ -1,4 +1,5 @@
-/* yremote_unit [name ...]: runs every test, or the ones named. Exits 1 when a check failed. */
+/* yremote_unit [name ...]: runs every test, or the ones named; -name: all but that one (a machine without a hardware
+ * encoder: -video_codec -video_rate -video_floor). Exits 1 when a check failed. */
 #include "unit.h"
 #include "yremote/base/ident.h"
 
@@ -101,8 +102,11 @@ int main(int argc, char **argv) {
     };
     int ran = 0;
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
-        bool want = argc < 2;
-        for (int k = 1; k < argc; k++) want |= !strcmp(argv[k], all[i].name);
+        bool want = argc < 2 || argv[1][0] == '-';
+        for (int k = 1; k < argc; k++) {
+            if (!strcmp(argv[k], all[i].name)) want = true;
+            if (argv[k][0] == '-' && !strcmp(argv[k] + 1, all[i].name)) want = false;
+        }
         if (!want) continue;
         int before = unit_failures;
         all[i].fn();
