@@ -223,8 +223,16 @@ void test_session_fwd(void) {
     while ((n = (int)recv(big, b, sizeof b, 0)) > 0) got += (size_t)n;
     CHECK(got == BIG);
     CHECK(echo(a, "still here"));
+    /* (still for 0.6 s, seen once: UNTIL looks again after, and Windows' own TCP buffers may have grown by then) */
     uint64_t was = look(&w).r[0].bytes;
-    UNTIL((uv_sleep(600), look(&w).r[0].bytes == was) || (was = look(&w).r[0].bytes, false));
+    bool still = false;
+    for (int i = 0; i < 50 && !still; i++) {
+        uv_sleep(600);
+        uint64_t now = look(&w).r[0].bytes;
+        still = now == was;
+        was = now;
+    }
+    CHECK(still);
     CHECK(was < (uint64_t)BIG + BIG / 2 + 3100000);
     got = 0;
     while ((n = (int)recv(slow, b, sizeof b, 0)) > 0) got += (size_t)n;   /* (and it goes on when it is) */
