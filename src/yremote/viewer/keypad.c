@@ -1,5 +1,4 @@
 #include "yremote/viewer/keypad.h"
-#include "yremote/base/keys.h"
 #include "yremote/base/yrutil.h"
 #include "yremote/proto/caps.h"
 

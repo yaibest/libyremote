@@ -4,6 +4,8 @@
 #ifndef YR_VIEWER_KEYPAD_H
 #define YR_VIEWER_KEYPAD_H
 
+#include "yremote/base/keys.h"      /* YR_HID_MODS_SHIFT: what is written with Shift down */
+
 #include <stdbool.h>
 #include <stdint.h>
 

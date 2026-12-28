@@ -144,6 +144,9 @@ void test_viewer_touch(void) {
     one(YR_TP_MOVE, 1, 400, 200); one(YR_TP_UP, 1, 400, 200);
     CHECK(!strcmp(did, "mLml"));
     CHECK(fabs(T.cx - 0.5) < 1e-6);
+    start(YR_TOUCH_DIRECT);              /* a slow one, not held yet: a click all the same */
+    one(YR_TP_DOWN, 1, 200, 100); pass(0.35); one(YR_TP_UP, 1, 200, 100); pass(0.3);
+    CHECK(!strcmp(did, "mLl"));
     start(YR_TOUCH_DIRECT);              /* moved at once: the picture is to move, and it is seen whole: nothing */
     one(YR_TP_DOWN, 1, 200, 100); pass(0.05); one(YR_TP_MOVE, 1, 400, 200); one(YR_TP_UP, 1, 400, 200); pass(0.3);
     CHECK(!strcmp(did, "") && T.ox == 0);

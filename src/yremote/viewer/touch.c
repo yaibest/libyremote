@@ -378,7 +378,8 @@ static void up(yr_touch *t, int id, double now) {
     if (i < 0) return;
     if (t->n == 1) {
         if (t->g == G_ONE) {
-            if (now - t->t0 < YR_TOUCH_TAP_S) tapped(t, now);
+            /* (on the picture a slow one is still a tap, until it is held: nothing else would come of it) */
+            if (now - t->t0 < (t->kind == YR_TOUCH_DIRECT ? YR_TOUCH_HOLD_S : YR_TOUCH_TAP_S)) tapped(t, now);
             else release(t);   /* (a tap, then a finger that rested: the tap's click ends) */
         } else if (t->g == G_DRAG) release(t);
         else if (t->g == G_HELD) { if (to(t, t->f[0].x0, t->f[0].y0, false)) right(t); }
