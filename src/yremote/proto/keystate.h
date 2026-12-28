@@ -28,6 +28,17 @@ int yr_keys_key(yr_keys *k, const yr_keymap *km, int here, int host, uint16_t us
  * before the first key or click that needs them */
 int yr_keys_sync(yr_keys *k, const yr_keymap *km, int here, int host, unsigned phys, yr_input out[8]);
 void yr_keys_clear(yr_keys *k);     /* (everything let go: YR_IN_RELEASE_ALL is sent) */
+/* (km->text) whether this key is this computer's input method's: what types, Shift and the locks (it may switch by them),
+ * all of them while it composes. Not with Ctrl, Alt or GUI down: those are shortcuts, the other computer's */
+bool yr_keys_stays(const yr_keys *k, const yr_keymap *km, uint16_t usage, bool composing);
+
+/* A key held, sent again and again where the system does not repeat it for us (a phone's): the last one that went down,
+ * no modifier and no lock. All zero: none. The times are seconds of any clock that only goes on. */
+#define YR_AGAIN_AFTER_S 0.4        /* what most keyboards do */
+#define YR_AGAIN_S (1.0 / 30)
+typedef struct { uint16_t usage; double at; } yr_again;
+void yr_again_key(yr_again *a, uint16_t usage, bool down);
+uint16_t yr_again_tick(yr_again *a, double now);   /* the key to press again now, 0 none (once a frame while a->usage is not 0) */
 
 typedef struct {
     uint8_t keys[32];               /* a bit a usage */

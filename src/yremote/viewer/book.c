@@ -302,9 +302,10 @@ yr_phone *yr_book_connect(yr_book *b, const char *target, const char *secret, co
     return p;
 }
 
-void yr_book_reached(yr_book *b, const char *target, const char *name, int path) {
+void yr_book_reached(yr_book *b, const char *target, const char *name, int os, int path) {
     int64_t now = (int64_t)time(NULL);
     yr_recent_touch(&b->recent, name && name[0] ? name : target, target, now, path);
+    yr_recent_os(&b->recent, target, os);
     recent_store(b);
     int i = yr_cards_find(&b->cards, target);
     if (i >= 0 && name && name[0] && strcmp(b->cards.e[i].name, name)) {

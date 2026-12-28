@@ -21,6 +21,7 @@ typedef struct {
     char name[160];                  /* the person's own for it, else the one it says, else sub */
     char sub[64];                    /* the target as shown (a number in threes) */
     int group, online;               /* YR_HOME_*, YR_ON_* */
+    int os;                          /* YR_OS_* (caps.h) when it was connected to, 0 not known */
     int card, recent;                /* its place in those lists, -1 not there */
     bool pinned;                     /* saved (the star); card >= 0 and not pinned: only named */
     int64_t last;                    /* connected to last, seconds since 1970; 0 never */

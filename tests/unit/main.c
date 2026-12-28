@@ -75,6 +75,11 @@ int unit_failures, unit_checks;
     X(termkeys)        \
     X(viewer_touch)       \
     X(viewer_touch_view)  \
+    X(viewer_touch_buttons) \
+    X(viewer_touch_mouse) \
+    X(viewer_touch_fill)  \
+    X(proto_keys_phone)   \
+    X(dmodes_fit)         \
     X(viewer_phone_keys)  \
     X(session_relay)      \
     X(relay_viewers)      \

@@ -84,6 +84,31 @@ int yr_keys_sync(yr_keys *k, const yr_keymap *km, int here, int host, unsigned p
 
 void yr_keys_clear(yr_keys *k) { memset(k->sent, 0, sizeof k->sent); }
 
+bool yr_keys_stays(const yr_keys *k, const yr_keymap *km, uint16_t u, bool composing) {
+    if (composing) return true;
+    if (!km || !km->text) return false;
+    if (u == 0xe1 || u == 0xe5 || u == CAPS || u == NUM) return true;
+    if (!yr_hid_types(u)) return false;
+    for (int i = 0; i < 8; i++) if (k->sent[0xe0 + i] && !(YR_HID_MODS_SHIFT >> i & 1)) return false;
+    return true;
+}
+
+void yr_again_key(yr_again *a, uint16_t u, bool down) {
+    if (!down) { if (a->usage == u) a->usage = 0; return; }
+    if (YR_HID_MOD(u) || u == CAPS || u == NUM) return;
+    a->usage = u;
+    a->at = -1;   /* (from the next tick on: whoever presses it does not say when) */
+}
+
+uint16_t yr_again_tick(yr_again *a, double now) {
+    if (!a->usage) return 0;
+    if (a->at < 0) { a->at = now + YR_AGAIN_AFTER_S; return 0; }
+    if (now < a->at) return 0;
+    a->at += YR_AGAIN_S;
+    if (a->at < now) a->at = now;   /* (ticks were missed: not made up for) */
+    return a->usage;
+}
+
 /* ---- the host ---- */
 
 static bool has(const yr_held *h, unsigned u) { return h->keys[u >> 3] >> (u & 7) & 1; }

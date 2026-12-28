@@ -55,6 +55,7 @@ int yr_home_merge(const yr_home_in *in, yr_home_entry *out, int max) {
             if (e->card >= 0 && in->cards->e[e->card].note[0]) name = in->cards->e[e->card].note;   /* (the person's name first) */
             if (e->recent >= 0) {
                 e->last = in->recent->e[e->recent].last;
+                e->os = in->recent->e[e->recent].os;
                 if (!name[0]) name = in->recent->e[e->recent].name;
             }
             if (yr_target_number(e->target)) {

@@ -1,18 +1,21 @@
 /* viewer/touch.h: fingers made into the mouse, and the picture's place */
 #include "unit.h"
+#include "yremote/base/dmode.h"
+#include "yremote/proto/keystate.h"
 #include "yremote/viewer/phone.h"
 #include "yremote/viewer/touch.h"
 
 #include <math.h>
 
-static char did[512];   /* what was sent: L l (left down, up), R r, m (moves in a row: one), w (wheels in a row: one) */
-static int wheel_y, signs;
+static char did[512];   /* what was sent: L l (left down, up), R r, M n (middle), m (moves in a row: one), w (wheels in a row: one) */
+static int wheel_y, signs, wheel_precise;
 
 static void on_emit(void *u, yr_input *e) {
     (void)u;
     size_t n = strlen(did);
     char c = e->type == YR_IN_MOVE ? 'm' : e->type == YR_IN_WHEEL ? 'w'
-           : e->button == YR_BTN_LEFT ? (e->down ? 'L' : 'l') : (e->down ? 'R' : 'r');
+           : e->button == YR_BTN_LEFT ? (e->down ? 'L' : 'l') : e->button == YR_BTN_MIDDLE ? (e->down ? 'M' : 'n') : (e->down ? 'R' : 'r');
+    if (e->type == YR_IN_WHEEL) wheel_precise = e->precise;
     if (e->type == YR_IN_WHEEL) wheel_y += e->dy;
     if ((c == 'm' || c == 'w') && n && did[n - 1] == c) return;
     if (n + 1 < sizeof did) { did[n] = c; did[n + 1] = 0; }
@@ -186,6 +189,146 @@ void test_viewer_touch_view(void) {
     CHECK(!strchr(did, 'L') && T.cx == 0.5);
 }
 
+/* the buttons on the screen: held with one thumb while the other moves the pointer */
+void test_viewer_touch_buttons(void) {
+    start(YR_TOUCH_PAD);
+    yr_touch_button(&T, YR_BTN_LEFT, true);
+    one(YR_TP_DOWN, 1, 100, 100);
+    for (int i = 1; i <= 60; i++) { pass(1.0 / 60); one(YR_TP_MOVE, 1, 100 + (float)i * 2, 100); }
+    one(YR_TP_UP, 1, 220, 100);
+    CHECK(!strcmp(did, "mLm"));          /* one press, the pointer's way */
+    CHECK(T.cx > 0.6);
+    one(YR_TP_DOWN, 1, 100, 100); pass(0.6); one(YR_TP_UP, 1, 100, 100);      /* a finger that rests, one that taps: no other press */
+    one(YR_TP_DOWN, 1, 100, 100); pass(0.05); one(YR_TP_UP, 1, 100, 100); pass(0.4);
+    CHECK(!strcmp(did, "mLm"));
+    CHECK(!yr_touch_tick(&T, now));
+    yr_touch_button(&T, YR_BTN_LEFT, false);
+    yr_touch_button(&T, YR_BTN_LEFT, false);
+    CHECK(!strcmp(did, "mLml"));
+    yr_touch_button(&T, YR_BTN_MIDDLE, true);
+    yr_touch_button(&T, YR_BTN_MIDDLE, false);
+    CHECK(!strcmp(did, "mLmlmMn"));
+    yr_touch_button(&T, 0, true); yr_touch_button(&T, 6, true); yr_touch_button(&T, -1, true);
+    CHECK(!T.btn);
+    /* a finger's tap still holds the button when the thumb comes: the same press goes on, and is the button's to end */
+    start(YR_TOUCH_PAD);
+    one(YR_TP_DOWN, 1, 100, 100); pass(0.05); one(YR_TP_UP, 1, 100, 100);
+    yr_touch_button(&T, YR_BTN_LEFT, true);
+    pass(0.5);
+    CHECK(!strcmp(did, "mL"));
+    yr_touch_button(&T, YR_BTN_LEFT, false);
+    CHECK(!strcmp(did, "mLl"));
+    /* the app put away meanwhile: nothing stays down */
+    start(YR_TOUCH_PAD);
+    yr_touch_button(&T, YR_BTN_LEFT, true);
+    yr_touch_button(&T, YR_BTN_RIGHT, true);
+    yr_touch_let_go(&T);
+    CHECK(!strcmp(did, "mLmRlr") && !T.btn);
+}
+
+/* a real mouse: the pointer where it is, its own buttons, no gesture in the way */
+void test_viewer_touch_mouse(void) {
+    start(YR_TOUCH_DIRECT);
+    yr_touch_pic(&T, 800, 800);          /* (400 points wide in the middle: from 200 to 600) */
+    yr_touch_mouse(&T, 300, 100);
+    CHECK(!strcmp(did, "m") && fabs(T.cx - 0.25) < 1e-6 && fabs(T.cy - 0.25) < 1e-6);
+    yr_touch_mouse_button(&T, YR_BTN_LEFT, true, 300, 100);
+    pass(1.0);                           /* held still: no right click comes of it */
+    CHECK(!strcmp(did, "mL"));
+    yr_touch_mouse(&T, 700, 100);        /* dragged off the picture: to its edge */
+    CHECK(T.cx == 1);
+    yr_touch_mouse_button(&T, YR_BTN_LEFT, false, 700, 100);
+    CHECK(!strcmp(did, "mLml"));
+    yr_touch_mouse_button(&T, YR_BTN_LEFT, true, 700, 120);   /* beside the picture: nothing */
+    yr_touch_mouse_button(&T, YR_BTN_LEFT, false, 700, 120);
+    CHECK(!strcmp(did, "mLml"));
+    yr_touch_mouse_button(&T, YR_BTN_RIGHT, true, 400, 200);
+    yr_touch_mouse_button(&T, YR_BTN_RIGHT, false, 400, 200);
+    CHECK(!strcmp(did, "mLmlmRr"));
+    /* its wheel: whole notches as they are, a part of one and a trackpad's way finely; left at speed it runs on */
+    start(YR_TOUCH_DIRECT);
+    yr_touch_wheel(&T, 0, -2, true);
+    CHECK(wheel_y == -240 && !wheel_precise);
+    yr_touch_wheel(&T, 0, 0.5f, true);
+    CHECK(wheel_y > -240 && wheel_precise);
+    wheel_y = 0;
+    yr_touch_wheel(&T, 0, 10, false);
+    CHECK_EQ(wheel_y, 20);               /* (1600 of the picture on 800 points) */
+    yr_touch_wheel_run(&T, 0, 900, now);
+    pass(0.3);
+    CHECK(wheel_y > 200);
+    /* larger: at the area's edge the picture comes along, to its end */
+    start(YR_TOUCH_DIRECT);
+    yr_touch_pinch(&T, 2, 400, 200);
+    CHECK(T.zoom == 2 && fabsf(T.ox + 400) < 1);
+    CHECK(!yr_touch_tick(&T, now));
+    yr_touch_mouse(&T, 799, 200);
+    CHECK(yr_touch_tick(&T, now));
+    pass(1.5);
+    CHECK(fabsf(T.ox + 800) < 1 && T.cx > 0.99);
+    CHECK(!yr_touch_tick(&T, now));
+    yr_touch_mouse(&T, 1, 200);
+    pass(0.1);
+    yr_touch_mouse_gone(&T);             /* over something else: it stops */
+    float ox = T.ox;
+    pass(0.3);
+    CHECK(T.ox == ox && ox > -800 && ox < 0);
+}
+
+/* a phone held upright: the picture as high as its half; and only watched */
+void test_viewer_touch_fill(void) {
+    start(YR_TOUCH_PAD);
+    yr_touch_pic(&T, 1600, 900);
+    yr_touch_area(&T, 400, 800, 400);
+    CHECK(T.zoom == 1 && T.oy == (400 - 225) / 2.0f);
+    yr_touch_fill(&T, true);
+    CHECK(fabsf(T.ph * T.scale - 400) < 1 && fabsf(T.oy) < 1);
+    CHECK(T.ox < -100);                  /* (the pointer's part of it, the middle) */
+    yr_touch_area(&T, 400, 800, 500);    /* (a taller keyboard) */
+    CHECK(fabsf(T.ph * T.scale - 300) < 1);
+    yr_touch_pic(&T, 3000, 600);         /* a very wide one: no larger than the most */
+    CHECK(T.zoom == YR_TOUCH_FILL_MAX);
+    yr_touch_pic(&T, 1600, 900);
+    /* pinched on the pad below: about the pointer; it stays what the person chose, until told again */
+    float px = T.ox + (float)T.cx * T.pw * T.scale, z = T.zoom;
+    both(YR_TP_DOWN, 100, 600, 200, 600);
+    both(YR_TP_MOVE, 80, 600, 220, 600);
+    both(YR_TP_MOVE, 40, 600, 250, 600);
+    CHECK(T.zoom > z * 1.2f && fabsf(T.ox + (float)T.cx * T.pw * T.scale - px) < 1);
+    both(YR_TP_UP, 40, 600, 250, 600);
+    z = T.zoom;
+    yr_touch_area(&T, 400, 800, 400);
+    CHECK(T.zoom == z);
+    yr_touch_zoom(&T, 1);
+    yr_touch_area(&T, 400, 800, 500);
+    CHECK(T.zoom == 1);
+    yr_touch_fill(&T, true);
+    CHECK(T.zoom > 1);
+    yr_touch_fill(&T, false);
+    CHECK(T.zoom == 1);
+
+    /* watching: two taps larger, a finger moves it, two taps whole; nothing sent, whatever is done */
+    start(YR_TOUCH_LOOK);
+    for (int i = 0; i < 2; i++) { one(YR_TP_DOWN, 1, 200, 200); pass(0.05); one(YR_TP_UP, 1, 200, 200); pass(0.08); }
+    CHECK(T.zoom == YR_TOUCH_LOOK_ZOOM);
+    float ox = T.ox;
+    one(YR_TP_DOWN, 1, 200, 200); pass(0.6); one(YR_TP_MOVE, 1, 150, 200); one(YR_TP_MOVE, 1, 100, 200); one(YR_TP_UP, 1, 100, 200);
+    CHECK(fabsf(T.ox - (ox - 100)) < 1);
+    both(YR_TP_DOWN, 300, 200, 400, 200); both(YR_TP_MOVE, 340, 200, 440, 200); both(YR_TP_MOVE, 350, 200, 450, 200); both(YR_TP_UP, 350, 200, 450, 200);
+    CHECK(fabsf(T.ox - (ox - 50)) < 1);
+    ox = T.ox;
+    yr_touch_area(&T, 800, 400, 40);     /* (what was in the middle stays there) */
+    CHECK(fabsf(T.ox - ox) < 1);
+    pass(0.5);
+    for (int i = 0; i < 2; i++) { one(YR_TP_DOWN, 1, 200, 200); pass(0.05); one(YR_TP_UP, 1, 200, 200); pass(0.08); }
+    CHECK(T.zoom == 1);
+    both(YR_TP_DOWN, 300, 100, 400, 100); pass(0.08); both(YR_TP_UP, 300, 100, 400, 100);
+    yr_touch_button(&T, YR_BTN_LEFT, true); yr_touch_button(&T, YR_BTN_LEFT, false);
+    yr_touch_mouse(&T, 10, 10); yr_touch_mouse_button(&T, YR_BTN_LEFT, true, 10, 10); yr_touch_wheel(&T, 0, 1, true);
+    yr_touch_let_go(&T);
+    CHECK(!strcmp(did, ""));
+}
+
 void test_viewer_phone_keys(void) {
     static const struct { char c; uint16_t u; bool shift; } k[] = {
         { 'a', 0x04, false }, { 'Z', 0x1d, true }, { '1', 0x1e, false }, { '0', 0x27, false }, { ')', 0x27, true }, { '\n', 0x28, false },
@@ -200,4 +343,54 @@ void test_viewer_phone_keys(void) {
     bool shift;
     CHECK_EQ(yr_phone_char_key(0, &shift), 0);
     CHECK_EQ(yr_phone_char_key((char)0xe4, &shift), 0);
+}
+
+/* a real keyboard on a phone: what is the input method's, and a key held */
+void test_proto_keys_phone(void) {
+    yr_keymap m;
+    yr_keymap_init(&m);
+    yr_keys k = { 0 };
+    CHECK(!yr_keys_stays(&k, &m, 0x04, false) && !yr_keys_stays(&k, NULL, 0x04, false));
+    CHECK(yr_keys_stays(&k, &m, 0x28, true));            /* composing: Enter too */
+    m.text = true;
+    CHECK(yr_keys_stays(&k, &m, 0x04, false) && yr_keys_stays(&k, &m, 0x2c, false) && yr_keys_stays(&k, &m, 0xe1, false) && yr_keys_stays(&k, &m, 0x39, false));
+    CHECK(!yr_keys_stays(&k, &m, 0x28, false) && !yr_keys_stays(&k, &m, 0x50, false) && !yr_keys_stays(&k, &m, 0xe0, false));
+    k.sent[0xe1] = 0xe1;
+    CHECK(yr_keys_stays(&k, &m, 0x04, false));
+    k.sent[0xe3] = 0xe0;                                 /* (Command, sent as Ctrl): a shortcut */
+    CHECK(!yr_keys_stays(&k, &m, 0x06, false));
+
+    yr_again a = { 0 };
+    CHECK_EQ(yr_again_tick(&a, 1), 0);
+    yr_again_key(&a, 0xe1, true);
+    CHECK_EQ(a.usage, 0);
+    yr_again_key(&a, 0x2a, true);
+    int n = 0;
+    for (double t = 5; t < 5.39; t += 1.0 / 120) n += yr_again_tick(&a, t) == 0x2a;
+    CHECK_EQ(n, 0);
+    for (double t = 5.41; t < 6.41; t += 1.0 / 120) n += yr_again_tick(&a, t) == 0x2a;
+    CHECK(n >= 28 && n <= 31);
+    n = 0;
+    for (int i = 0; i < 3; i++) n += yr_again_tick(&a, 9) == 0x2a;    /* (three seconds missed: not made up for) */
+    CHECK(n >= 1 && n <= 2);
+    yr_again_key(&a, 0x50, true);                        /* another one: it is that one now, from the beginning */
+    yr_again_key(&a, 0x2a, false);
+    CHECK_EQ(yr_again_tick(&a, 10), 0);
+    CHECK_EQ(yr_again_tick(&a, 10.5), 0x50);
+    yr_again_key(&a, 0x50, false);
+    CHECK_EQ(yr_again_tick(&a, 11), 0);
+}
+
+void test_dmodes_fit(void) {
+    yr_dmodes d = { .own = { 1920, 1080 } };
+    yr_dmode m = { 0, 0 };
+    CHECK(!yr_dmodes_fit(&d, 4, 3, &m));                 /* none told */
+    static const yr_dmode l[] = { { 3840, 2160 }, { 1920, 1080 }, { 1920, 1200 }, { 1600, 1200 }, { 1280, 1024 }, { 1280, 960 }, { 1024, 768 }, { 800, 600 }, { 640, 480 } };
+    for (size_t i = 0; i < sizeof l / sizeof l[0]; i++) yr_dmodes_add(&d, l[i].w, l[i].h);
+    CHECK(yr_dmodes_fit(&d, 1376, 1032, &m) && m.w == 1600 && m.h == 1200);      /* an iPad 13": 4:3, the one nearest in size */
+    CHECK(yr_dmodes_fit(&d, 1210, 834, &m) && m.h != 1080);
+    CHECK(!yr_dmodes_fit(&d, 874, 402, &m));             /* a phone on its side: nothing wider than its own */
+    CHECK(!yr_dmodes_fit(&d, 1920, 1080, &m) && !yr_dmodes_fit(&d, 0, 5, &m));
+    d.own = (yr_dmode){ 0, 0 };
+    CHECK(!yr_dmodes_fit(&d, 4, 3, &m));
 }

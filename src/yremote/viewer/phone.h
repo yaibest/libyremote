@@ -51,6 +51,7 @@ typedef struct {
     bool files, terms;               /* granted, and the host has them */
     bool tasks;                      /* the tasks' list has something new since the last look (yr_tasks_list) */
     bool sas;                        /* a computer that takes Ctrl+Alt+Del (yr_viewer_sas) */
+    bool modes;                      /* the display shown can be given another resolution (yr_phone_modes) */
 } yr_phone_looks;
 void yr_phone_look(yr_phone *p, yr_phone_looks *l);
 void yr_phone_stats(yr_phone *p, yr_viewer_stats *s);
@@ -68,14 +69,34 @@ typedef struct {
 } yr_phone_place_t;
 void yr_phone_place(yr_phone *p, yr_phone_place_t *r);
 void yr_phone_zoom(yr_phone *p, float zoom);
-void yr_phone_touch_mode(yr_phone *p, int mode);
+void yr_phone_fill(yr_phone *p, bool on);         /* touch.h yr_touch_fill: a phone held upright */
+void yr_phone_touch_mode(yr_phone *p, int mode);  /* YR_TOUCH_PAD, _DIRECT */
+void yr_phone_speed(yr_phone *p, float speed);    /* the pad's pointer (YR_TOUCH_SPEED_MIN.._MAX, 1 as made) */
+/* only watched from now on: nothing at all is sent, the fingers move the picture here (YR_TOUCH_LOOK) */
+void yr_phone_look_only(yr_phone *p, bool on);
 /* fingers (touch.h), now in seconds (any clock that only goes on, the same for _tick) */
 void yr_phone_fingers(yr_phone *p, int what, const yr_finger *f, int n, double now);
 /* once a frame while it says true (again after each yr_phone_fingers, _area, _zoom) */
 bool yr_phone_tick(yr_phone *p, double now);
 
-/* a key of a real keyboard: its HID usage (between a Mac and a PC Ctrl and Command change places, as on a desktop) */
-void yr_phone_key(yr_phone *p, uint16_t usage, bool down);
+/* a button on the screen (YR_BTN_*), a real mouse, a trackpad: touch.h says what each does. _tick after each, as after a finger */
+void yr_phone_button(yr_phone *p, int button, bool down);
+void yr_phone_mouse(yr_phone *p, float x, float y);
+void yr_phone_mouse_gone(yr_phone *p);
+void yr_phone_mouse_button(yr_phone *p, int button, bool down, float x, float y);
+void yr_phone_wheel(yr_phone *p, float dx, float dy, bool notches);
+void yr_phone_wheel_run(yr_phone *p, float vx, float vy, double now);
+void yr_phone_pinch(yr_phone *p, float factor, float x, float y);
+
+/* a key of a real keyboard, its HID usage. False: it is this phone's input method's, give it there (_typing is on and it
+ * types, or composing: something is being composed). A key held is sent again and again by _tick, as a keyboard does: the
+ * system's own repeats are not to be given here */
+bool yr_phone_key(yr_phone *p, uint16_t usage, bool down, bool composing);
+void yr_phone_keymap(yr_phone *p, int preset);    /* YR_KM_* (proto/keymap.h); as made: _AUTO, Ctrl and Command change places between a Mac and a PC */
+void yr_phone_typing(yr_phone *p, bool on);       /* what types goes through this phone's input method, and as text */
+/* what the systems do with keys of their own, by the keys they come with: every window side by side; the bare desktop */
+enum { YR_PD_WINDOWS = 0, YR_PD_DESKTOP = 1 };
+void yr_phone_desk(yr_phone *p, int what);
 /* a key of the key bar, sent as what it is named: down and up; the bar's modifiers go up after it */
 void yr_phone_tap_key(yr_phone *p, uint16_t usage);
 /* a modifier of the key bar (0xE0..0xE7): down until the next key or text, or until it is said again */
@@ -84,6 +105,10 @@ void yr_phone_mod(yr_phone *p, uint16_t usage);
 void yr_phone_text(yr_phone *p, const char *utf8);
 void yr_phone_clip(yr_phone *p, const char *utf8);
 void yr_phone_display(yr_phone *p, int index);
+/* the resolutions of the display shown (viewer.h yr_viewer_dmodes; _dmode gives it one), and the one that fills this phone's
+ * screen held sideways best (fit; 0 x 0: its own does). False: none told */
+bool yr_phone_modes(yr_phone *p, yr_dmodes *d, yr_dmode *fit);
+void yr_phone_mode(yr_phone *p, uint16_t w, uint16_t h);
 
 /* the app put away: nothing held stays down over there, no picture comes. In front again: viewer.h yr_viewer_back */
 void yr_phone_away(yr_phone *p);

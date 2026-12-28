@@ -21,4 +21,8 @@ bool yr_dmodes_has(const yr_dmodes *d, uint16_t w, uint16_t h);
 /* adds one in its place (the largest first), once; past YR_DMODES_MAX the smallest goes */
 void yr_dmodes_add(yr_dmodes *d, uint16_t w, uint16_t h);
 
+/* the one that fills a screen of w x h (any unit) best, near the computer's own in size: false when its own does nearly as
+ * well, or none is told */
+bool yr_dmodes_fit(const yr_dmodes *d, float w, float h, yr_dmode *out);
+
 #endif

@@ -37,6 +37,10 @@ void test_proto_recent(void) {
     yr_recent_touch(&l, "n", "10.0.0.19:7300", 5000, 0);
     yr_recent_touch(&l, "n", "10.0.0.20:7300", 5001, 0);
     CHECK((k = yr_recent_json(&l, out, sizeof out)) > 0 && strstr(out, "0200000000ab") && yr_recent_parse(out, k, &m));
+    yr_recent_os(&l, "10.0.0.20:7300", 2);
+    yr_recent_os(&l, "10.0.0.20:7300", 0);
+    yr_recent_touch(&l, "n", "10.0.0.20:7300", 5002, 0);
+    CHECK((k = yr_recent_json(&l, out, sizeof out)) > 0 && yr_recent_parse(out, k, &m) && m.e[0].os == 2 && m.e[1].os == 0);
     CHECK(m.e[0].nlan == 2 && !memcmp(m.e[0].lan, lan, sizeof lan) && m.e[1].nlan == 0);
     const char *bl = "[{\"target\":\"a:1\",\"lan\":[7,{\"mac\":\"0200000000\",\"net\":\"0102030405060708\"},{\"mac\":\"02000000000g\",\"net\":\"0102030405060708\"},"
                      "{\"mac\":\"020000000001\",\"net\":\"0102030405060708\"}]}]";

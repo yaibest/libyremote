@@ -42,6 +42,9 @@ bool yr_recent_parse(const char *json, size_t len, yr_recent_list *l) {
         yyjson_val *p = yyjson_obj_get(o, "path");
         int64_t pv = yyjson_is_int(p) ? yyjson_get_sint(p) : 0;
         e->path = pv >= 0 && pv < 16 ? (int)pv : 0;
+        p = yyjson_obj_get(o, "os");
+        pv = yyjson_is_int(p) ? yyjson_get_sint(p) : 0;
+        e->os = pv > 0 && pv < 16 ? (int)pv : 0;
         e->nlan = yr_lans_get(yyjson_obj_get(o, "lan"), e->lan);
         bool dup = false;   /* (a target listed twice: the first kept) */
         for (int k = 0; k < l->n && !dup; k++) dup = !strcmp(l->e[k].target, e->target);
@@ -61,6 +64,7 @@ size_t yr_recent_json(const yr_recent_list *l, char *out, size_t cap) {
         yyjson_mut_obj_add_str(d, o, "target", l->e[i].target);
         yyjson_mut_obj_add_int(d, o, "last", l->e[i].last);
         yyjson_mut_obj_add_int(d, o, "path", l->e[i].path);
+        if (l->e[i].os) yyjson_mut_obj_add_int(d, o, "os", l->e[i].os);
         yr_lans_put(d, o, l->e[i].lan, l->e[i].nlan);
         yyjson_mut_arr_append(a, o);
     }
@@ -81,7 +85,7 @@ void yr_recent_touch(yr_recent_list *l, const char *name, const char *target, in
     for (int i = 0; i < l->n && at < 0; i++) if (!strcmp(l->e[i].target, target)) at = i;
     yr_recent e;
     memset(&e, 0, sizeof e);
-    if (at >= 0) { memcpy(e.lan, l->e[at].lan, sizeof e.lan); e.nlan = l->e[at].nlan; }
+    if (at >= 0) { memcpy(e.lan, l->e[at].lan, sizeof e.lan); e.nlan = l->e[at].nlan; e.os = l->e[at].os; }
     if (at < 0) at = l->n < YR_RECENT_MAX ? l->n++ : YR_RECENT_MAX - 1;   /* (full: the oldest, at the end, goes) */
     yb_snprintf(e.name, sizeof e.name, "%s", name && name[0] ? name : target);
     yb_snprintf(e.target, sizeof e.target, "%s", target);
@@ -97,6 +101,10 @@ void yr_recent_lans(yr_recent_list *l, const char *target, const yr_lan *lan, in
             l->e[i].nlan = n < YR_LANS_MAX ? n : YR_LANS_MAX;
             memcpy(l->e[i].lan, lan, (size_t)l->e[i].nlan * sizeof lan[0]);
         }
+}
+
+void yr_recent_os(yr_recent_list *l, const char *target, int os) {
+    for (int i = 0; i < l->n && os > 0; i++) if (!strcmp(l->e[i].target, target)) l->e[i].os = os;
 }
 
 void yr_recent_forget(yr_recent_list *l, int i) {

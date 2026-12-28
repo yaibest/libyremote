@@ -67,7 +67,7 @@ int yr_book_target(const char *typed, char *out, size_t cap);
 /* secret: the temporary code (the first time) or the direct key. with: the hooks, touch, sound, tools_only, name and
  * access_password; the rest is filled in here. NULL and err (a fixed English line) when it cannot be begun */
 yr_phone *yr_book_connect(yr_book *b, const char *target, const char *secret, const yr_phone_cfg *with, char *err, size_t errcap);
-/* it is live: the first of the recent ones, by the name it says (yr_phone_look) and the path it took (yr_phone_stats) */
-void yr_book_reached(yr_book *b, const char *target, const char *name, int path);
+/* it is live: the first of the recent ones, by the name and the system it says (yr_phone_look) and the path it took (yr_phone_stats) */
+void yr_book_reached(yr_book *b, const char *target, const char *name, int os, int path);
 
 #endif

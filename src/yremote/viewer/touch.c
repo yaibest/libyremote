@@ -5,7 +5,7 @@
 
 /* what the fingers on the glass are doing, from the first down to the last up */
 enum { G_NONE = 0, G_ONE /* one, not moved yet */, G_MOVE, G_DRAG, G_TWO /* two, not known yet */, G_SCROLL, G_ZOOM, G_THREE,
-       G_DONE /* nothing more of these */ };
+       G_PAN /* the picture moved here */, G_DONE /* nothing more of these */ };
 
 #define PINCH_SLOP 16.0f
 #define THREE_SLOP 24.0f
@@ -16,6 +16,9 @@ enum { G_NONE = 0, G_ONE /* one, not moved yet */, G_MOVE, G_DRAG, G_TWO /* two,
 #define RUN_DECAY 3.2f              /* e times slower each 1/3.2 s */
 #define RUN_STALE_S 0.06            /* ... and only when they still moved this long before they were lifted */
 #define EDGE 0.15f                  /* the pointer is kept this part of the area from its edge while there is more picture */
+#define MOUSE_EDGE 28.0f            /* a mouse nearer than this to the area's edge moves a picture that goes on there */
+#define MOUSE_EDGE_V 1100.0f        /* ... this fast at the very edge, points a second */
+#define NOTCH 60.0f                 /* a wheel's notch in points: the picture moved here, only watching; a part of a notch */
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -56,6 +59,8 @@ static void scale_set(yr_touch *t, float zoom, float x, float y, float ax, float
 }
 
 static void place_again(yr_touch *t) {   /* the area or the picture is another size: the same part of it in sight */
+    if (!t->own && t->pw > 0 && t->ph > 0 && t->aw > 0 && t->ah > 0)
+        t->zoom = t->fill ? clampf(seen_h(t) / (t->ph * fminf(t->aw / t->pw, t->ah / t->ph)), 1, YR_TOUCH_FILL_MAX) : 1;
     scale_set(t, t->zoom, t->aw / 2, seen_h(t) / 2, (float)t->cx, (float)t->cy);
 }
 
@@ -78,11 +83,30 @@ void yr_touch_pic(yr_touch *t, float w, float h) {
     else place_again(t);
 }
 
+void yr_touch_fill(yr_touch *t, bool on) {
+    t->fill = on;
+    t->own = false;
+    place_again(t);
+}
+
+static void pan(yr_touch *t, float dx, float dy) {   /* (the place in its middle is what stays in sight: place_again) */
+    float w = t->pw * t->scale, h = t->ph * t->scale;
+    if (w <= 0 || h <= 0) return;
+    t->ox += dx;
+    t->oy += dy;
+    place(t);
+    t->cx = clamp01((t->aw / 2 - t->ox) / w);
+    t->cy = clamp01((seen_h(t) / 2 - t->oy) / h);
+}
+
 void yr_touch_zoom(yr_touch *t, float zoom) {
+    t->own = true;
     scale_set(t, zoom, t->ox + (float)t->cx * t->pw * t->scale, t->oy + (float)t->cy * t->ph * t->scale, (float)t->cx, (float)t->cy);
 }
 
 /* ---- what is sent ---- */
+
+static void out(yr_touch *t, yr_input *e) { if (t->mode != YR_TOUCH_LOOK) t->emit(t->u, e); }
 
 static void send_move(yr_touch *t) {
     yr_input e;
@@ -90,7 +114,7 @@ static void send_move(yr_touch *t) {
     e.type = YR_IN_MOVE;
     e.x = (uint16_t)lround(t->cx * 65535);
     e.y = (uint16_t)lround(t->cy * 65535);
-    t->emit(t->u, &e);
+    out(t, &e);
 }
 
 static void send_button(yr_touch *t, int b, bool down) {
@@ -99,7 +123,7 @@ static void send_button(yr_touch *t, int b, bool down) {
     e.type = YR_IN_BUTTON;
     e.button = (uint8_t)b;
     e.down = down;
-    t->emit(t->u, &e);
+    out(t, &e);
 }
 
 static void send_wheel(yr_touch *t, float dx, float dy) {   /* points the fingers went */
@@ -117,7 +141,7 @@ static void send_wheel(yr_touch *t, float dx, float dy) {   /* points the finger
     if (!e.dx && !e.dy) return;
     t->wx -= (float)e.dx;
     t->wy -= (float)e.dy;
-    t->emit(t->u, &e);
+    out(t, &e);
 }
 
 static void sign(yr_touch *t, int what) { if (t->sign) t->sign(t->u, what); }
@@ -175,7 +199,7 @@ static void down(yr_touch *t, const yr_finger *p, double now) {
     t->f[t->n].x0 = t->f[t->n].x = p->x;
     t->f[t->n].y0 = t->f[t->n].y = p->y;
     t->n++;
-    t->runs = false;
+    t->runs = t->mouse = false;
     if (t->n == 1) {
         t->g = G_ONE;
         t->t0 = t->move_t = now;
@@ -197,7 +221,8 @@ static void moved(yr_touch *t, double now) {
     switch (t->g) {
     case G_ONE:
         if (hypotf(x - t->f[0].x0, y - t->f[0].y0) <= YR_TOUCH_SLOP) return;
-        if (t->mode == YR_TOUCH_DIRECT) {
+        if (t->mode == YR_TOUCH_LOOK) { t->g = G_PAN; pan(t, x - t->f[0].x0, y - t->f[0].y0); }
+        else if (t->mode == YR_TOUCH_DIRECT) {
             if (!to(t, t->f[0].x0, t->f[0].y0, false)) { t->g = G_DONE; return; }
             send_button(t, YR_BTN_LEFT, true);
             t->held = true;
@@ -219,11 +244,16 @@ static void moved(yr_touch *t, double now) {
             t->g = G_ZOOM;
             t->dist0 = two_dist(t);
             t->zoom0 = t->zoom;
-            t->ax = t->pw * t->scale > 0 ? (mx - t->ox) / (t->pw * t->scale) : 0.5f;
-            t->ay = t->ph * t->scale > 0 ? (my - t->oy) / (t->ph * t->scale) : 0.5f;
+            t->own = true;
+            t->below = my > seen_h(t);   /* (on a pad under the picture) */
+            t->zx = t->ox + (float)t->cx * t->pw * t->scale;
+            t->zy = t->oy + (float)t->cy * t->ph * t->scale;
+            t->ax = t->below ? (float)t->cx : t->pw * t->scale > 0 ? (mx - t->ox) / (t->pw * t->scale) : 0.5f;
+            t->ay = t->below ? (float)t->cy : t->ph * t->scale > 0 ? (my - t->oy) / (t->ph * t->scale) : 0.5f;
         } else if (went > YR_TOUCH_SLOP) {
             if (t->mode == YR_TOUCH_DIRECT) to(t, mx, my, true);   /* (what is under the fingers scrolls) */
-            t->g = G_SCROLL;
+            t->g = t->mode == YR_TOUCH_LOOK ? G_PAN : G_SCROLL;
+            if (t->g == G_PAN) pan(t, mx - t->mx, my - t->my);
         } else return;
         t->mx = mx;
         t->my = my;
@@ -244,8 +274,13 @@ static void moved(yr_touch *t, double now) {
         return;
     case G_ZOOM:
         if (t->n != 2 || t->dist0 <= 0) return;
-        scale_set(t, t->zoom0 * two_dist(t) / t->dist0, mx, my, t->ax, t->ay);
+        scale_set(t, t->zoom0 * two_dist(t) / t->dist0, t->below ? t->zx : mx, t->below ? t->zy : my, t->ax, t->ay);
+        if (t->mode == YR_TOUCH_LOOK) pan(t, 0, 0);
         return;
+    case G_PAN:
+        if (t->n > 1) { x = mx; y = my; }
+        pan(t, x - t->mx, y - t->my);
+        break;
     case G_THREE:
         for (int i = 0; i < t->n; i++) if (hypotf(t->f[i].x - t->f[i].x0, t->f[i].y - t->f[i].y0) > THREE_SLOP) t->g = G_DONE;
         return;
@@ -256,7 +291,24 @@ static void moved(yr_touch *t, double now) {
     t->move_t = now;
 }
 
+static void about(yr_touch *t, float zoom, float x, float y) {   /* the person's: what is at x, y stays there */
+    float w = t->pw * t->scale, h = t->ph * t->scale;
+    if (w <= 0 || h <= 0) return;
+    t->own = true;
+    scale_set(t, zoom, x, y, (x - t->ox) / w, (y - t->oy) / h);
+}
+
 static void tapped(yr_touch *t, double now) {
+    if (t->mode == YR_TOUCH_LOOK) {
+        float x = t->f[0].x0, y = t->f[0].y0;
+        bool twice = now - t->tap_t < SAME_S && hypotf(x - t->tap_x, y - t->tap_y) < SAME_PLACE * 2;
+        t->tap_t = twice ? 0 : now;
+        t->tap_x = x;
+        t->tap_y = y;
+        if (twice) { about(t, t->zoom > 1.01f ? 1 : YR_TOUCH_LOOK_ZOOM, x, y); pan(t, 0, 0); }
+        return;
+    }
+    if (t->btn & 1u << YR_BTN_LEFT) return;   /* (held by a button already) */
     if (t->mode == YR_TOUCH_PAD) {
         release(t);   /* (the tap before this one: a double click) */
         send_move(t);
@@ -284,7 +336,8 @@ static void up(yr_touch *t, int id, double now) {
             else release(t);   /* (a tap, then a finger that rested: the tap's click ends) */
         } else if (t->g == G_DRAG) release(t);
         else if (t->g == G_TWO && now - t->t2 < YR_TOUCH_TAP_S) {
-            if (t->mode == YR_TOUCH_PAD || to(t, t->mx, t->my, false)) {
+            if (t->mode == YR_TOUCH_LOOK) {   /* nothing */
+            } else if (t->mode == YR_TOUCH_PAD || to(t, t->mx, t->my, false)) {
                 send_button(t, YR_BTN_RIGHT, true);
                 send_button(t, YR_BTN_RIGHT, false);
                 sign(t, YR_TS_RIGHT);
@@ -299,13 +352,15 @@ static void up(yr_touch *t, int id, double now) {
         t->runs = now - t->move_t < RUN_STALE_S && hypotf(t->vx, t->vy) > RUN_MIN;
         t->tick_t = now;
         t->g = G_DONE;
-    } else if (t->g == G_ZOOM) t->g = G_DONE;
+    } else if (t->g == G_ZOOM || t->g == G_PAN) t->g = G_DONE;
     t->n--;
     for (; i < t->n; i++) t->f[i] = t->f[i + 1];
 }
 
 void yr_touch_let_go(yr_touch *t) {
     release(t);
+    for (int b = 1; t->btn; b++) if (t->btn >> b & 1) { t->btn &= ~(1u << b); send_button(t, b, false); }
+    t->mouse = false;
     t->n = 0;
     t->g = G_NONE;
     t->again = t->runs = false;
@@ -331,17 +386,93 @@ void yr_touch_points(yr_touch *t, int what, const yr_finger *p, int n, double no
     }
 }
 
+/* ---- the buttons on the screen, a mouse ---- */
+
+void yr_touch_button(yr_touch *t, int b, bool down) {
+    if (b < YR_BTN_LEFT || b > YR_BTN_FORWARD) return;
+    unsigned bit = 1u << b;
+    if (!(t->btn & bit) == !down) return;
+    if (!down) { t->btn &= ~bit; send_button(t, b, false); return; }
+    t->btn |= bit;
+    if (b == YR_BTN_LEFT && t->held) { t->held = false; return; }   /* (a finger holds it: the button does from now on) */
+    send_move(t);
+    send_button(t, b, true);
+}
+
+void yr_touch_mouse(yr_touch *t, float x, float y) {
+    if (t->mouse && x == t->msx && y == t->msy) return;
+    t->mouse = true;
+    t->msx = x;
+    t->msy = y;
+    if (t->mode != YR_TOUCH_LOOK) t->beside = !to(t, x, y, t->btn != 0);
+}
+
+void yr_touch_mouse_gone(yr_touch *t) { t->mouse = false; t->edge_t = 0; }
+
+void yr_touch_mouse_button(yr_touch *t, int b, bool down, float x, float y) {
+    yr_touch_mouse(t, x, y);
+    if (down && t->beside) return;
+    yr_touch_button(t, b, down);
+}
+
+void yr_touch_wheel(yr_touch *t, float dx, float dy, bool notches) {
+    t->runs = false;
+    if (t->mode == YR_TOUCH_LOOK) { float k = notches ? NOTCH : 1; pan(t, dx * k, dy * k); return; }
+    if (!notches) { send_wheel(t, dx, dy); return; }
+    if (dx != rintf(dx) || dy != rintf(dy)) { send_wheel(t, dx * NOTCH, dy * NOTCH); return; }   /* (a fine wheel: a Mac takes whole notches only) */
+    yr_input e;
+    memset(&e, 0, sizeof e);
+    e.type = YR_IN_WHEEL;
+    e.dx = (int32_t)dx * 120;
+    e.dy = (int32_t)dy * 120;
+    if (e.dx || e.dy) out(t, &e);
+}
+
+void yr_touch_wheel_run(yr_touch *t, float vx, float vy, double now) {
+    if (t->mode == YR_TOUCH_LOOK || hypotf(vx, vy) <= RUN_MIN) return;
+    t->vx = vx;
+    t->vy = vy;
+    t->tick_t = now;
+    t->runs = true;
+}
+
+void yr_touch_pinch(yr_touch *t, float factor, float x, float y) {
+    if (!(factor > 0)) return;
+    about(t, t->zoom * factor, x, y);
+    if (t->mode == YR_TOUCH_LOOK) pan(t, 0, 0);
+}
+
+static float push(float at, float end, float lo, float size) {   /* how fast the picture (from lo, so large) is to move here */
+    if (at < MOUSE_EDGE && lo < 0) return MOUSE_EDGE_V * clampf(1 - at / MOUSE_EDGE, 0, 1);
+    if (at > end - MOUSE_EDGE && lo + size > end) return -MOUSE_EDGE_V * clampf(1 - (end - at) / MOUSE_EDGE, 0, 1);
+    return 0;
+}
+
+static bool edge(yr_touch *t, double now) {
+    if (!t->mouse || t->mode == YR_TOUCH_LOOK) return false;
+    float vx = push(t->msx, t->aw, t->ox, t->pw * t->scale), vy = push(t->msy, seen_h(t), t->oy, t->ph * t->scale);
+    if (vx == 0 && vy == 0) { t->edge_t = 0; return false; }
+    float dt = t->edge_t > 0 ? clampf((float)(now - t->edge_t), 0, 0.1f) : 0;
+    t->edge_t = now;
+    t->ox += vx * dt;
+    t->oy += vy * dt;
+    place(t);
+    to(t, t->msx, t->msy, true);
+    return true;
+}
+
 bool yr_touch_tick(yr_touch *t, double now) {
     if (t->held && t->g == G_NONE && now - t->held_t >= YR_TOUCH_AGAIN_S) release(t);
-    if (t->g == G_ONE && now - t->t0 >= YR_TOUCH_HOLD_S) {
+    if (t->g == G_ONE && t->mode != YR_TOUCH_LOOK && now - t->t0 >= YR_TOUCH_HOLD_S) {
         if (t->mode == YR_TOUCH_PAD) {
-            if (!t->held) { send_move(t); send_button(t, YR_BTN_LEFT, true); }
-            t->held = true;
-            t->g = G_DRAG;
+            bool button = t->btn & 1u << YR_BTN_LEFT;   /* (held by a button already: the finger only moves) */
+            if (!t->held && !button) { send_move(t); send_button(t, YR_BTN_LEFT, true); }
+            t->held = !button;
+            t->g = button ? G_MOVE : G_DRAG;
             t->mx = t->f[0].x;
             t->my = t->f[0].y;
             t->move_t = now;
-            sign(t, YR_TS_DRAG);
+            if (!button) sign(t, YR_TS_DRAG);
         } else {
             t->g = G_DONE;
             if (to(t, t->f[0].x0, t->f[0].y0, false)) {
@@ -359,5 +490,6 @@ bool yr_touch_tick(yr_touch *t, double now) {
         t->vy *= k;
         t->runs = hypotf(t->vx, t->vy) > RUN_END;
     }
-    return t->held || t->g == G_ONE || t->runs;
+    bool pushed = edge(t, now);
+    return t->held || (t->g == G_ONE && t->mode != YR_TOUCH_LOOK) || t->runs || pushed;
 }

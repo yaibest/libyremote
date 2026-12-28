@@ -340,8 +340,7 @@ static bool takes_keys(const yr_remote_view *v) { return v->v && v->control && !
 
 bool yr_remote_view_typing(const yr_remote_view *v) { return takes_keys(v) && v->keymap && v->keymap->text; }
 
-/* (keymap->text) whether this key is this computer's: what types, Shift, the locks; all of them while its input method
- * composes. Not with Ctrl, Alt or GUI down: those are shortcuts, the other computer's */
+/* (keymap->text) whether this key is this computer's (proto/keystate.h yr_keys_stays) */
 static bool stays_here(cui_ctx *ui, yr_remote_view *v, uint16_t u, bool down, int mods) {
     int caret;
     const char *pre = ui ? cui_preedit_text(ui, &caret) : NULL;
@@ -355,11 +354,7 @@ static bool stays_here(cui_ctx *ui, yr_remote_view *v, uint16_t u, bool down, in
 #else
     (void)mods; (void)down;
 #endif
-    if (pre && pre[0]) return true;
-    if (u == 0xe1 || u == 0xe5 || u == 0x39 || u == 0x53) return true;
-    if (!yr_hid_types(u)) return false;
-    for (int i = 0; i < 8; i++) if (v->keys.sent[0xe0 + i] && !(YR_HID_MODS_SHIFT >> i & 1)) return false;
-    return true;
+    return yr_keys_stays(&v->keys, v->keymap, u, pre && pre[0]);
 }
 
 bool yr_remote_view_key(yr_remote_view *v, int code, bool down, int mods) {

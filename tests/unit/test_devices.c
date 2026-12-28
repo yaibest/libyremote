@@ -182,15 +182,15 @@ void test_book(void) {
     CHECK(!p.id[0] && !p.busy && p.why == YR_PFE_NONE);
     CHECK(!yr_book_connect(b, "5", "code", &(yr_phone_cfg){ 0 }, err, sizeof err) && !strcmp(err, "no platform"));
     CHECK(!yr_book_connect(b, "a b/c", "", &(yr_phone_cfg){ 0 }, err, sizeof err));
-    yr_book_reached(b, "10.0.0.2:7300", "desk", 1);
-    yr_book_reached(b, "5", "", 1);
+    yr_book_reached(b, "10.0.0.2:7300", "desk", YR_OS_MAC, 1);
+    yr_book_reached(b, "5", "", 0, 1);
     CHECK(yr_book_save(b, "10.0.0.2:7300", "", true) && yr_book_rename(b, "5", "five"));
     yr_book_platform_use(b, "ftp://x", "");
     do yr_book_platform_look(b, &p); while (p.busy);
     CHECK(p.why == YR_PFE_ADDRESS && !p.id[0]);
     yr_book_close(b);
     b = yr_book_open(&(yr_book_cfg){ .data_dir = dir });      /* (all of it kept) */
-    CHECK(yr_book_list(b, e, 8, NULL) == 2 && e[0].pinned && !strcmp(e[0].name, "desk") && !strcmp(e[1].name, "five") && e[1].last > 0);
+    CHECK(yr_book_list(b, e, 8, NULL) == 2 && e[0].pinned && !strcmp(e[0].name, "desk") && !strcmp(e[1].name, "five") && e[1].last > 0 && e[0].os == YR_OS_MAC && !e[1].os);
     yr_book_forget(b, "5");
     CHECK(yr_book_list(b, e, 8, NULL) == 1);
     yr_book_clear(b);
