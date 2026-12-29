@@ -199,6 +199,19 @@ static void sets_add(sets *s, uint8_t codec, const uint8_t *p, size_t n) {
     s->n[s->count++] = n;
 }
 
+/* the same set, or HEVC's VPS or SPS with another level and nothing else: an encoder made again at another rate says
+ * another one (VideoToolbox: 5.0 below 25 Mbit/s, 5.1 above), and no picture is decoded differently for it */
+static bool set_same(uint8_t codec, const uint8_t *a, size_t an, const uint8_t *b, size_t bn) {
+    if (an == bn && !memcmp(a, b, an)) return true;
+    int t = a[0] >> 1 & 63;
+    if (codec != YR_CODEC_HEVC || a[0] != b[0] || (t != 32 && t != 33)) return false;
+    uint8_t x[YR_PARAMS_MAX], y[YR_PARAMS_MAX];
+    size_t n = unescaped(a, an, x, sizeof x), level = t == 32 ? 17 : 14;   /* (general_level_idc) */
+    if (n <= level || unescaped(b, bn, y, sizeof y) != n) return false;
+    y[level] = x[level];
+    return !memcmp(x, y, n);
+}
+
 int yr_mp4_add(yr_mp4 *m, const yr_frame *f) {
     if (f->codec != YR_CODEC_H264 && f->codec != YR_CODEC_HEVC) return YR_MP4_CODEC;
     bool key = (f->flags & YR_FF_KEY) != 0;
@@ -225,7 +238,7 @@ int yr_mp4_add(yr_mp4 *m, const yr_frame *f) {
     if (s.bad || !pic || at > f->data_len || body >= KEY) return YR_MP4_WAIT;
     if (m->n && s.count) {
         bool same = s.count == m->nset;
-        for (int i = 0; same && i < s.count; i++) same = s.n[i] == m->setn[i] && !memcmp(s.p[i], m->set[i], s.n[i]);
+        for (int i = 0; same && i < s.count; i++) same = set_same(f->codec, m->set[i], m->setn[i], s.p[i], s.n[i]);
         if (!same) return YR_MP4_OTHER;
     }
     if (!m->n) {

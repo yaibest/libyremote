@@ -28,7 +28,8 @@ typedef struct { const uint8_t *p; size_t n; } yr_mp4_part;
 yr_mp4 *yr_mp4_new(void);
 void yr_mp4_free(yr_mp4 *m);
 /* the next frame: 0 taken; YR_MP4_WAIT: left out (no key frame yet, or nothing usable in it); YR_MP4_OTHER: it does not
- * belong in this file (another size, codec or parameter sets; the table full): finish it and give it to a new one;
+ * belong in this file (another size, codec or parameter sets, HEVC's level aside; the table full): finish it and give it
+ * to a new one;
  * YR_MP4_CODEC: a codec this does not write */
 enum { YR_MP4_WAIT = 1, YR_MP4_OTHER, YR_MP4_CODEC };
 int yr_mp4_add(yr_mp4 *m, const yr_frame *f);

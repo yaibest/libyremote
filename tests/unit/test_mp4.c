@@ -91,7 +91,32 @@ static void one_codec(uint8_t codec, const char *hex, uint8_t key_nal, uint8_t n
     yr_mp4_free(m);
 }
 
+/* HEVC's level, in the VPS and the SPS, changes with the encoder's rate: the same file. Any other byte: another */
+static void level_only(void) {
+    uint8_t ps[256], key[] = { 0, 0, 0, 5, 0x28, 1, 2, 3, 4 };
+    yr_frame f = { .frame = 1, .t_capture = 5000000, .w = 192, .h = 128, .codec = YR_CODEC_HEVC, .data = key, .data_len = sizeof key,
+                   .flags = YR_FF_KEY | YR_FF_STANDALONE, .params = ps };
+    f.params_len = params(HEVC, ps);
+    size_t vps = 2, vn = ps[0], sps = vps + vn + 2, sn = ps[sps - 2];
+    yr_mp4 *m = yr_mp4_new();
+    CHECK_EQ(yr_mp4_add(m, &f), 0);
+    int taken = 0;
+    for (size_t i = 0; i < f.params_len; i++) {
+        bool v = i >= vps + 2 && i < vps + vn, s = i >= sps + 2 && i < sps + sn;
+        if (!v && !s) continue;
+        uint8_t was = ps[i];
+        ps[i] = (uint8_t)(was ^ 0x44);
+        int r = yr_mp4_add(m, &f);
+        if (was == 0x3c) { CHECK_EQ(r, 0); taken++; }   /* (level 2: this byte only) */
+        else CHECK_EQ(r, YR_MP4_OTHER);
+        ps[i] = was;
+    }
+    CHECK_EQ(taken, 2);
+    yr_mp4_free(m);
+}
+
 void test_proto_mp4(void) {
     one_codec(YR_CODEC_H264, AVC, 0x65, 0x41, "avc1", "avcC");
     one_codec(YR_CODEC_HEVC, HEVC, 0x28, 0x02, "hvc1", "hvcC");
+    level_only();
 }
