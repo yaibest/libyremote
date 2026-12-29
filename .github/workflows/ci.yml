@@ -1,0 +1,60 @@
+# Each push and pull request: libyremote alone, its dependencies from deps.lock. macOS and Linux run tests/run.sh (the
+# layers, the unit tests with ASan and UBSan, the fuzz seeds); Windows is built with Visual Studio 2022, as YRemote is,
+# and runs the unit tests; and it is built with MinGW-w64, as ycode is.
+# Not run here:
+#   - video_codec, video_rate, video_floor (they encode): GitHub's Windows machines have no hardware encoder, and the
+#     encoder of its Macs stops answering at times; Linux has no codec yet and does not build them. tests/run.sh on a Mac.
+#   - ASan, UBSan and the fuzz seeds on Windows: YREMOTE_ASAN and YREMOTE_FUZZ are for clang and gcc
+#   - what MinGW-w64 built: Visual Studio's build runs the same tests
+#   - the phones' builds and the end-to-end checks: YRemote's CI and its tests/run.sh
+# A job GitHub found no machine for is queued again by retry.yml.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - run: sudo apt-get update -q && sudo apt-get install -yq cmake clang libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl-dev
+      - run: JOBS=4 tests/run.sh
+
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - run: JOBS=4 tests/run.sh -video_codec -video_rate -video_floor
+
+  windows:
+    runs-on: windows-2022   # (Visual Studio 2022)
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - run: tools/fetch-deps.sh
+        shell: bash
+      - run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - run: cmake --build build --config Release -- /m /v:minimal
+      - run: build\Release\yremote_unit.exe -video_codec -video_rate -video_floor
+
+  mingw:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - run: sudo apt-get update -q && sudo apt-get install -yq cmake mingw-w64
+      - run: tools/fetch-deps.sh
+      - run: cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-x64.cmake -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-win -j4

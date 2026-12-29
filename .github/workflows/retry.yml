@@ -1,0 +1,26 @@
+# GitHub is at times short of macOS machines: a job waits 15 minutes and ends "cancelled" with no machine and no step
+# run. A run that failed only so is queued again, at most twice. A job that started and failed is not run again.
+name: retry
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          [ "$CONCLUSION" != cancelled ] || { echo "cancelled by a person or a newer push"; exit 0; }
+          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN/jobs" --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | if (.runner_name // "") == "" then "never" else "started" end')
+          echo "$jobs" | sort | uniq -c
+          if grep -q never <<<"$jobs" && ! grep -q started <<<"$jobs"; then gh run rerun "$RUN" --failed -R "$REPO"; fi
