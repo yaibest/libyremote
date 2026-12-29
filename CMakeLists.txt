@@ -3,12 +3,15 @@
 #   yremote_ui (yr_remote_view). The program brings the libraries it shares (cmake/deps.cmake: yremote_add_deps, or
 #   its own targets of the same names) and defines ybase's YB_APP and calls yr_ident_set (yremote/base/ident.h).
 # Built on its own (its tests: tests/run.sh), it takes those libraries from YREMOTE_DEPS_DIR: by default the folder it
-# is in, as a submodule in a program's third_party/ (YRemote's, ycode's).
+# is in, as a submodule in a program's third_party/ (YRemote's, ycode's); checked out alone, build/deps/third_party
+# (tools/fetch-deps.sh, deps.lock).
 cmake_minimum_required(VERSION 3.20)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/version.cmake)
+yremote_read_version(${CMAKE_CURRENT_LIST_DIR}/src/yremote/version.h YREMOTE_LIB YR_LIB_VERSION)
 if(APPLE)
-    project(libyremote C OBJC)
+    project(libyremote VERSION ${YR_LIB_VERSION} LANGUAGES C OBJC)
 else()
-    project(libyremote C)
+    project(libyremote VERSION ${YR_LIB_VERSION} LANGUAGES C)
 endif()
 set(YR_TOP ${PROJECT_IS_TOP_LEVEL})
 option(YREMOTE_ASAN "Debug build with AddressSanitizer and UBSan" OFF)
@@ -20,13 +23,22 @@ set(L ${CMAKE_CURRENT_SOURCE_DIR})
 
 if(YR_TOP)
     set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-    set(YREMOTE_DEPS_DIR "${L}/.." CACHE PATH "The shared libraries' folder (cmake/deps.cmake), when built on its own")
+    set(yr_deps "${L}/..")
+    if(NOT EXISTS "${L}/../ybase/CMakeLists.txt")
+        set(yr_deps "${L}/build/deps/third_party")
+    endif()
+    set(YREMOTE_DEPS_DIR "${yr_deps}" CACHE PATH "The shared libraries' folder (cmake/deps.cmake), when built on its own")
     include(${L}/cmake/deps.cmake)
     yremote_sanitizers()
     if(YREMOTE_FUZZ)
         set(YREMOTE_LIB_UI OFF)
     endif()
     yremote_add_deps(${YREMOTE_DEPS_DIR} ${YREMOTE_LIB_UI})
+endif()
+# the oldest this version is tested with (0.x: an older minor may have another interface)
+yremote_need(ybase src/base/ybase.h YBASE 0.9.0)
+if(YREMOTE_LIB_UI)
+    yremote_need(ykit include/ykit/version.h YKIT 0.32.0)
 endif()
 
 # ---- libyremote's own third party (only it uses them) ----

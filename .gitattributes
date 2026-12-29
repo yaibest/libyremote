@@ -1,0 +1,3 @@
+# read by bash, on Windows too (Git Bash)
+*.sh text eol=lf
+deps.lock text eol=lf

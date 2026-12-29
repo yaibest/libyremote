@@ -34,14 +34,29 @@ Data folders, program names and versions go in through each part's `*_cfg` / opt
 | `yremote/service/service.h` | the system service and its session process |
 | `yremote/ui/remote_view.h` | the CUI part showing a viewer's picture |
 | `yremote/proto/caps.h`, `yremote/proto/input.h` | what those need |
+| `yremote/version.h` | the library's version, `YREMOTE_LIB_VERSION_MAJOR` / `MINOR` / `PATCH` (`CHANGELOG.md`) |
 
 The other headers are the library's own and may change.
 
 ## Building and testing on its own
 
-As a submodule in a program's `third_party/`, it finds the shared libraries beside it (`YREMOTE_DEPS_DIR` otherwise):
+```
+tests/run.sh               the dependencies, a build, the layering check, unit tests (ASan/UBSan), fuzz seeds
+tests/run.sh -video_codec -video_rate -video_floor     the same without a hardware encoder
+tools/fuzz.sh 60 fuzz_msg  fuzz one target for 60 s (needs a clang with libFuzzer)
+```
+
+In a checkout of this repository only, the shared libraries are fetched into `build/deps` at the commits of `deps.lock`
+(`tools/fetch-deps.sh`); as a submodule in a program's `third_party/` the ones beside it are used (`YREMOTE_DEPS_DIR`
+names another folder). It needs git, CMake 3.20 and a C compiler; on Ubuntu also `clang libx11-dev libxcursor-dev
+libxrandr-dev libxi-dev libgl-dev`. Linux has the protocol, the sessions and the viewer's core, and no screen capture,
+codec or input yet: the tests that encode are not built there.
+
+On Windows (Visual Studio 2022; the script in Git Bash):
 
 ```
-tests/run.sh               layering check, unit tests (ASan/UBSan), fuzz seeds
-tools/fuzz.sh 60 fuzz_msg  fuzz one target for 60 s (needs a clang with libFuzzer)
+bash tools/fetch-deps.sh
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+build\Release\yremote_unit.exe
 ```

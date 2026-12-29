@@ -3,8 +3,8 @@
 #   base < proto, os;  session: base proto os (+ libnpf);  host, viewer: base proto os session;  service: + host;
 #   ui: base proto os viewer (+ CUI)
 # Also: the library's own headers always with the yremote/ prefix (a bare "base/x.h" is ybase's); no YB_APP defined in
-# the library (it is the program's); no bare snprintf (yb_snprintf: never a character cut in half). Prints what breaks
-# a rule and exits 1.
+# the library (it is the program's); no bare snprintf (yb_snprintf: never a character cut in half); version.h's version
+# is the CHANGELOG's newest. Prints what breaks a rule and exits 1.
 cd "$(dirname "$0")/.."
 status=0
 allowed() {
@@ -41,5 +41,8 @@ if grep -rn 'yb_app_info YB_APP' src; then echo "check-deps: YB_APP defined in t
 if grep -rnE '(^|[^_a-z])snprintf\(' src --include=*.c --include=*.m --include=*.h | grep -v 'yb_snprintf\|vsnprintf'; then
     echo "check-deps: bare snprintf (use yb_snprintf)"; status=1
 fi
+v=$(sed -nE 's/^#define YREMOTE_LIB_VERSION_(MAJOR|MINOR|PATCH) +//p' src/yremote/version.h | paste -sd. -)
+c=$(sed -n 's/^## \([0-9][0-9.]*\) .*/\1/p' CHANGELOG.md | head -1)
+if [ -z "$v" ] || [ "$v" != "$c" ]; then echo "check-deps: src/yremote/version.h says $v, CHANGELOG.md's newest is $c"; status=1; fi
 [ $status = 0 ] && echo "check-deps ok"
 exit $status

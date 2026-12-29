@@ -1,0 +1,13 @@
+# libyremote's dependencies when it is built alone (its CI, its own work outside a program's checkout); in a program's
+# third_party/ the program's own copies beside it are used (CMakeLists.txt: YREMOTE_DEPS_DIR). One line each: name,
+# where, the commit. tools/fetch-deps.sh reads it. The commits are the ones YRemote pins: they go up with its.
+#
+# CUI and YKit (yremote_ui), libnpf (the sessions), ybase (the base): yaibest's forks and libraries
+cui https://github.com/yaibest/CUI.git e7b4f3af375761bb25a1e1ffb9c544a33d0fedf6
+ykit https://github.com/yaibest/ykit.git e1043233396da111340b198894ae30480caf9baa
+libnpf https://github.com/yaibest/libnpf.git 2d6ec591a0b56cac1af858345904452454b19799
+ybase https://github.com/yaibest/ybase.git f98074c3868c27932935691fb2549d36a17058d7
+# the vendored C libraries from ycode's third_party/ (one copy of each, the bytes ycode and YRemote ship): libuv 1.53.0
+# (patched), yyjson 0.13.0, Monocypher 4.0.3; for the terminal's page XZ Embedded, Wuffs 0.4's declarations and
+# libghostty-vt's prebuilt libraries
+ycode https://github.com/yaibest/ycode.git 756202e6a7063ee12d79789000df58908419139f
