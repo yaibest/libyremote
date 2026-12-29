@@ -1,5 +1,6 @@
 /* The desktop's part of YRemote's window beyond ybase's os/wake.h (yb_wake_ui: waking the UI thread from any thread):
- * the window given to both, staying awake while connected, the person's attention, the language. desk_mac.m, desk_win.c */
+ * the window given to both, staying awake while connected, the person's attention, the language. desk_mac.m, desk_win.c,
+ * desk_none.c */
 #ifndef YR_OS_DESK_H
 #define YR_OS_DESK_H
 

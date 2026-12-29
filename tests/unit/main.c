@@ -102,6 +102,13 @@ TESTS(DECL)
 
 extern const yr_ident yr_test_ident;   /* (tests/app.c) */
 
+#ifdef __linux__
+/* LeakSanitizer (it runs on Linux only): what the terminals' loop keeps. ybase's timer for shells that did not end
+ * (os/pty_posix.c: orphan_timer) stays on the first loop for good, so uv_loop_close leaves the loop as it is */
+const char *__lsan_default_suppressions(void);
+const char *__lsan_default_suppressions(void) { return "leak:yr_terms_open\nleak:maybe_resize\n"; }
+#endif
+
 int main(int argc, char **argv) {
     yr_ident_set(&yr_test_ident);
     struct { const char *name; void (*fn)(void); } all[] = {

@@ -197,7 +197,7 @@ static void on_data(yb_pty *p, const char *data, size_t len, void *u) {
     if (c) pump(x->t, c);
 }
 
-static void on_exit(yb_pty *p, int status, void *u) {
+static void on_pty_exit(yb_pty *p, int status, void *u) {
     (void)p;
     term *x = u;
     x->pty = NULL;
@@ -206,7 +206,7 @@ static void on_exit(yb_pty *p, int status, void *u) {
     vconn *c = x->conn ? conn_of(x->t, x->conn) : NULL;
     if (c) pump(x->t, c);
 }
-static const yb_pty_handlers HANDLERS = { on_data, on_exit };
+static const yb_pty_handlers HANDLERS = { on_data, on_pty_exit };
 
 static void answer(yr_terms *t, vconn *c, uint32_t id, uint8_t status, const term *x) {
     yr_term_opened o;

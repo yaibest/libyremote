@@ -1,6 +1,6 @@
 # The libraries libyremote needs and does not bring itself, from a third_party folder laid out as YRemote's and ycode's
 # (submodules cui, ykit, libnpf, ybase; vendored libuv, yyjson, monocypher). A program that already has these targets
-# (ycode) skips this: libyremote needs only the targets uv_a, yyjson, ybase, yos_files, yos_desktop (macOS, Windows),
+# (ycode) skips this: libyremote needs only the targets uv_a, yyjson, ybase, yos_files, yos_desktop,
 # monocypher, npf_common, and cui and ykit for yremote_ui.
 #   yremote_sanitizers()          ASan / UBSan (YREMOTE_ASAN), the fuzz build's (YREMOTE_FUZZ): before any target
 #   yremote_add_deps(<dir> <ui>)  the libraries from <dir>; <ui> ON adds CUI and YKit too
@@ -70,7 +70,7 @@ endmacro()
 macro(yremote_add_deps TP WITH_UI)
     foreach(f libnpf/CMakeLists.txt libuv/CMakeLists.txt ybase/CMakeLists.txt yyjson/src/yyjson.c monocypher/monocypher.c)
         if(NOT EXISTS "${TP}/${f}")
-            message(FATAL_ERROR "${TP}/${f} is missing (git submodule update --init in the program)")
+            message(FATAL_ERROR "${TP}/${f} is missing (git submodule update --init in the program; libyremote alone: tools/fetch-deps.sh)")
         endif()
     endforeach()
     add_library(yr_yyjson STATIC ${TP}/yyjson/src/yyjson.c)
