@@ -3,6 +3,13 @@
 0.x: a minor version may change the interface; every such change is listed here. The newest version here is the one in
 `src/yremote/version.h` (`tools/check-deps.sh` compares them).
 
+## 0.1.1 (2026-12-29)
+
+- `yr_platform_fetch` (and `yr_book_platform_use`) by an address: a platform older than 0.1.6 answers with ycode's config
+  whatever model is asked for; it is refused now (`YR_PFE_NO_MODEL`, as when the platform says 404). It was taken before,
+  and the computer enrolled as ycode's for good. A config already kept works on as it did.
+- Tested with ybase 0.10.2 (`deps.lock`).
+
 ## 0.1.0 (2026-12-29)
 
 The first version with a number. The interface is what YRemote 0.1.1 and ycode already use (`CLAUDE.md` lists the headers).

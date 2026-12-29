@@ -6,7 +6,7 @@
 cui https://github.com/yaibest/CUI.git e7b4f3af375761bb25a1e1ffb9c544a33d0fedf6
 ykit https://github.com/yaibest/ykit.git e1043233396da111340b198894ae30480caf9baa
 libnpf https://github.com/yaibest/libnpf.git 2d6ec591a0b56cac1af858345904452454b19799
-ybase https://github.com/yaibest/ybase.git f98074c3868c27932935691fb2549d36a17058d7
+ybase https://github.com/yaibest/ybase.git 4dd11a34f525bb8e2d923e8e392b09e6a63d1b3d
 # the vendored C libraries from ycode's third_party/ (one copy of each, the bytes ycode and YRemote ship): libuv 1.53.0
 # (patched), yyjson 0.13.0, Monocypher 4.0.3; for the terminal's page XZ Embedded, Wuffs 0.4's declarations and
 # libghostty-vt's prebuilt libraries

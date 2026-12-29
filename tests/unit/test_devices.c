@@ -15,6 +15,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <uv.h>       /* (Windows: winsock2.h) */
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 void test_cards(void) {
     static yr_card_list l, m;
@@ -85,6 +92,107 @@ static int borrows, asked_out;
 static yr_node *no_node(void *u, bool *asks) { (void)u; (void)asks; borrows++; return NULL; }
 static void back(void *u) { (void)u; borrows--; }
 static void by_program(void *u, const char *body) { (void)u; if (!body) asked_out++; }
+
+/* a platform's answers on 127.0.0.1 */
+typedef struct { uv_os_sock_t fd; const char *status, *body; char asked[400]; } answers;
+
+static void answer_one(void *arg) {
+    answers *w = arg;
+    uv_os_sock_t c = accept(w->fd, NULL, NULL);
+    size_t n = 0;
+    while (n < sizeof w->asked - 1) {   /* (the line and its headers: the first of them is all that is looked at) */
+        int r = (int)recv(c, w->asked + n, (int)(sizeof w->asked - 1 - n), 0);
+        if (r <= 0) break;
+        n += (size_t)r;
+        w->asked[n] = 0;
+        if (strstr(w->asked, "\r\n\r\n")) break;
+    }
+    char h[1000];
+    int len = yb_snprintf(h, sizeof h, "HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+                          w->status, (int)strlen(w->body), w->body);
+    send(c, h, len, 0);
+#ifdef _WIN32
+    shutdown(c, SD_SEND);
+    while (recv(c, h, sizeof h, 0) > 0) {}
+    closesocket(c);
+#else
+    shutdown(c, SHUT_WR);
+    while (recv(c, h, sizeof h, 0) > 0) {}
+    close(c);
+#endif
+}
+
+static answers W;
+static uv_thread_t W_T;
+static void answers_start(const char *status, const char *body, char *address, size_t cap) {
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t al = sizeof a;
+    W = (answers){ .status = status, .body = body };
+#ifdef _WIN32
+    WSADATA wd;
+    CHECK(WSAStartup(MAKEWORD(2, 2), &wd) == 0);
+#endif
+    W.fd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(!bind(W.fd, (struct sockaddr *)&a, sizeof a) && !listen(W.fd, 4) && !getsockname(W.fd, (struct sockaddr *)&a, &al));
+    yb_snprintf(address, cap, "http://127.0.0.1:%d", ntohs(a.sin_port));
+    CHECK(!uv_thread_create(&W_T, answer_one, &W));
+}
+static void answers_end(void) {
+    uv_thread_join(&W_T);
+#ifdef _WIN32
+    closesocket(W.fd);
+#else
+    close(W.fd);
+#endif
+}
+
+#define CONFIG(cred, model) "{\"format\":\"ycode-platform/1\",\"name\":\"P\",\"roots\":[\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"]," \
+    "\"serverlist\":\"AAAA\",\"model_cred\":\"" cred "\"" model ",\"server_url\":\"wss://h.example/sig\"}"
+static const char OURS[] = CONFIG("NPFV2x", ",\"model\":\"yremote\""), YCODES[] = CONFIG("NPFV2x", ",\"model\":\"ycode\"");
+
+/* an old platform (before 0.1.6: ycode's config whatever is asked for) is refused, by its address and in the book */
+void test_platform_fetch(void) {
+    static const struct { const char *status, *body; int why; } v[] = {
+        { "200 OK", OURS, YR_PFE_NONE }, { "200 OK", YCODES, YR_PFE_NO_MODEL }, { "200 OK", CONFIG("NPFV2x", ""), YR_PFE_NO_MODEL },
+        { "200 OK", CONFIG("", ",\"model\":\"yremote\""), YR_PFE_OTHER }, { "200 OK", "<html>", YR_PFE_OTHER },
+        { "404 Not Found", "no such model", YR_PFE_NO_MODEL }, { "503 Service Unavailable", "", YR_PFE_HTTP } };
+    char at[60], text[80], dir[300], *c;
+    size_t n = 0;
+    int why;
+    c = yr_platform_fetch(OURS, &n, &why, text, sizeof text);          /* (pasted) */
+    CHECK(c && n == strlen(OURS) && why == YR_PFE_NONE);
+    free(c);
+    CHECK(!yr_platform_fetch(YCODES, &n, &why, text, sizeof text) && why == YR_PFE_OTHER);
+#if defined(__APPLE__) || defined(_WIN32)   /* (elsewhere no HTTP: os/fetch_none.c) */
+    for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) {
+        answers_start(v[i].status, v[i].body, at, sizeof at);
+        c = yr_platform_fetch(at, &n, &why, text, sizeof text);
+        answers_end();
+        CHECK(strstr(W.asked, "GET /.well-known/ycode-platform.json?model=yremote ") == W.asked);
+        CHECK(why == v[i].why && !c == (why != YR_PFE_NONE) && (!c || (n == strlen(OURS) && !strcmp(c, OURS))));
+        free(c);
+    }
+    yb_snprintf(dir, sizeof dir, "%s/yremote-fetch-%d", getenv("TMPDIR") ? getenv("TMPDIR") : getenv("TEMP") ? getenv("TEMP") : "/tmp", (int)(yr_now_us() % 1000000));
+    yr_book *b = yr_book_open(&(yr_book_cfg){ .data_dir = dir });
+    yr_book_platform p;
+    answers_start("200 OK", YCODES, at, sizeof at);
+    yr_book_platform_use(b, at, "");
+    do { yr_sleep_us(1000); yr_book_platform_look(b, &p); } while (p.busy);
+    answers_end();
+    CHECK(p.why == YR_PFE_NO_MODEL && !p.id[0]);
+    yr_book_close(b);
+    b = yr_book_open(&(yr_book_cfg){ .data_dir = dir });               /* (nothing of it kept) */
+    yr_book_platform_look(b, &p);
+    CHECK(!p.id[0]);
+    yr_book_close(b);
+    yr_remove(dir);
+#else
+    (void)v; (void)at; (void)dir;
+#endif
+}
 
 void test_account(void) {
     yr_platform p;

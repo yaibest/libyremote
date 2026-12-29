@@ -197,7 +197,8 @@ yr_node *yr_node_open(const yr_node_cfg *c, char *err, size_t errcap) {
         su.serverlist_len = pl.serverlist_len;
         if (c->host) {
             /* a host enrols with the model credential (its number); the platform's model for YRemote is "yremote"
-             * (design/platform.md): until the platform has it, the config's own model */
+             * (design/platform.md). Another in the config: kept from before yr_platform_fetch refused it; its computer
+             * goes on as it enrolled */
             su.model_cred = pl.model_cred[0] ? pl.model_cred : NULL;
             su.model = pl.model[0] ? pl.model : "yremote";
             su.machine_peers = 1;

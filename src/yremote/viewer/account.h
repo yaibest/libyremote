@@ -76,7 +76,7 @@ bool yr_account_due(yr_account *a);        /* a turn is wanted now (the program 
 /* A platform's config from its address, or from its link or JSON pasted: checked, one for this program. malloc'd (*len),
  * or NULL and *why. Waits for the network */
 enum { YR_PFE_NONE = 0, YR_PFE_ADDRESS /* not an address */, YR_PFE_OTHER /* no platform for this program */,
-       YR_PFE_NO_MODEL /* it does not know this kind of program */, YR_PFE_HTTP /* text: "HTTP 500" */, YR_PFE_NET /* text: the system's words */ };
+       YR_PFE_NO_MODEL /* it does not serve YRemote: older than 0.1.6 */, YR_PFE_HTTP /* text: "HTTP 500" */, YR_PFE_NET /* text: the system's words */ };
 char *yr_platform_fetch(const char *address, size_t *len, int *why, char *text, size_t cap);
 
 #endif

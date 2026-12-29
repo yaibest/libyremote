@@ -72,6 +72,7 @@ int unit_failures, unit_checks;
     X(home)            \
     X(qr)              \
     X(book)            \
+    X(platform_fetch)  \
     X(termkeys)        \
     X(viewer_touch)       \
     X(viewer_touch_view)  \

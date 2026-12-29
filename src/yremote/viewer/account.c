@@ -438,13 +438,14 @@ int yr_account_devices(yr_account *a, yr_device *out, int max, bool *more, uint6
 
 /* ---- a platform's config ---- */
 
-static bool for_us(const char *config, size_t len, bool model) {
+/* YR_PFE_NONE: one a YRemote computer can enrol with; NO_MODEL: another model's */
+static int for_us(const char *config, size_t len) {
     yr_platform p;
-    const char *why = NULL;
-    if (!yr_platform_parse(config, len, &p, &why)) return false;
-    bool ok = p.model_cred[0] && (!model || !strcmp(p.model, "yremote"));
+    const char *no = NULL;
+    if (!yr_platform_parse(config, len, &p, &no)) return YR_PFE_OTHER;
+    int why = strcmp(p.model, "yremote") ? YR_PFE_NO_MODEL : p.model_cred[0] ? YR_PFE_NONE : YR_PFE_OTHER;
     yr_platform_free(&p);
-    return ok;
+    return why;
 }
 
 char *yr_platform_fetch(const char *address, size_t *len, int *why, char *text, size_t cap) {
@@ -455,7 +456,7 @@ char *yr_platform_fetch(const char *address, size_t *len, int *why, char *text, 
     text[0] = 0;
     if (n && yr_platform_parse(address, n, &p, &no)) {   /* (a link or the JSON itself) */
         yr_platform_free(&p);
-        if (!for_us(address, n, true)) { *why = YR_PFE_OTHER; return NULL; }
+        if (for_us(address, n)) { *why = YR_PFE_OTHER; return NULL; }   /* (another model's: the wrong link, or an old platform's: not told apart) */
         *len = n;
         return yb_strndup(address, n);
     }
@@ -464,9 +465,12 @@ char *yr_platform_fetch(const char *address, size_t *len, int *why, char *text, 
     yb_snprintf(url + strlen(url), sizeof url - strlen(url), "?model=yremote");
     char *body = NULL, err[200] = "";
     int st = yr_http(url, NULL, 0, HTTP_S, &body, &n, err, sizeof err);
-    if (st == 200 && body && for_us(body, n, false)) { *len = n; return body; }
+    /* (a platform before 0.1.6 does not know ?model= and gives ycode's config: a computer that enrolled with it would be
+     * ycode's for good, whatever its platform is updated to) */
+    int is = st == 200 && body ? for_us(body, n) : YR_PFE_OTHER;
+    if (!is) { *len = n; return body; }
     free(body);
-    *why = st < 0 ? YR_PFE_NET : st == 404 ? YR_PFE_NO_MODEL : st == 200 ? YR_PFE_OTHER : YR_PFE_HTTP;
+    *why = st < 0 ? YR_PFE_NET : st == 404 ? YR_PFE_NO_MODEL : st == 200 ? is : YR_PFE_HTTP;
     if (st < 0) yb_snprintf(text, cap, "%s", err);
     else if (*why == YR_PFE_HTTP) yb_snprintf(text, cap, "HTTP %d", st);
     return NULL;
