@@ -196,9 +196,7 @@ void test_session_fwd(void) {
     /* one made before the channel is there waits for it */
     uint16_t p = rule(&w, 0, "localhost", s_port);
     CHECK(yr_port_is_taken(p) && !yr_port_is_ours(1));
-#if defined(__APPLE__) || defined(_WIN32)   /* (elsewhere it knows of none: no host there yet) */
     CHECK(yr_port_is_ours(p));
-#endif
     UNTIL(yr_fwd_wants(w.v));
     sk a = dial(p, 'e');
     uv_sleep(50);

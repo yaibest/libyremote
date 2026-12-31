@@ -2,6 +2,7 @@
  * encoder: -video_codec -video_rate -video_floor). Exits 1 when a check failed. */
 #include "unit.h"
 #include "yremote/base/ident.h"
+#include "yremote/service/user_host.h"
 
 #include <stdbool.h>
 
@@ -66,6 +67,7 @@ int unit_failures, unit_checks;
     X(proto_fwd)          \
     X(session_fwd)        \
     X(viewer_local_fs)    \
+    X(viewer_tools)       \
     X(cards) \
     X(invite) \
     X(account) \
@@ -112,6 +114,10 @@ const char *__lsan_default_suppressions(void) { return "leak:yr_terms_open\nleak
 
 int main(int argc, char **argv) {
     yr_ident_set(&yr_test_ident);
+    if (argc > 1 && !strcmp(argv[1], "--tools-host")) {   /* (test_tools.c starts it) */
+        static const yr_user_host_opts o = { .any_time = true };
+        return yr_user_host_run(&o);
+    }
     struct { const char *name; void (*fn)(void); } all[] = {
 #define ROW(n) { #n, test_##n },
         TESTS(ROW)

@@ -19,6 +19,7 @@
 #include "yremote/session/fwd.h"
 #include "yremote/viewer/movie.h"
 #include "yremote/viewer/termc.h"
+#include "yremote/viewer/tools.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -255,5 +256,6 @@ uint32_t yr_viewer_term_adopt(yr_viewer *v, const yr_term_kept *k);
  * the way back. false: no such rule */
 bool yr_viewer_fwd_set(yr_viewer *v, int i, const yr_fwd_rule *r);
 bool yr_viewer_fwd_look(yr_viewer *v, yr_fwd_looks *l);   /* how they are doing; false: there never was a rule */
+yr_tools_ref yr_viewer_tools(yr_viewer *v);               /* its files and ports, for the pages (tools.h); NULL: none */
 
 #endif

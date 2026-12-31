@@ -17,6 +17,7 @@
 #ifndef YR_DESK_H
 #define YR_DESK_H
 
+#include "yremote/ui/desk_words.h"
 #include "yremote/ui/files_page.h"
 #include "yremote/ui/ports_card.h"
 #include "yremote/ui/remote_view.h"
@@ -29,7 +30,7 @@
 #include <uv.h>
 
 #define YR_DESK_CONNS 8               /* computers connected to at once (architecture.md "上限"); one more: not opened */
-#define YR_DESK_HOST_VERSION 3        /* yr_desk_host's version: a hook added later is used only by a program that says
+#define YR_DESK_HOST_VERSION 4        /* yr_desk_host's version: a hook added later is used only by a program that says
                                        * a version that has it (yr_desk_host.version) */
 
 /* what the program lets the page do beyond its hooks (yr_desk_host.features; YR_DESK_F_ALL every one) */
@@ -95,6 +96,15 @@ typedef struct {
     uint8_t own_psk[32];
 } yr_desk_conn;
 
+/* what the files' and the ports' tabs show when the program has its own way to that computer's (yr_desk_host.tools) */
+typedef struct {
+    yr_files *files;                  /* the program's, with their tools set (yr_files_tools, yr_ports_tools): shown here and */
+    yr_ports *ports;                  /* on any page of its own, never in one frame both */
+    yr_tools_ref v;
+    int state;                        /* that way's: YR_VS_LIVE, or YR_VS_CONNECTING (it comes back) */
+    const char *no, *no_more;         /* why there are none (a line, and what to do about it), instead of the pages; NULL */
+} yr_desk_tools;
+
 struct yr_desk;
 typedef struct {
     int version;                      /* YR_DESK_HOST_VERSION when written */
@@ -140,6 +150,10 @@ typedef struct {
      * keeps: read into out (NUL ended, "" none) once, and written when one changed. NULL: they last as long as the session */
     void (*dmodes_load)(void *u, char *out, size_t cap);
     void (*dmodes_save)(void *u, const char *json);
+    /* (version 4) the slot's computer's files and ports by the program's own connection (viewer/tools.h): then the two
+     * tabs are about that, whatever the session has and was granted, picture or none. false: the session's own. Asked
+     * several times a frame. ports_save gets the ports' changes; ports_load is the program's own business then */
+    bool (*tools)(void *u, int slot, yr_desk_tools *t);
 } yr_desk_host;
 
 typedef struct yr_desk {
@@ -199,6 +213,7 @@ void yr_desk_tab(yr_desk *d, int slot, unsigned tab);
 void yr_desk_tab_close(yr_desk *d, int slot, unsigned tab);
 bool yr_desk_term_new(yr_desk *d, int slot, int shell);         /* another terminal, shown; false: YR_TERMS_MAX are open */
 bool yr_desk_has_term(void);                                    /* this build has them */
+bool yr_desk_tools_of(const yr_desk *d, int slot, yr_desk_tools *t);   /* the program's (host.tools); false: the session's own */
 int yr_desk_ports_of(const yr_desk *d, int slot);               /* the slot that has its computer's ports, -1 */
 int yr_desk_count(const yr_desk *d);
 bool yr_desk_key(yr_desk *d, int code, bool down, int mods);    /* the program's key hook: true taken */
@@ -226,7 +241,6 @@ const char *yr_desk_state_text(const yr_desk_conn *c);
 const char *yr_desk_why_text(const char *why);
 const char *yr_desk_path_text(int path);
 void yr_desk_perms_text(char *out, size_t cap, unsigned perms);   /* YR_PERM_* named: "control, files" */
-void yr_desk_size_text(char *out, size_t cap, uint64_t bytes);   /* "1.2 MB" */
 /* a file's line for people (sent, received, why not): the page's card, and the program's for its host's files */
 void yr_desk_file_text(char *out, size_t cap, const yr_xfer_ev *e);
 

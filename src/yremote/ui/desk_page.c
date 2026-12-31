@@ -795,6 +795,8 @@ static int tab_list(const yr_desk_conn *c, stab l[STABS_MAX]) {
     yr_display ds[YR_DISPLAYS_MAX];
     int nd = displays_of(c, ds, &cur);
     memset(l, 0, sizeof *l * STABS_MAX);
+    yr_desk_tools own;
+    bool has_own = yr_desk_tools_of(D, D->front, &own);
     for (int i = 0; i < (nd > 1 ? nd : 1); i++) {   /* (one display, or not known yet: "Picture") */
         stab *t = &l[n++];
         t->tab = YR_DTAB_PIC;
@@ -810,12 +812,12 @@ static int tab_list(const yr_desk_conn *c, stab l[STABS_MAX]) {
         t->tab = YR_DTAB_FILES;
         t->icon = CUI_ICON_FOLDER;
         t->active = c->page == YR_DTAB_FILES;
-        t->busy = !t->active && c->v && yr_files_running(c->v) > 0;
+        t->busy = !t->active && yr_files_running(has_own ? own.v : yr_viewer_tools(c->v)) > 0;
         yb_snprintf(t->name, sizeof t->name, "%s", YRD_S(YRD_tab_files));
     }
     if (D->host.features & YR_DESK_F_PORTS) {
         stab *t = &l[n++];
-        int o = yr_desk_ports_of(D, D->front), on = o >= 0 ? yr_ports_on(D->ports[o]) : 0;
+        int o = has_own ? -1 : yr_desk_ports_of(D, D->front), on = has_own ? (own.ports ? yr_ports_on(own.ports) : 0) : o >= 0 ? yr_ports_on(D->ports[o]) : 0;
         t->tab = YR_DTAB_PORTS;
         t->icon = CUI_ICON_LINK;
         t->active = c->page == YR_DTAB_PORTS;
@@ -955,6 +957,25 @@ static void ports_page(cui_ctx *ui, const yr_desk_conn *c) {
     bool away = c->state != YR_VS_LIVE, live = away || oc->state == YR_VS_LIVE;
     const yr_ports_kept *k = yr_ports_page(ui, D->ports[o], nm, live, away || (feat & YR_FEAT_FWD) != 0, away || granted);
     if (k && D->host.ports_save) D->host.ports_save(D->host.u, k);
+}
+
+/* the files' or the ports' page by the program's own way there (yr_desk_host.tools) */
+static void own_page(cui_ctx *ui, const yr_desk_conn *c, const yr_desk_tools *t, float w, float h) {
+    char nm[128];
+    uv_mutex_lock(&D->lock);
+    yb_snprintf(nm, sizeof nm, "%s", c->name);
+    uv_mutex_unlock(&D->lock);
+    bool files = c->page == YR_DTAB_FILES;
+    if (t->no || !(files ? (void *)t->files : (void *)t->ports)) {
+        cui_column(ui, .width = CUI_FILL, .height = CUI_PX(h), .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER, .bg = kit_c(kit_pal()->editor_bg), .pad = 24)
+            kit_empty(ui, t->no ? t->no : "", files ? CUI_ICON_FOLDER : CUI_ICON_LINK, t->no_more, NULL);
+        return;
+    }
+    if (files) { yr_files_page(ui, t->files, nm, t->state, true, w, h); return; }
+    cui_box(ui, .width = CUI_FILL, .height = CUI_PX(h), .bg = kit_c(kit_pal()->editor_bg)) {
+        const yr_ports_kept *k = yr_ports_page(ui, t->ports, nm, t->state == YR_VS_LIVE, true, true);
+        if (k && D->host.ports_save) D->host.ports_save(D->host.u, k);
+    }
 }
 
 /* the bar over the page: the computer's name, its tabs, +; at the right its state, the security card, the control
@@ -1229,14 +1250,6 @@ static void immersive_overlays(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_sta
         }
 }
 
-void yr_desk_size_text(char *out, size_t cap, uint64_t n) {   /* (decimal, as Finder and the browsers do) */
-    static const char *const u[] = { "B", "KB", "MB", "GB", "TB", "PB" };
-    double v = (double)n;
-    int i = 0;
-    while (v >= 1000 && i < 5) { v /= 1000; i++; }
-    yb_snprintf(out, cap, i && v < 100 ? "%.1f %s" : "%.0f %s", v, u[i]);
-}
-
 void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
     D = d;
     if (d->front < 0 || !d->conns[d->front].used) return;
@@ -1282,11 +1295,14 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
 
     cui_box(ui, .dir = CUI_STACK, .width = CUI_FILL, .height = CUI_PX(sh), .bg = CUI_RGBA(STAGE_BG), .clip = true) {
         bool tool = c->page != YR_DTAB_PIC && !c->demo, away = c->state == YR_VS_CONNECTING || c->state == YR_VS_ASKING;
-        bool strip = tool && away && c->was_live;
+        yr_desk_tools own;
+        bool by_own = tool && (c->page & (YR_DTAB_FILES | YR_DTAB_PORTS)) && yr_desk_tools_of(D, D->front, &own);   /* (they need no picture) */
+        bool strip = tool && !by_own && away && c->was_live;
         float ph = strip ? sh - STRIP_H : sh;
         if (tool) cui_column_begin(ui, &(cui_box){ .width = CUI_FILL, .height = CUI_FILL });
         if (strip) state_strip(ui, c, now);
-        if (c->page == YR_DTAB_FILES) {
+        if (by_own) own_page(ui, c, &own, w, ph);
+        else if (c->page == YR_DTAB_FILES) {
             char nm[128];
             uv_mutex_lock(&D->lock);
             yb_snprintf(nm, sizeof nm, "%s", c->name);
@@ -1326,7 +1342,7 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
             cui_paint_overlay(ui, paint_corner, &cp, sizeof cp);
             cui_request_wakeup(ui, 1.0f);   /* (its numbers change each second, a still picture too) */
         }
-        if (c->state != YR_VS_LIVE && !strip) {   /* (connecting, asking, reconnecting, ended: a card over the last picture, or the tool's page) */
+        if (c->state != YR_VS_LIVE && !strip && !by_own) {   /* (connecting, asking, reconnecting, ended: a card over the last picture, or the tool's page) */
             const kit_palette *pl = kit_pal();
             cui_canvas(ui, "state-veil", CUI_FILL, CUI_FILL, NULL, NULL, 0);   /* (what is under it takes no clicks) */
             cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER,

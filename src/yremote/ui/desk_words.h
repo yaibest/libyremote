@@ -6,6 +6,11 @@
 
 #include "yremote/ui/desk_ids.h"
 
+#include <stddef.h>
+#include <stdint.h>
+
+void yr_desk_size_text(char *out, size_t cap, uint64_t bytes);   /* "1.2 MB" */
+
 #define YRD_S(id) kit_tr(&kit_tr_yremote_desk, (id))
 #define YRD_N__(...) ((int)(sizeof((const kit_targ[]){ __VA_ARGS__ }) / sizeof(kit_targ)))
 #define YRD_F(out, cap, id, ...) kit_tr_fmt((out), (cap), &kit_tr_yremote_desk, (id), YRD_N__(__VA_ARGS__), (const kit_targ[]){ __VA_ARGS__ })

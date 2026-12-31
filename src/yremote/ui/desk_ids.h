@@ -201,6 +201,7 @@ enum {
     YRD_pf_other,
     YRD_pf_ours,
     YRD_pf_port,
+    YRD_pf_port_there,
     YRD_pf_public,
     YRD_pf_rdp,
     YRD_pf_ready,

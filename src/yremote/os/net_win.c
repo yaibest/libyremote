@@ -80,7 +80,12 @@ bool yr_port_is_taken(uint16_t port) {
     any.sin_port = htons(port);
     loop = any;
     loop.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    bool taken = !can_bind(AF_INET, &any, sizeof any) || !can_bind(AF_INET, &loop, sizeof loop);
+    struct sockaddr_in6 loop6;   /* (a server on [::1] alone: what asks for "localhost" goes there first) */
+    memset(&loop6, 0, sizeof loop6);
+    loop6.sin6_family = AF_INET6;
+    loop6.sin6_port = htons(port);
+    loop6.sin6_addr.s6_addr[15] = 1;
+    bool taken = !can_bind(AF_INET, &any, sizeof any) || !can_bind(AF_INET, &loop, sizeof loop) || !can_bind(AF_INET6, &loop6, sizeof loop6);
     WSACleanup();
     return taken;
 }

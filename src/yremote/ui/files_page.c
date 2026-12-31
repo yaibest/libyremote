@@ -1,7 +1,6 @@
 /* (files_page.h) */
 #include <ykit/kit.h>
 #include "yremote/ui/files_page.h"
-#include "yremote/ui/desk.h"
 #include "yremote/ui/desk_words.h"
 #include "yremote/base/yrutil.h"
 #include "yremote/os/tree.h"
@@ -65,7 +64,7 @@ struct yr_files {
     uv_mutex_t lock;            /* recursive: an engine may answer from inside the asking (fields that say so) */
     yr_local_fs *local;
     int who;
-    yr_viewer *v;               /* (the UI thread's: yr_files_viewer) */
+    yr_tools_ref v;             /* (the UI thread's: yr_files_tools) */
     pane side[2];               /* 0 this computer's, 1 the other's */
     int front;                  /* the one the keys and the buttons are about */
     act acts[ACTS];             /* (lock) */
@@ -122,7 +121,7 @@ static void say(cui_ctx *ui, yr_files *f, bool bad, const char *text) {
 /* ---- asking either side (the UI thread), and its answers (any) ---- */
 
 static uint32_t ask(yr_files *f, bool remote, uint8_t op, const char *path, const char *arg) {   /* (lock held) */
-    if (remote) return f->v ? yr_viewer_fs(f->v, op, path, arg) : 0;
+    if (remote) return f->v.ops ? f->v.ops->fs(f->v.o, op, path, arg) : 0;
     return yr_local_fs_ask(f->local, f->who, op, path, arg);
 }
 
@@ -217,8 +216,8 @@ static int lister(void *u, const char *path, cui_file_entry *out, int cap, char 
                 }
             }
         }
-    } else if (!p->remote || (f->v && f->state == YR_VS_LIVE)) {   /* (away: asked once it is back) */
-        if (p->req && p->remote && f->v) yr_viewer_fs_cancel(f->v, p->req);
+    } else if (!p->remote || (f->v.ops && f->state == YR_VS_LIVE)) {   /* (away: asked once it is back) */
+        if (p->req && p->remote && f->v.ops) f->v.ops->fs_cancel(f->v.o, p->req);
         p->len = 0;
         p->n = 0;
         p->left = 0;
@@ -292,8 +291,8 @@ void yr_files_free(yr_files *f) {
     free(f);
 }
 
-void yr_files_viewer(yr_files *f, yr_viewer *v) {
-    if (f->v == v) return;
+void yr_files_tools(yr_files *f, yr_tools_ref v) {
+    if (f->v.ops == v.ops && f->v.o == v.o) return;
     uv_mutex_lock(&f->lock);
     pane *p = &f->side[1];
     f->v = v;
@@ -310,9 +309,9 @@ void yr_files_viewer(yr_files *f, yr_viewer *v) {
     uv_mutex_unlock(&f->lock);
 }
 
-int yr_files_running(yr_viewer *v) {
+int yr_files_running(yr_tools_ref v) {
     static yr_task_info l[YR_TASKS_KEEP];
-    int n = v ? yr_tasks_list(yr_viewer_tasks(v), l, YR_TASKS_KEEP) : 0, k = 0;
+    int n = v.ops ? yr_tasks_list(v.ops->tasks(v.o), l, YR_TASKS_KEEP) : 0, k = 0;
     for (int i = 0; i < n; i++) k += l[i].state < YR_TK_DONE;
     return k;
 }
@@ -325,8 +324,8 @@ static int selection(cui_ctx *ui, int side) { return cui_file_browser_selection(
 
 /* a transfer begun, its things kept for "try again" */
 static bool send_paths(cui_ctx *ui, yr_files *f, bool put, const char *const *paths, int n, const char *dir) {
-    if (!f->v || n <= 0 || !dir[0]) return false;
-    uint32_t id = put ? yr_viewer_put(f->v, paths, n, dir) : yr_viewer_get(f->v, paths, n, dir);
+    if (!f->v.ops || n <= 0 || !dir[0]) return false;
+    uint32_t id = put ? f->v.ops->put(f->v.o, paths, n, dir) : f->v.ops->get(f->v.o, paths, n, dir);
     if (!id) { say(ui, f, true, YRD_S(YRD_files_full)); return false; }
     f->tasks_closed = false;
     if (n > YR_FILES_RETRY_MAX) return true;
@@ -438,7 +437,7 @@ static const char *place_word(uint8_t kind) {
 
 static bool places(yr_files *f, pane *p) {   /* true: they are there */
     uv_mutex_lock(&f->lock);
-    if (!p->placed && !p->places_req && !p->places_failed && (!p->remote || (f->v && f->state == YR_VS_LIVE))) {
+    if (!p->placed && !p->places_req && !p->places_failed && (!p->remote || (f->v.ops && f->state == YR_VS_LIVE))) {
         p->places_req = UINT32_MAX;
         uint32_t req = ask(f, p->remote, YR_FS_PLACES, NULL, NULL);
         if (p->places_req) p->places_req = req;
@@ -463,7 +462,7 @@ static bool places(yr_files *f, pane *p) {   /* true: they are there */
 static void pane_menu(cui_ctx *ui, yr_files *f, int side) {
     pane *p = &f->side[side];
     int n = p->picked;
-    if (kit_menu_item(ui, YRD_S(side ? YRD_files_get : YRD_files_put), .icon = side ? CUI_ICON_DOWNLOAD : CUI_ICON_UPLOAD, .disabled = !n || !f->v)) send_selection(ui, f, side);
+    if (kit_menu_item(ui, YRD_S(side ? YRD_files_get : YRD_files_put), .icon = side ? CUI_ICON_DOWNLOAD : CUI_ICON_UPLOAD, .disabled = !n || !f->v.ops)) send_selection(ui, f, side);
     kit_menu_separator(ui);
     if (kit_menu_item(ui, YRD_S(YRD_files_new), .icon = CUI_ICON_FOLDER)) folder_new(ui, f, side, 1);
     if (kit_menu_item(ui, YRD_S(YRD_files_rename), .icon = CUI_ICON_PENCIL, .shortcut = "F2", .disabled = n != 1)) rename_begin(ui, f, side);
@@ -607,7 +606,7 @@ static void paint_way(cui_ctx *ui, cui_rect r, void *u) {
 }
 
 static void task_row(cui_ctx *ui, yr_files *f, const yr_task_info *k, float w) {
-    yr_tasks *t = yr_viewer_tasks(f->v);
+    yr_tasks *t = f->v.ops->tasks(f->v.o);
     char id[24], line[300], name[400];
     yb_snprintf(id, sizeof id, "task-%u", k->id);
     cui_push_id(ui, id);
@@ -670,7 +669,7 @@ static void task_row(cui_ctx *ui, yr_files *f, const yr_task_info *k, float w) {
 
 static void tasks_build(cui_ctx *ui, yr_files *f, float w) {
     static yr_task_info l[YR_TASKS_KEEP];
-    int n = f->v ? yr_tasks_list(yr_viewer_tasks(f->v), l, YR_TASKS_KEEP) : 0, running = 0, ended = 0;
+    int n = f->v.ops ? yr_tasks_list(f->v.ops->tasks(f->v.o), l, YR_TASKS_KEEP) : 0, running = 0, ended = 0;
     if (!n) { f->nseen = 0; return; }
     /* one just ended: what it wrote shows */
     uint32_t seen[YR_TASKS_KEEP];
@@ -694,7 +693,7 @@ static void tasks_build(cui_ctx *ui, yr_files *f, float w) {
         YRD_F(t, sizeof t, YRD_tasks, KIT_TN("n", running));
         kit_text(ui, t, .medium = true, .small = true, .nowrap = true);
         cui_box(ui, .width = CUI_FILL) {}
-        if (ended && kit_button(ui, "tasks-clear", YRD_S(YRD_tasks_clear), KIT_BUTTON_GHOST, true)) yr_tasks_forget(yr_viewer_tasks(f->v), 0);
+        if (ended && kit_button(ui, "tasks-clear", YRD_S(YRD_tasks_clear), KIT_BUTTON_GHOST, true)) yr_tasks_forget(f->v.ops->tasks(f->v.o), 0);
         if (kit_icon_button(ui, f->tasks_closed ? CUI_ICON_CHEVRON_UP : CUI_ICON_CHEVRON_DOWN, YRD_S(f->tasks_closed ? YRD_tasks_show : YRD_tasks_hide))) f->tasks_closed = !f->tasks_closed;
     }
     if (f->tasks_closed) return;
@@ -751,7 +750,7 @@ void yr_files_page(cui_ctx *ui, yr_files *f, const char *host, int state, bool c
                 const char *names[2] = { YRD_S(YRD_files_here), host };
                 cui_row(ui, .width = CUI_FILL, .pad = 8, .pad_bottom = 0, .gap = 8, .align = CUI_ALIGN_CENTER) {
                     kit_segmented_in(ui, "files-side", names, 2, &f->front, w - 130);
-                    if (kit_button(ui, "send-one", YRD_S(f->front ? YRD_files_get : YRD_files_put), KIT_BUTTON_PRIMARY, f->side[f->front].picked > 0 && f->v)) send_selection(ui, f, f->front);
+                    if (kit_button(ui, "send-one", YRD_S(f->front ? YRD_files_get : YRD_files_put), KIT_BUTTON_PRIMARY, f->side[f->front].picked > 0 && f->v.ops)) send_selection(ui, f, f->front);
                 }
                 pane_build(ui, f, f->front, host, 0);
                 f->side[!f->front].rect = (cui_rect){ 0, 0, 0, 0 };
@@ -759,8 +758,8 @@ void yr_files_page(cui_ctx *ui, yr_files *f, const char *host, int state, bool c
                 cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 4, .align = CUI_ALIGN_STRETCH) {
                     pane_build(ui, f, 0, host, (w - 8 - 40) / 2);
                     cui_column(ui, .width = CUI_PX(40), .height = CUI_FILL, .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER, .gap = 10) {
-                        if (kit_icon_button_on(ui, CUI_ICON_ARROW_RIGHT, YRD_S(YRD_files_put), f->side[0].picked > 0 && f->v && f->side[1].path[0])) send_selection(ui, f, 0);
-                        if (kit_icon_button_on(ui, CUI_ICON_ARROW_LEFT, YRD_S(YRD_files_get), f->side[1].picked > 0 && f->v && f->side[0].path[0])) send_selection(ui, f, 1);
+                        if (kit_icon_button_on(ui, CUI_ICON_ARROW_RIGHT, YRD_S(YRD_files_put), f->side[0].picked > 0 && f->v.ops && f->side[1].path[0])) send_selection(ui, f, 0);
+                        if (kit_icon_button_on(ui, CUI_ICON_ARROW_LEFT, YRD_S(YRD_files_get), f->side[1].picked > 0 && f->v.ops && f->side[0].path[0])) send_selection(ui, f, 1);
                     }
                     pane_build(ui, f, 1, host, (w - 8 - 40) / 2);
                 }

@@ -3,6 +3,23 @@
 0.x: a minor version may change the interface; every such change is listed here. The newest version here is the one in
 `src/yremote/version.h` (`tools/check-deps.sh` compares them).
 
+## 0.3.0 (2026-12-31)
+
+The files and the ports without the picture, over any connection a program has (ycode's own remote: SSH, direct, through the
+platform; servers with no screen).
+
+- `viewer/tools.h` (`yr_tools`): what a viewer has inside for files, folders and ports, on three channels the program
+  carries. Its other end is `service/user_host.h` `yr_user_host_run`: the user's process without the clipboard and, when
+  asked (`any_time`), with nobody at the screen, for root too. `yr_user_host_main` is as it was.
+- The pages take what carries them: `yr_files_tools`, `yr_ports_tools`, `yr_files_running` (were `yr_files_viewer`,
+  `yr_ports_viewer`, with a `yr_viewer *`); `yr_viewer_tools` gives a viewer's. New for a program that shows them itself:
+  `yr_ports_only_it`, `yr_ports_have`, `yr_ports_put_one`, `yr_ports_free_port`.
+- `yr_desk_host` version 4, `tools`: the program's own way to a session's computer's files and ports for the two tabs.
+- CMake: `yr_tools`, `yr_tools_host` (no Opus, no screen, no service) and `yremote_tools_ui` (the two pages), also on Linux.
+- A port here is taken when a server listens on `[::1]` alone (what asks for `localhost` goes there first). Linux knows
+  its own ports (`yr_port_is_ours`): one is not forwarded to.
+- "YRemote's own port" is said without the name: the words are for every program.
+
 ## 0.2.0 (2026-12-31)
 
 One-time grants for phones, and with the files and the ports (`docs/grants.md`). Nothing a program does now changes unless
