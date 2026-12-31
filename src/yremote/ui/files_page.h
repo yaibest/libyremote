@@ -6,7 +6,8 @@
 #define YR_FILES_PAGE_H
 
 #include "yremote/viewer/local_fs.h"
-#include "yremote/viewer/viewer.h"
+#include "yremote/viewer/tools.h"
+#include "yremote/viewer/viewer.h"       /* (YR_VS_*) */
 
 #include <cui/cui.h>
 
@@ -18,12 +19,13 @@ typedef struct yr_files yr_files;
 yr_files *yr_files_new(yr_local_fs *local, int who);
 void yr_files_reset(yr_files *f);    /* as new (another computer) */
 void yr_files_free(yr_files *f);     /* (the viewer and `local` closed before it) */
-/* the session's viewer from now on, NULL none (before the old one is closed): what was asked of the old is forgotten */
-void yr_files_viewer(yr_files *f, yr_viewer *v);
-/* an answer: the viewer's hook (remote) or the local engine's; any thread */
+/* what carries it from now on (yr_viewer_tools, yr_tools_of), {0} none (before the old one is closed): what was asked of
+ * the old is forgotten */
+void yr_files_tools(yr_files *f, yr_tools_ref v);
+/* an answer: the viewer's or the tools' hook (remote) or the local engine's; any thread */
 void yr_files_reply(yr_files *f, bool remote, const yr_fs_reply *r);
 /* the page, w x h; host: the other computer's name; state: YR_VS_*; can: it is granted and that version has it */
 void yr_files_page(cui_ctx *ui, yr_files *f, const char *host, int state, bool can, float w, float h);
-int yr_files_running(yr_viewer *v);  /* transfers not ended (a tab's spinner) */
+int yr_files_running(yr_tools_ref v);  /* transfers not ended (a tab's spinner) */
 
 #endif

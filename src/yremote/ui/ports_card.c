@@ -1,5 +1,4 @@
 #include "yremote/ui/ports_card.h"
-#include "yremote/ui/desk.h"
 #include "yremote/ui/desk_words.h"
 #include "yremote/base/yrutil.h"
 #include "yremote/os/net.h"
@@ -14,7 +13,8 @@
 
 struct yr_ports {
     yr_ports_kept k;
-    yr_viewer *v;
+    yr_tools_ref v;
+    bool only_it;                          /* (yr_ports_only_it) */
     bool set;                              /* v has the rules */
     int editing;                           /* k.r's place in the form; k.n (or more) a new one; -1 no form */
     char name[48], local[8], host[YR_FWD_HOST + 1], port[8];
@@ -34,7 +34,7 @@ yr_ports *yr_ports_new(const yr_ports_kept *k) {
 void yr_ports_free(yr_ports *p) { free(p); }
 
 static void apply(yr_ports *p, int i) {
-    if (!p->v || !p->set) return;
+    if (!p->v.ops || !p->set) return;
     yr_fwd_rule r;
     memset(&r, 0, sizeof r);
     if (i < p->k.n) {
@@ -43,22 +43,23 @@ static void apply(yr_ports *p, int i) {
         r.port = p->k.r[i].port;
         yb_snprintf(r.host, sizeof r.host, "%s", p->k.r[i].host);
     }
-    yr_viewer_fwd_set(p->v, i, i < p->k.n ? &r : NULL);
+    p->v.ops->fwd_set(p->v.o, i, i < p->k.n ? &r : NULL);
 }
 
-void yr_ports_viewer(yr_ports *p, yr_viewer *v, bool may) {
-    if (p->v == v && p->set == (may && v)) return;
-    bool was = p->v == v && p->set;
+void yr_ports_tools(yr_ports *p, yr_tools_ref v, bool may) {
+    bool same = p->v.ops == v.ops && p->v.o == v.o;
+    if (same && p->set == (may && v.ops)) return;
+    bool was = same && p->set;
     p->v = v;
-    p->set = may && v;
+    p->set = may && v.ops;
     for (int i = 0; p->set && i < p->k.n; i++) apply(p, i);
-    for (int i = 0; was && v && !p->set && i < YR_FWD_RULES; i++) yr_viewer_fwd_set(v, i, NULL);   /* (not granted any more, or it ended: nothing listens) */
+    for (int i = 0; was && v.ops && !p->set && i < YR_FWD_RULES; i++) v.ops->fwd_set(v.o, i, NULL);   /* (not granted any more, or it ended: nothing listens) */
 }
 
 int yr_ports_on(const yr_ports *p) {
     yr_fwd_looks l;
     int n = 0;
-    if (!p->v || !p->set || !yr_viewer_fwd_look(p->v, &l)) return 0;
+    if (!p->v.ops || !p->set || !p->v.ops->fwd_look(p->v.o, &l)) return 0;
     for (int i = 0; i < p->k.n; i++) n += p->k.r[i].on && l.r[i].state == YR_FR_ON;
     return n;
 }
@@ -72,6 +73,28 @@ static uint16_t free_port(const yr_ports *p, uint16_t from, int but) {
         if (!used && !yr_port_is_taken(t)) return t;
     }
     return from;
+}
+
+void yr_ports_only_it(yr_ports *p) { p->only_it = true; }
+const yr_ports_kept *yr_ports_have(const yr_ports *p) { return &p->k; }
+uint16_t yr_ports_free_port(const yr_ports *p, uint16_t from) { return free_port(p, from, -1); }
+
+static void take_away(yr_ports *p, int i) {
+    memmove(&p->k.r[i], &p->k.r[i + 1], (size_t)(p->k.n - i - 1) * sizeof p->k.r[0]);
+    p->k.n--;
+    for (int k = i; k <= p->k.n; k++) apply(p, k);
+    p->editing = -1;
+}
+
+bool yr_ports_put_one(yr_ports *p, int i, const yr_port_kept *r) {
+    if (i < 0 || i > p->k.n || i >= YR_FWD_RULES) return false;
+    if (!r) { if (i < p->k.n) take_away(p, i); return true; }
+    for (int k = 0; k < p->k.n; k++) if (k != i && p->k.r[k].local == r->local) return false;
+    p->k.r[i] = *r;
+    if (i == p->k.n) p->k.n++;
+    if (p->editing >= p->k.n - 1) p->editing = -1;   /* (the empty form of a list that has something now) */
+    apply(p, i);
+    return true;
 }
 
 static uint16_t port_of(const char *s) {
@@ -89,7 +112,7 @@ static void form(yr_ports *p, int i) {   /* open for the i-th, or empty for a ne
     p->editing = i;
     const yr_port_kept *r = i < p->k.n ? &p->k.r[i] : NULL;
     yb_snprintf(p->name, sizeof p->name, "%s", r ? r->name : "");
-    yb_snprintf(p->host, sizeof p->host, "%s", r ? r->host : "127.0.0.1");
+    yb_snprintf(p->host, sizeof p->host, "%s", r ? r->host : p->only_it ? "localhost" : "127.0.0.1");
     p->local[0] = p->port[0] = 0;
     if (r) { yb_snprintf(p->local, sizeof p->local, "%u", r->local); yb_snprintf(p->port, sizeof p->port, "%u", r->port); }
 }
@@ -134,10 +157,7 @@ static bool row(cui_ctx *ui, yr_ports *p, int i, const yr_fwd_looks *l) {
             kit_copy_button(ui, id, here);
             if (kit_icon_button(ui, CUI_ICON_PENCIL, YRD_S(YRD_pf_edit))) form(p, i);
             if (kit_icon_button(ui, CUI_ICON_TRASH_2, YRD_S(YRD_pf_remove))) {
-                memmove(r, r + 1, (size_t)(p->k.n - i - 1) * sizeof *r);
-                p->k.n--;
-                for (int k = i; k <= p->k.n; k++) apply(p, k);
-                p->editing = -1;
+                take_away(p, i);
                 changed = true;
             }
         }
@@ -180,14 +200,14 @@ static bool edit(cui_ctx *ui, yr_ports *p) {
                 yb_snprintf(p->name, sizeof p->name, "%s", YRD_S(COMMON[i].name));
                 yb_snprintf(p->local, sizeof p->local, "%u", free_port(p, COMMON[i].local, at));
                 yb_snprintf(p->port, sizeof p->port, "%u", COMMON[i].port);
-                if (!p->host[0]) yb_snprintf(p->host, sizeof p->host, "127.0.0.1");
+                if (!p->host[0]) yb_snprintf(p->host, sizeof p->host, p->only_it ? "localhost" : "127.0.0.1");
             }
         }
         cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_END) {
-            field(ui, "pf-name", YRD_S(YRD_pf_name), p->name, sizeof p->name, 130, NULL);
-            field(ui, "pf-local", YRD_S(YRD_pf_local), p->local, sizeof p->local, 84, "13389");
-            field(ui, "pf-host", YRD_S(YRD_pf_host), p->host, sizeof p->host, 0, "127.0.0.1");
-            field(ui, "pf-port", YRD_S(YRD_pf_port), p->port, sizeof p->port, 84, "3389");
+            field(ui, "pf-name", YRD_S(YRD_pf_name), p->name, sizeof p->name, p->only_it ? 0 : 130, NULL);
+            field(ui, "pf-local", YRD_S(YRD_pf_local), p->local, sizeof p->local, p->only_it ? 110 : 84, "13389");
+            if (!p->only_it) field(ui, "pf-host", YRD_S(YRD_pf_host), p->host, sizeof p->host, 0, "127.0.0.1");
+            field(ui, "pf-port", YRD_S(p->only_it ? YRD_pf_port_there : YRD_pf_port), p->port, sizeof p->port, p->only_it ? 110 : 84, "3389");
         }
         uint16_t local = port_of(p->local), port = port_of(p->port);
         bool twice = false;
@@ -229,7 +249,7 @@ const yr_ports_kept *yr_ports_page(cui_ctx *ui, yr_ports *p, const char *host, b
     cui_column(ui, .width = CUI_FILL, .max_width = PAGE_W, .gap = 16) {
         yr_fwd_looks l;
         memset(&l, 0, sizeof l);
-        bool look = p->v && p->set && yr_viewer_fwd_look(p->v, &l);
+        bool look = p->v.ops && p->set && p->v.ops->fwd_look(p->v.o, &l);
         cui_column(ui, .width = CUI_FILL, .gap = 4) {
             cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 8) {
                 kit_title(ui, YRD_S(YRD_pf_title));

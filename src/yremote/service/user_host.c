@@ -1,7 +1,6 @@
 #include "yremote/service/user_host.h"
 #include "yremote/base/bytes.h"
 #include "yremote/base/yrutil.h"
-#include "yremote/os/clipboard.h"
 #include "yremote/os/files.h"
 #include "yremote/os/person.h"
 #include "yremote/os/spawn.h"
@@ -26,7 +25,6 @@
 #define IDLE_US 60000000u           /* nobody connected this long: it ends */
 #define WATCH_US 250000u
 #define CLIP_US 500000u
-#define CLIP_FILES_AUTO (20u << 20)    /* copied files of at most this many bytes go by themselves (ui/desk.c) */
 
 typedef struct {
     bool used;
@@ -54,14 +52,14 @@ static struct {
     int person;                     /* YR_PERSON_* */
     uint64_t idle_since;            /* 0: someone is there */
     bool ending;
-    bool clip;                      /* the clipboard is ours to touch */
-    char *files[YR_CLIP_FILES_MAX]; /* a batch of copied files coming (under clip_lock) */
-    int nfiles;
-    uv_mutex_t clip_lock;
+    const yr_user_clip *clip;       /* the clipboard, when it is ours to touch (user_clip.c); else NULL */
+    bool any_time;                  /* (opts.any_time) */
     yr_fsrv *fs;
     yr_terms *terms;                /* made with the first terminals' channel */
     bool fwd_lan;                   /* (the main thread's; under the lock) */
 } U;
+
+static int person_now(void) { return U.any_time ? YR_PERSON_HERE : yr_person_state(); }
 
 static bool say(uint8_t op, uint8_t cls, uint16_t conn, const void *a, size_t alen) {
     uint8_t head[YR_UP_HEAD];
@@ -95,34 +93,9 @@ static void x_hold(void *u, bool on) {
     say(YR_UP_PAUSE, YR_TAG_FILES, ((uconn *)u)->id, &b, 1);
 }
 
-/* a clipboard's image or files that came, put on this one. The image's file is a carrier only: removed */
-static void clip_take(const yr_xfer_ev *e) {
-    if (e->kind != YR_XFER_RECEIVED || e->out || !e->path) return;
-    uv_mutex_lock(&U.clip_lock);
-    if (e->flags & YR_FILE_CLIP_IMAGE) {
-        FILE *f = yr_fopen(e->path, "rb");
-        long long n = yr_file_size(e->path);
-        if (f && n > 0 && n <= (long long)YR_CLIP_IMAGE_MAX) {
-            uint8_t *b = yb_malloc((size_t)n);
-            if (fread(b, 1, (size_t)n, f) == (size_t)n && U.clip) yr_clip_set_image(b, (size_t)n);
-            free(b);
-        }
-        if (f) fclose(f);
-        yr_remove(e->path);
-    } else {
-        if (U.nfiles < YR_CLIP_FILES_MAX) U.files[U.nfiles++] = yb_strndup(e->path, strlen(e->path));
-        if (e->flags & YR_FILE_CLIP_LAST) {
-            if (U.clip) yr_clip_set_files((const char *const *)U.files, U.nfiles);
-            for (int i = 0; i < U.nfiles; i++) free(U.files[i]);
-            U.nfiles = 0;
-        }
-    }
-    uv_mutex_unlock(&U.clip_lock);
-}
-
 static void x_event(void *u, const yr_xfer_ev *e) {
     uconn *c = u;
-    if (e->flags & (YR_FILE_CLIP_IMAGE | YR_FILE_CLIP_FILES)) clip_take(e);
+    if (U.clip && (e->flags & (YR_FILE_CLIP_IMAGE | YR_FILE_CLIP_FILES))) U.clip->took(e);
     yr_up_event ev;
     memset(&ev, 0, sizeof ev);
     ev.kind = (uint8_t)e->kind;
@@ -514,38 +487,7 @@ static void on_msg(void *u, const yr_up_msg *m) {
 
 /* ---- this computer's clipboard to the viewers that have it; the lock; the end when nobody is there ---- */
 
-static void clip_send(void) {
-    if (yr_clip_from_remote()) return;
-    char *paths[YR_CLIP_FILES_MAX];
-    int n = yr_clip_files(paths, YR_CLIP_FILES_MAX);
-    char one[1200];
-    unsigned long long total = 0;
-    bool all_files = true;
-    for (int i = 0; i < n; i++) {
-        long long s = yr_file_size(paths[i]);
-        all_files &= s >= 0;
-        total += s > 0 ? (unsigned long long)s : 0;
-    }
-    if (n > 0 && (!all_files || total > CLIP_FILES_AUTO)) {   /* (folders, or much: not on its own) */
-        for (int k = 0; k < n; k++) free(paths[k]);
-        return;
-    }
-    uint16_t image = 0;
-    static int turn;
-    if (n <= 0) {
-        uint8_t *png = NULL;
-        size_t len = yr_clip_image(&png);
-        n = 0;
-        if (len) {   /* (four files in turn: the one before may still be on its way) */
-            yb_snprintf(one, sizeof one, "%s/out-%d.png", U.clip_dir, turn++ % 4);
-            yr_mkdir(U.clip_dir);
-            FILE *f = yr_fopen(one, "wb");
-            if (f && fwrite(png, 1, len, f) == len) { paths[0] = yb_strndup(one, strlen(one)); n = 1; image = YR_FILE_CLIP_IMAGE; }
-            if (f) fclose(f);
-            yr_chmod_private(one);
-        }
-        free(png);
-    }
+static void clip_send(const char *const *paths, int n, uint16_t image) {   /* (user_clip.c: each viewer that has the clipboard) */
     uv_mutex_lock(&U.lock);
     for (int i = 0; i < CONNS; i++) {
         uconn *c = &U.c[i];
@@ -553,17 +495,16 @@ static void clip_send(void) {
         for (int k = 0; k < n; k++) yr_xfer_send_flags(c->xfer, paths[k], image ? image : (uint16_t)(YR_FILE_CLIP_FILES | (k == n - 1 ? YR_FILE_CLIP_LAST : 0)));
     }
     uv_mutex_unlock(&U.lock);
-    for (int k = 0; k < n; k++) free(paths[k]);
 }
 
 static void watch_run(void *arg) {
     (void)arg;
-    int64_t seen = U.clip ? yr_clip_count() : 0;
+    int64_t seen = U.clip ? U.clip->count() : 0;
     uint64_t clip_at = 0;
     for (;;) {
         yr_sleep_us(WATCH_US);
         uint64_t now = yr_now_us();
-        int p = yr_person_state();
+        int p = person_now();
         uv_mutex_lock(&U.lock);
         if (U.ending) { uv_mutex_unlock(&U.lock); return; }
         bool idle = U.idle_since && now - U.idle_since > IDLE_US, wants = false;
@@ -582,29 +523,25 @@ static void watch_run(void *arg) {
         if (idle && !(terms && yr_terms_any(terms))) exit(0);   /* (nothing is going on: no connection, no file open) */
         if (U.clip && now - clip_at >= CLIP_US) {
             clip_at = now;
-            int64_t n = yr_clip_count();
+            int64_t n = U.clip->count();
             if (n != seen) {
                 seen = n;
-                if (wants && p == YR_PERSON_HERE) clip_send();
+                if (wants && p == YR_PERSON_HERE) U.clip->changed(clip_send, U.clip_dir);
             }
         }
     }
 }
 
-int yr_user_host_main(int argc, char **argv) {
-    const char *dir = NULL;
-    for (int i = 2; i + 1 < argc; i++) if (!strcmp(argv[i], "--files-dir")) dir = argv[i + 1];
-    if (!dir) dir = getenv("YREMOTE_FILES_DIR");   /* (tests of the service: nobody gives the argument there) */
-    if (yr_proc_is_system()) { fprintf(stderr, "yremote user host: not for the system's account\n"); return 1; }
+int yr_user_host_run(const yr_user_host_opts *o) {
     uv_mutex_init(&U.wlock);
     uv_mutex_init(&U.lock);
-    uv_mutex_init(&U.clip_lock);
     U.io = yr_pio_std();
-    if (dir) yb_snprintf(U.dir, sizeof U.dir, "%s", dir);
+    if (o->files_dir) yb_snprintf(U.dir, sizeof U.dir, "%s", o->files_dir);
     else yr_downloads_dir(U.dir, sizeof U.dir);
     yb_snprintf(U.clip_dir, sizeof U.clip_dir, "%s/.yremote-clipboard", U.dir);
-    U.clip = !getenv("YREMOTE_NO_CLIP");
-    U.person = yr_person_state();
+    U.clip = o->clip;
+    U.any_time = o->any_time;
+    U.person = person_now();
     U.idle_since = yr_now_us();
     static const yr_fsrv_cfg fc = { fs_send, fs_task, fs_did, NULL };
     U.fs = yr_fsrv_open(&fc);

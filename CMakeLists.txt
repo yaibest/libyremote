@@ -98,9 +98,13 @@ endforeach()
 set(YR_SESSION ${S}/session/scene.c ${S}/session/node.c ${S}/session/auth.c ${S}/session/node_pipe.c
     ${S}/session/node_relay.c ${S}/session/xfer.c ${S}/session/rate.c ${S}/session/tasks.c
     ${S}/session/fsrv.c ${S}/session/records.c ${S}/session/terms.c ${S}/session/fwd.c)
-set(YR_SERVICE ${S}/service/conf.c ${S}/service/service.c ${S}/service/agent.c ${S}/service/granted.c ${S}/service/user_host.c)
+set(YR_SERVICE ${S}/service/conf.c ${S}/service/service.c ${S}/service/agent.c ${S}/service/granted.c ${S}/service/user_clip.c)
+# the person's side of the tools with no screen, no clipboard and no libnpf session around it: user_host.h yr_user_host_run
+set(YR_TOOLS_HOST ${S}/service/user_host.c)
+# their other end over any connection: viewer/tools.h
+set(YR_TOOLS ${S}/viewer/tools.c ${S}/viewer/fsc.c ${S}/viewer/local_fs.c)
 set(YR_HOST ${S}/host/host.c ${S}/host/early.c ${S}/host/mark.c ${S}/host/uhost.c ${S}/host/source_screen.c ${S}/host/source_test.c)
-set(YR_VIEWER ${S}/viewer/viewer.c ${S}/viewer/fsc.c ${S}/viewer/termc.c ${S}/viewer/local_fs.c ${S}/viewer/movie.c
+set(YR_VIEWER ${S}/viewer/viewer.c ${S}/viewer/termc.c ${S}/viewer/movie.c
     ${S}/viewer/touch.c ${S}/viewer/keypad.c ${S}/viewer/phone.c ${S}/viewer/account.c ${S}/viewer/book.c ${S}/viewer/termkeys.c)
 
 # a phone (iOS, Android) is only ever a viewer: no host, no service, none of what they need of the system
@@ -161,18 +165,24 @@ endif()
 add_library(yr_session STATIC ${YR_SESSION})
 yr_layer(yr_session)
 target_link_libraries(yr_session PUBLIC yr_proto yr_os npf_common monocypher uv_a)
+add_library(yr_tools STATIC ${YR_TOOLS})
+yr_layer(yr_tools)
+target_link_libraries(yr_tools PUBLIC yr_session)
 if(NOT YR_PHONE)
+    add_library(yr_tools_host STATIC ${YR_TOOLS_HOST})
+    yr_layer(yr_tools_host)
+    target_link_libraries(yr_tools_host PUBLIC yr_session)
     add_library(yr_host STATIC ${YR_HOST})
     yr_layer(yr_host)
     target_link_libraries(yr_host PUBLIC yr_session uv_a opus)
 endif()
 add_library(yr_viewer STATIC ${YR_VIEWER})
 yr_layer(yr_viewer)
-target_link_libraries(yr_viewer PUBLIC yr_session uv_a opus)
+target_link_libraries(yr_viewer PUBLIC yr_tools yr_session uv_a opus)
 if(NOT YR_PHONE)
     add_library(yr_service STATIC ${YR_SERVICE})
     yr_layer(yr_service)
-    target_link_libraries(yr_service PUBLIC yr_host)
+    target_link_libraries(yr_service PUBLIC yr_tools_host yr_host)
 endif()
 
 # what a program links: the engine without CUI, and the view over CUI
@@ -183,22 +193,25 @@ else()
     target_link_libraries(yremote_core INTERFACE yr_service yr_host yr_viewer)
 endif()
 if(YREMOTE_LIB_UI AND TARGET cui)
+    # the files' and the ports' pages, without the picture (viewer/tools.h): a program that has only those, or a system with no picture yet
+    add_library(yremote_tools_ui STATIC ${S}/ui/files_page.c ${S}/ui/ports_card.c ${S}/ui/desk_words.c ${S}/ui/desk_table.c)
+    yr_layer(yremote_tools_ui)
+    target_link_libraries(yremote_tools_ui PUBLIC yr_tools cui ykit)
     # the picture (remote_view) and the control page (desk: its words are YKit's i18n, tools/gen-i18n.sh)
-    add_library(yremote_ui STATIC ${S}/ui/remote_view.c ${S}/ui/desk.c ${S}/ui/desk_page.c ${S}/ui/ports_card.c ${S}/ui/keep_card.c ${S}/ui/desk_table.c
-        ${S}/ui/files_page.c)
+    add_library(yremote_ui STATIC ${S}/ui/remote_view.c ${S}/ui/desk.c ${S}/ui/desk_page.c ${S}/ui/keep_card.c)
     if(TARGET ykit_term)   # (the program gave YKit libghostty-vt: else no terminal is offered)
         target_sources(yremote_ui PRIVATE ${S}/ui/term_page.c)
         target_compile_definitions(yremote_ui PRIVATE YR_HAVE_TERM)
         target_link_libraries(yremote_ui PUBLIC ykit_term)
     endif()
     yr_layer(yremote_ui)
-    target_link_libraries(yremote_ui PUBLIC yr_viewer cui ykit)
+    target_link_libraries(yremote_ui PUBLIC yremote_tools_ui yr_viewer cui ykit)
 endif()
 
 # ---- tests (YRemote's build runs them too) ----
 if(YREMOTE_LIB_TESTS)
     set(T ${L}/tests/unit)
-    set(YR_UNIT ${T}/main.c ${T}/test_base.c ${T}/test_proto.c ${T}/test_policy.c ${T}/test_auth.c ${T}/test_xfer.c ${T}/test_tasks.c ${T}/test_term.c ${T}/test_fwd.c
+    set(YR_UNIT ${T}/main.c ${T}/test_base.c ${T}/test_proto.c ${T}/test_policy.c ${T}/test_auth.c ${T}/test_xfer.c ${T}/test_tasks.c ${T}/test_term.c ${T}/test_fwd.c ${T}/test_tools.c
         ${T}/test_relay.c ${T}/test_access.c ${T}/test_recent.c ${T}/test_grant.c ${T}/test_record.c ${T}/test_mp4.c ${T}/test_touch.c ${T}/test_devices.c ${T}/test_early.c ${S}/host/early.c ${L}/tests/app.c)
     if(APPLE OR WIN32)
         list(APPEND YR_UNIT ${T}/test_video.c)

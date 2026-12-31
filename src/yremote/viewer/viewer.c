@@ -786,6 +786,18 @@ uint32_t yr_viewer_put(yr_viewer *v, const char *const *paths, int n, const char
 uint32_t yr_viewer_get(yr_viewer *v, const char *const *paths, int n, const char *dir) { return yr_fsc_get(v->fsc, paths, n, dir); }
 yr_tasks *yr_viewer_tasks(yr_viewer *v) { return yr_xfer_tasks(v->xfer); }
 
+static uint32_t o_fs(void *o, uint8_t op, const char *path, const char *arg) { return yr_viewer_fs(o, op, path, arg); }
+static void o_cancel(void *o, uint32_t req) { yr_viewer_fs_cancel(o, req); }
+static uint32_t o_put(void *o, const char *const *paths, int n, const char *dir) { return yr_viewer_put(o, paths, n, dir); }
+static uint32_t o_get(void *o, const char *const *paths, int n, const char *dir) { return yr_viewer_get(o, paths, n, dir); }
+static yr_tasks *o_tasks(void *o) { return yr_viewer_tasks(o); }
+static bool o_set(void *o, int i, const yr_fwd_rule *r) { return yr_viewer_fwd_set(o, i, r); }
+static bool o_look(void *o, yr_fwd_looks *l) { return yr_viewer_fwd_look(o, l); }
+yr_tools_ref yr_viewer_tools(yr_viewer *v) {
+    static const yr_tools_ops ops = { o_fs, o_cancel, o_put, o_get, o_tasks, o_set, o_look };
+    return (yr_tools_ref){ v ? &ops : NULL, v };
+}
+
 uint32_t yr_viewer_term_open(yr_viewer *v, int cols, int rows, int shell) { return yr_termc_new(v->termc, cols, rows, shell); }
 bool yr_viewer_term_type(yr_viewer *v, uint32_t term, const char *data, size_t len) { return yr_termc_type(v->termc, term, data, len); }
 void yr_viewer_term_size(yr_viewer *v, uint32_t term, int cols, int rows) { yr_termc_size(v->termc, term, cols, rows); }

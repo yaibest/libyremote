@@ -345,13 +345,18 @@ void yr_desk_front_set(yr_desk *d, int i) {
     if (i >= 0 && d->host.front_changed) d->host.front_changed(d->host.u, i);
 }
 
+bool yr_desk_tools_of(const yr_desk *d, int slot, yr_desk_tools *t) {
+    memset(t, 0, sizeof *t);
+    return d->host.version >= 4 && d->host.tools && slot >= 0 && !d->conns[slot].demo && d->host.tools(d->host.u, slot, t);
+}
+
 /* the slot's viewer changed, NULL: before the old one is closed */
 static void tools_viewer(yr_desk *d, int i, yr_viewer *v) {
-    if (d->files[i] && (!v || (d->conns[i].tabs & YR_DTAB_FILES))) yr_files_viewer(d->files[i], v);
+    if (d->files[i] && (!v || (d->conns[i].tabs & YR_DTAB_FILES))) yr_files_tools(d->files[i], yr_viewer_tools(v));
 #ifdef YR_HAVE_TERM
     if (d->terms[i]) yr_term_tabs_viewer(d->terms[i], v);
 #endif
-    if (d->ports[i] && !v) yr_ports_viewer(d->ports[i], NULL, false);   /* (the next one: ports_run) */
+    if (d->ports[i] && !v) yr_ports_tools(d->ports[i], yr_viewer_tools(NULL), false);   /* (the next one: ports_run) */
 }
 
 bool yr_desk_has_term(void) {
@@ -426,7 +431,8 @@ bool yr_desk_term_key(cui_ctx *ui, const cui_input_event *e) {
 void yr_desk_tab(yr_desk *d, int i, unsigned tab) {
     if (i < 0 || i >= YR_DESK_CONNS || !d->conns[i].used) return;
     yr_desk_conn *c = &d->conns[i];
-    if (tab == YR_DTAB_FILES && !(c->tabs & tab)) {
+    yr_desk_tools own;
+    if (tab == YR_DTAB_FILES && !(c->tabs & tab) && !yr_desk_tools_of(d, i, &own)) {
         if (!d->local) d->local = yr_local_fs_open(local_fs, d);
         if (!d->files[i]) {
             yr_files *f = yr_files_new(d->local, i);
@@ -434,7 +440,7 @@ void yr_desk_tab(yr_desk *d, int i, unsigned tab) {
             d->files[i] = f;
             uv_mutex_unlock(&d->lock);
         }
-        yr_files_viewer(d->files[i], c->v);
+        yr_files_tools(d->files[i], yr_viewer_tools(c->v));
     }
     if (tab & YR_DTAB_TERMS) {
 #ifdef YR_HAVE_TERM
@@ -642,7 +648,7 @@ void yr_desk_close(yr_desk *d, int i) {
     if (i < 0 || i >= YR_DESK_CONNS) return;
     yr_desk_conn *c = &d->conns[i];
     if (!c->used) return;
-    if (d->files[i]) yr_files_viewer(d->files[i], NULL);
+    if (d->files[i]) yr_files_tools(d->files[i], yr_viewer_tools(NULL));
     yr_ports_free(d->ports[i]);
     d->ports[i] = NULL;
     if (c->v) yr_viewer_close(c->v);
@@ -727,7 +733,8 @@ static void ports_run(yr_desk *d) {
     if (!(d->host.features & YR_DESK_F_PORTS)) return;
     for (int i = 0; i < YR_DESK_CONNS; i++) {
         yr_desk_conn *c = &d->conns[i];
-        if (!c->used || c->demo || !c->v) continue;
+        yr_desk_tools own;
+        if (!c->used || c->demo || !c->v || yr_desk_tools_of(d, i, &own)) continue;
         if (!d->ports[i] && yr_desk_ports_of(d, i) < 0) {
             static yr_ports_kept k;
             memset(&k, 0, sizeof k);
@@ -743,7 +750,7 @@ static void ports_run(yr_desk *d) {
         bool may = (c->grant & YR_PERM_FWD) && (feat & YR_FEAT_FWD);
         uv_mutex_unlock(&d->lock);
         bool gone = c->state == YR_VS_REFUSED || c->state == YR_VS_CLOSED;
-        if (c->state == YR_VS_LIVE || gone) yr_ports_viewer(d->ports[i], c->v, may && !gone);
+        if (c->state == YR_VS_LIVE || gone) yr_ports_tools(d->ports[i], yr_viewer_tools(c->v), may && !gone);
     }
 }
 

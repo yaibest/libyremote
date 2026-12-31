@@ -35,6 +35,7 @@ void yr_fsc_files(yr_fsc *f, bool up);
 bool yr_fsc_data(yr_fsc *f, const void *buf, size_t len);   /* false: nonsense, to be closed */
 void yr_fsc_refused(yr_fsc *f, uint8_t status);          /* the operations' channel is not to be had: YR_FS_* */
 bool yr_fsc_wants(yr_fsc *f);                            /* something waits for that channel */
+bool yr_fsc_wants_files(yr_fsc *f);                      /* a task waits to be told: both channels */
 void yr_fsc_pump(yr_fsc *f);
 
 #endif

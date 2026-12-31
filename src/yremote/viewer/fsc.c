@@ -253,6 +253,14 @@ bool yr_fsc_wants(yr_fsc *f) {
     return w;
 }
 
+bool yr_fsc_wants_files(yr_fsc *f) {
+    uv_mutex_lock(&f->lock);
+    bool w = false;
+    for (told *t = f->tasks; t && !w; t = t->next) w = !t->known;
+    uv_mutex_unlock(&f->lock);
+    return w;
+}
+
 static uint8_t tw_of(uint8_t status) {
     static const uint8_t w[] = { 0, YR_TW_GONE, YR_TW_DENIED, YR_TW_KIND, YR_TW_LINK, YR_TW_KIND, YR_TW_NAME, YR_TW_FULL, YR_TW_DISK, YR_TW_DISK };
     return status < sizeof w ? w[status] : YR_TW_REFUSED;

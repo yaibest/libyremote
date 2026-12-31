@@ -14,7 +14,7 @@ void yr_random(void *out, size_t n);
 void yr_host_name(char *out, size_t cap);
 
 /* TCP ports, for the forwarded ones (session/fwd.h) */
-/* another program has it here, on 127.0.0.1 or on every address (which the system would let us listen beside) */
+/* another program has it here, on 127.0.0.1, on [::1] or on every address (which the system would let us listen beside) */
 bool yr_port_is_taken(uint16_t port);
 /* a process of this very program (by its file's name) listens on it: a port forwarded from another computer, say. Only
  * processes this one may look at are seen, the same person's */
