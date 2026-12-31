@@ -47,6 +47,8 @@ typedef struct {
 /* one line (no end of line in it): its length, 0 when it does not fit even cut */
 size_t yr_rec_write(const yr_rec *r, char *out, size_t cap);
 bool yr_rec_parse(const char *line, size_t len, yr_rec *r);   /* false: not a record of a kind known here */
+/* every member the same (not memcmp: the bytes between them are anything). A member added above belongs in it too */
+bool yr_rec_same(const yr_rec *a, const yr_rec *b);
 
 /* a viewer now (the banner, the mark on the screen, the windows of the service's computer) */
 typedef struct {

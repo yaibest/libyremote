@@ -22,7 +22,22 @@ void test_proto_record(void) {
     size_t n = yr_rec_write(&e, line, sizeof line);
     CHECK(n > 0 && !memchr(line, '\n', n));
     CHECK(yr_rec_parse(line, n, &g));
-    CHECK(!memcmp(&e, &g, sizeof e));
+    CHECK(yr_rec_same(&e, &g));
+    /* the bytes between the members say nothing: two of them with others there, every member the same */
+    static yr_rec pa, pb;
+    memset(&pa, 0, sizeof pa);
+    memset(&pb, 0xa5, sizeof pb);
+#define PUT(m) memcpy(&pa.m, &e.m, sizeof e.m); memcpy(&pb.m, &e.m, sizeof e.m)
+    PUT(kind); PUT(t); PUT(dev); PUT(peer); PUT(name); PUT(way); PUT(perms); PUT(left); PUT(path); PUT(secs); PUT(bytes); PUT(count); PUT(out);
+    PUT(what); PUT(name2); PUT(why);
+#undef PUT
+    CHECK(memcmp(&pa, &pb, sizeof pa) != 0 && yr_rec_same(&pa, &pb));
+#define OTHER(m) do { pb = pa; *(unsigned char *)&pb.m ^= 1; CHECK(!yr_rec_same(&pa, &pb)); } while (0)   /* (and each one counts) */
+    OTHER(kind); OTHER(t); OTHER(dev); OTHER(peer); OTHER(name); OTHER(way); OTHER(perms); OTHER(left); OTHER(path); OTHER(secs); OTHER(bytes); OTHER(count);
+    OTHER(what); OTHER(name2); OTHER(why);
+#undef OTHER
+    pb = pa; pb.out = !pb.out;
+    CHECK(!yr_rec_same(&pa, &pb));
     /* a path of characters that escape to six bytes each: cut until it fits */
     memset(e.what, 1, sizeof e.what - 1);
     n = yr_rec_write(&e, line, sizeof line);

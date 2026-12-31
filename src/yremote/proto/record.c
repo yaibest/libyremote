@@ -107,6 +107,12 @@ bool yr_rec_parse(const char *line, size_t len, yr_rec *r) {
     return r->kind != 0;
 }
 
+bool yr_rec_same(const yr_rec *a, const yr_rec *b) {
+    return a->kind == b->kind && a->t == b->t && a->way == b->way && a->perms == b->perms && a->left == b->left && a->path == b->path &&
+           a->secs == b->secs && a->bytes == b->bytes && a->count == b->count && a->out == b->out && !strcmp(a->dev, b->dev) &&
+           !strcmp(a->peer, b->peer) && !strcmp(a->name, b->name) && !strcmp(a->what, b->what) && !strcmp(a->name2, b->name2) && !strcmp(a->why, b->why);
+}
+
 size_t yr_who_write(const yr_who *w, int n, char *out, size_t cap) {
     yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
     yyjson_mut_val *a = yyjson_mut_arr(d);

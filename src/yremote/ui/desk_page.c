@@ -402,7 +402,6 @@ static void security_items(cui_ctx *ui, yr_desk_conn *c) {
     yr_view_ask a;
     unsigned feat = 0;
     yr_viewer_ask_get(c->v, &a, &feat);
-    yr_view_ask was = a;
     kit_setting_begin_ex(ui, "sec-mute", YRD_S(YRD_sec_mute),
                          &(kit_setting_opts){ .description = feat & YR_FEAT_MUTE ? YRD_S(YRD_sec_mute_d) : YRD_S(YRD_sec_cannot) });
     if (feat & YR_FEAT_MUTE) { if (kit_switch(ui, "sec-mute-sw", a.mute)) a.mute = !a.mute; }
@@ -419,7 +418,7 @@ static void security_items(cui_ctx *ui, yr_desk_conn *c) {
     kit_setting_begin_ex(ui, "sec-privacy", YRD_S(YRD_sec_privacy), &(kit_setting_opts){ .description = say == YRD_sec_pv_not_allowed ? with_app(say) : YRD_S(say) });
     if (can && may && (pv || pw != YR_PVW_ENDED)) { if (kit_switch(ui, "sec-privacy-sw", pv)) yr_viewer_privacy(c->v, !pv); }
     kit_setting_end(ui);
-    if (memcmp(&a, &was, sizeof a)) yr_viewer_ask(c->v, &a);
+    yr_viewer_ask(c->v, &a);   /* (sent only when it changed) */
 }
 
 /* ---- the control center (T3; its pages laid out anew 2026-12-24): its kinds at the left, the chosen kind's settings at
@@ -498,7 +497,6 @@ static void cc_quality(cui_ctx *ui, int i) {
     yr_view_ask a;
     unsigned feat = 0;
     yr_viewer_ask_get(c->v, &a, &feat);
-    yr_view_ask was = a;
     int mode = yr_viewer_mode_get(c->v), t = tier_of(&a, mode);
     static float custom = 12;   /* (Mbit/s: the custom tier's) */
     char s[48], id[16];
@@ -531,7 +529,7 @@ static void cc_quality(cui_ctx *ui, int i) {
         else if (kit_segmented(ui, "cc-color-v", ch, 2, &k)) a.chroma = k ? YR_VIEW_CH_444 : YR_VIEW_CH_420;
         kit_setting_end(ui);
     }
-    if (memcmp(&a, &was, sizeof a)) yr_viewer_ask(c->v, &a);
+    yr_viewer_ask(c->v, &a);   /* (sent only when it changed) */
     if (D->host.features & YR_DESK_F_RELAY)
         kit_section(ui, YRD_S(YRD_cc_path)) {
             kit_setting_begin_ex(ui, "cc-relay", YRD_S(YRD_cc_relay), &(kit_setting_opts){ .description = YRD_S(YRD_cc_relay_d) });

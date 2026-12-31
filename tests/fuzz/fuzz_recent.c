@@ -1,5 +1,6 @@
 /* recent.json (proto/recent.h), devices.json (cards.h) and the link a QR code says (invite.h): what is parsed and written
  * back must parse to the same. */
+#include "../same.h"
 #include "yremote/proto/cards.h"
 #include "yremote/proto/invite.h"
 #include "yremote/proto/recent.h"
@@ -11,7 +12,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) {
     yr_invite v, w;
     if (yr_invite_parse((const char *)d, n, &v)) {
         size_t k = yr_invite_link(&v, out, YR_INVITE_MAX);
-        if (!k || !yr_invite_parse(out, k, &w) || memcmp(&v, &w, sizeof v)) abort();
+        if (!k || !yr_invite_parse(out, k, &w) || !same_invite(&v, &w)) abort();
     }
     static yr_card_list c, e;
     if (yr_cards_parse((const char *)d, n, &c)) {

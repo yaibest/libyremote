@@ -1,5 +1,6 @@
 /* proto/record.h: a record's line (the user's process, the session process, the file), the list of viewers (the
  * service's to a window). What is read is written and read again the same. */
+#include "../same.h"
 #include "yremote/proto/record.h"
 
 #include <stdlib.h>
@@ -17,7 +18,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) {
     if (m >= 0) {
         char js[YR_WHO_JSON];
         size_t k = yr_who_write(w, m, js, sizeof js);
-        if (k && (yr_who_parse(js, k, 1797965605, x, YR_WHO_MAX) != m || memcmp(w, x, sizeof w[0] * (size_t)m))) abort();
+        if (k && (yr_who_parse(js, k, 1797965605, x, YR_WHO_MAX) != m || !same_whos(w, x, m))) abort();
     }
     return 0;
 }

@@ -3,6 +3,13 @@
 0.x: a minor version may change the interface; every such change is listed here. The newest version here is the one in
 `src/yremote/version.h` (`tools/check-deps.sh` compares them).
 
+## 0.2.1 (2026-12-31)
+
+- Structs are compared member by member, no more with `memcmp` of the whole: the bytes between the members are not
+  specified, so the same was sometimes "changed". `yr_viewer_ask` could send the view again for nothing (with the control
+  center open once a frame), the mark on the screen be drawn again. A unit test failed now and then on Windows by it.
+- `yr_rec_same` (`proto/record.h`).
+
 ## 0.2.0 (2026-12-31)
 
 One-time grants for phones, and with the files and the ports (`docs/grants.md`). Nothing a program does now changes unless

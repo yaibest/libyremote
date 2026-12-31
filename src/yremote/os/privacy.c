@@ -44,7 +44,7 @@ static void watch(void *u) {
 void yr_privacy_set(const yr_privacy_words *w) {
     uv_once(&once, init);
     uv_mutex_lock(&P.lock);
-    bool was = P.on, other = w && memcmp(w, &P.w, sizeof *w);
+    bool was = P.on, other = w && (strcmp(w->title, P.w.title) || strcmp(w->hint, P.w.hint));
     if (!w && !was) { P.state = YR_PS_OFF; uv_mutex_unlock(&P.lock); return; }
     if (w && P.state >= YR_PS_NOT_HERE) { uv_mutex_unlock(&P.lock); return; }   /* (first NULL: it was told, and asked anew) */
     if (w) P.w = *w;

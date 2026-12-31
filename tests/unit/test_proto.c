@@ -1,4 +1,5 @@
 #include "unit.h"
+#include "../same.h"
 #include "yremote/proto/caps.h"
 #include "yremote/proto/keymap.h"
 #include "yremote/proto/keystate.h"
@@ -108,7 +109,7 @@ void test_proto_dmode(void) {
     yr_dmodes_add(&d, 1280, 720); yr_dmodes_add(&d, 2560, 1440); yr_dmodes_add(&d, 1280, 800); yr_dmodes_add(&d, 1280, 720); yr_dmodes_add(&d, 0, 720);
     CHECK(d.n == 3 && d.m[0].w == 2560 && d.m[1].h == 800 && d.m[2].h == 720);
     CHECK(yr_dmodes_has(&d, 1280, 800) && !yr_dmodes_has(&d, 1024, 768));
-    CHECK(one(buf, yr_dmodes_put(buf, sizeof buf, &d), &m) && yr_dmodes_get(&m, &e) && !memcmp(&d, &e, sizeof d));
+    CHECK(one(buf, yr_dmodes_put(buf, sizeof buf, &d), &m) && yr_dmodes_get(&m, &e) && same_dmodes(&d, &e));
     m.len -= 1;
     CHECK(!yr_dmodes_get(&m, &e));
     for (int i = 0; i < 100; i++) yr_dmodes_add(&d, (uint16_t)(700 + i), 600);   /* (more than fit: the largest stay) */
@@ -132,7 +133,7 @@ void test_proto_dmode(void) {
     char js[1024];
     int n2;
     size_t len = yr_dmode_kept_json(l, n, js, sizeof js);
-    CHECK(len && yr_dmode_kept_parse(js, len, l2, 4, &n2) && n2 == 3 && !memcmp(l, l2, 3 * sizeof l[0]));
+    CHECK(len && yr_dmode_kept_parse(js, len, l2, 4, &n2) && n2 == 3 && same_dmode_kept(l, l2, 3));
     k.m = (yr_dmode){ 0, 0 };   /* (as the system again: forgotten) */
     CHECK(yr_dmode_kept_put(l, n, 4, &k) == 2 && !strcmp(l[0].target, "pc"));
     const char *bad = "[{\"target\":\"a\",\"display\":1,\"w\":70000,\"h\":5},{\"target\":\"\",\"display\":1,\"w\":7,\"h\":5},3,{\"target\":\"b\",\"display\":1,\"w\":7,\"h\":5}]";
@@ -283,7 +284,7 @@ void test_proto_caps(void) {
     CHECK(w2.os == w.os && !w2.nlan && !strstr(js, "lan"));
     w.lan[0] = (yr_lan){ { 2, 1, 0, 0, 0, 3 }, { 9 }, true };
     w.nlan = 1;
-    CHECK(yr_welcome_json(&w, js, sizeof js) > 0 && yr_welcome_parse(js, strlen(js), &w2) && w2.nlan == 1 && !memcmp(&w2.lan[0], &w.lan[0], sizeof w.lan[0]));
+    CHECK(yr_welcome_json(&w, js, sizeof js) > 0 && yr_welcome_parse(js, strlen(js), &w2) && w2.nlan == 1 && same_lans(w2.lan, w.lan, 1));
     yr_view v = { 1, 1280, 720, YR_Q_ORIGINAL, true, true }, v2;
     CHECK(yr_view_json(&v, js, sizeof js) > 0 && yr_view_parse(js, strlen(js), &v2));
     CHECK(v2.display == 1 && v2.w == 1280 && v2.pause && v2.quality && v2.mode == YR_Q_ORIGINAL);

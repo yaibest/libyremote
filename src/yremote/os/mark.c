@@ -17,13 +17,24 @@ static struct {
 } M;
 static void init(void) { uv_mutex_init(&M.lock); uv_mutex_init(&M.alock); }
 
+/* (member by member: the bytes between them are anything) */
+static bool view_same(const yr_mark_view *a, const yr_mark_view *b) {
+    if (strcmp(a->line, b->line) || strcmp(a->end, b->end) || strcmp(a->hint, b->hint) || a->open != b->open || a->n != b->n) return false;
+    for (int i = 0; i < a->n && i < YR_MARK_ROWS; i++) {
+        if (a->row[i].id != b->row[i].id || strcmp(a->row[i].line, b->row[i].line) || a->row[i].np != b->row[i].np) return false;
+        for (int k = 0; k < a->row[i].np && k < YR_MARK_PERMS; k++)
+            if (a->row[i].p[k].bit != b->row[i].p[k].bit || strcmp(a->row[i].p[k].label, b->row[i].p[k].label)) return false;
+    }
+    return true;
+}
+
 void yr_mark_set(const yr_mark_view *v, void (*act)(void *u, int id, unsigned perms), void *u) {
     uv_once(&once, init);
     uv_mutex_lock(&M.lock);
     bool was = M.shown, changed = was != (v != NULL);
     uint64_t now = yr_now_us();
     if (v) {
-        changed |= memcmp(&M.v, v, sizeof *v) != 0;
+        changed |= !view_same(&M.v, v);
         bool came = !was;
         for (int i = 0; i < v->n && !came; i++) {
             came = true;

@@ -1649,9 +1649,14 @@ void yr_viewer_mode(yr_viewer *v, int mode) {
     if (!same) view_send(v);
 }
 
+/* (member by member: the bytes after the last are anything, and a view sent for them alone would be one a frame) */
+static bool ask_same(const yr_view_ask *a, const yr_view_ask *b) {
+    return a->cap_kbps == b->cap_kbps && a->fps == b->fps && a->chroma == b->chroma && a->mute == b->mute && a->lock == b->lock;
+}
+
 void yr_viewer_ask(yr_viewer *v, const yr_view_ask *a) {
     uv_mutex_lock(&v->lock);
-    bool same = !memcmp(&v->ask, a, sizeof *a);
+    bool same = ask_same(&v->ask, a);
     v->ask = *a;
     uv_mutex_unlock(&v->lock);
     if (!same) view_send(v);

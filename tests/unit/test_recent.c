@@ -1,5 +1,6 @@
 /* proto/recent: the list of computers connected to before */
 #include "unit.h"
+#include "../same.h"
 #include "yremote/proto/recent.h"
 #include "yremote/base/yrutil.h"
 
@@ -41,7 +42,7 @@ void test_proto_recent(void) {
     yr_recent_os(&l, "10.0.0.20:7300", 0);
     yr_recent_touch(&l, "n", "10.0.0.20:7300", 5002, 0);
     CHECK((k = yr_recent_json(&l, out, sizeof out)) > 0 && yr_recent_parse(out, k, &m) && m.e[0].os == 2 && m.e[1].os == 0);
-    CHECK(m.e[0].nlan == 2 && !memcmp(m.e[0].lan, lan, sizeof lan) && m.e[1].nlan == 0);
+    CHECK(m.e[0].nlan == 2 && same_lans(m.e[0].lan, lan, 2) && m.e[1].nlan == 0);
     const char *bl = "[{\"target\":\"a:1\",\"lan\":[7,{\"mac\":\"0200000000\",\"net\":\"0102030405060708\"},{\"mac\":\"02000000000g\",\"net\":\"0102030405060708\"},"
                      "{\"mac\":\"020000000001\",\"net\":\"0102030405060708\"}]}]";
     CHECK(yr_recent_parse(bl, strlen(bl), &m) && m.e[0].nlan == 1 && m.e[0].lan[0].mac[5] == 1 && !m.e[0].lan[0].wired);
@@ -116,7 +117,7 @@ void test_proto_lists(void) {
     CHECK(n == 3 && !strcmp(p[0].target, "b") && !strcmp(p[2].target, "c"));
     k = yr_ports_json(p, n, out, sizeof out);
     int n2;
-    CHECK(k && yr_ports_parse(out, k, p2, 3, &n2) && n2 == 3 && !memcmp(p, p2, sizeof p));
+    CHECK(k && yr_ports_parse(out, k, p2, 3, &n2) && n2 == 3 && same_ports(p, p2, 3));
     CHECK(yr_ports_json(p, n, out, 420) > 0 && yr_ports_parse(out, strlen(out), p2, 3, &n2) && n2 < 3);   /* (too long: the last left out) */
     x.n = 0;
     n = yr_ports_put(p, n, 3, &x);
