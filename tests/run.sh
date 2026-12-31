@@ -16,5 +16,6 @@ quiet() { "$@" > "$LOG" 2>&1 || { tail -60 "$LOG"; echo "FAILED: $*"; exit 1; };
 quiet cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DYREMOTE_ASAN=ON ${YREMOTE_DEPS_DIR:+-DYREMOTE_DEPS_DIR="$YREMOTE_DEPS_DIR"}
 quiet cmake --build build -j"${JOBS:-8}"
 build/yremote_unit "$@"
+build/yremote_host_unit
 tools/fuzz.sh replay
 echo "libyremote ok"

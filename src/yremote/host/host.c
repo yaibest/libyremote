@@ -1,5 +1,6 @@
 #include "yremote/host/host.h"
 #include "yremote/os/wol.h"
+#include "yremote/host/early.h"
 #include "yremote/host/mark.h"
 #include "yremote/host/uhost.h"
 #include "yremote/base/ident.h"
@@ -216,6 +217,7 @@ struct yr_host {
     int terms_left;                 /* terminals running whose viewer went (lock) */
     yr_uhost *uh;                   /* the user's process; NULL: this program has none (yr_ident.user_host) */
     uint16_t next_uid;
+    yr_early early;                 /* what came on a channel being opened, before it was known whose it is (lock) */
     uv_mutex_t lock;                /* conns, the source's state */
     uv_mutex_t src_lock;            /* the source's starts and stops, in order (taken before lock) */
     conn conns[YR_HOST_CONNS];
@@ -655,7 +657,8 @@ static void on_picture(void *u, void *image, uint64_t t_capture) {
     for (int i = 0; i < YR_HOST_CONNS; i++) {
         conn *c = &h->conns[i];
         uv_mutex_lock(&h->lock);
-        bool go = c->live && !c->dead && !c->paused && c->enc && c->display == h->src_display && (!sized || (iw == c->w && ih == c->h));
+        /* (c->set: a picture made before its stream is known went nowhere, and it was the key frame) */
+        bool go = c->live && c->set && !c->dead && !c->paused && c->enc && c->display == h->src_display && (!sized || (iw == c->w && ih == c->h));
         if (page > c->page) c->page = page;   /* (until its encoder is given a picture) */
         if (!c->finer) c->anew_done = false;
         bool fresh = c->finer && c->anew && !c->anew_done;
@@ -1328,6 +1331,19 @@ static void user_want(yr_host *h) {
     yr_uhost_want(h->uh, any);
 }
 
+/* channels being opened: from here until yr_early_end what comes on them is kept (host/early.h) */
+static void opening(yr_host *h) {
+    uv_mutex_lock(&h->lock);
+    yr_early_begin(&h->early);
+    uv_mutex_unlock(&h->lock);
+}
+
+/* (tests: YREMOTE_TEST_OPEN_SLOW=<ms>, a channel is there that long before it is known whose it is) */
+static void open_slow(void) {
+    const char *ms = getenv("YREMOTE_TEST_OPEN_SLOW");
+    if (ms && atoi(ms) > 0) uv_sleep((unsigned)atoi(ms));
+}
+
 /* a channel for tool t of viewer uid, and the process told (without the lock): NPF_OK, or why not */
 static int tool_open(yr_host *h, uint16_t uid, int t) {
     uint32_t session = 0, service = 0, ch = 0;
@@ -1335,15 +1351,36 @@ static int tool_open(yr_host *h, uint16_t uid, int t) {
     conn *c = by_uid(h, uid);
     if (c && !c->tool[t]) { session = c->session; service = c->service; }
     uv_mutex_unlock(&h->lock);
-    int rc = session ? yr_node_open_channel(h->node, session, service, tool_tag[t], tool_prio[t], &ch) : NPF_ENOENT;
-    if (rc != NPF_OK || !ch) return rc != NPF_OK ? rc : NPF_ENOENT;
-    yr_uhost_put(h->uh, YR_UP_OPENED, tool_tag[t], uid, NULL, 0);   /* (before the channel's bytes can come) */
+    if (!session) return NPF_ENOENT;
+    opening(h);
+    int rc = yr_node_open_channel(h->node, session, service, tool_tag[t], tool_prio[t], &ch);
+    if (rc == NPF_OK && !ch) rc = NPF_ENOENT;
+    if (rc == NPF_OK) {
+        yr_uhost_put(h->uh, YR_UP_OPENED, tool_tag[t], uid, NULL, 0);   /* (before the channel's bytes) */
+        open_slow();
+    }
     uv_mutex_lock(&h->lock);
-    c = by_uid(h, uid);
-    bool ok = c && !c->tool[t];
+    bool ok = rc == NPF_OK;
+    while (ok) {   /* what it said already first; it is the tool's (and the hook's from then on) only when nothing is left */
+        c = by_uid(h, uid);
+        ok = c && !c->tool[t] && (c->grant & tool_perm[t]) && yr_early_ok(&h->early, ch);   /* (not granted any more: none of it) */
+        yr_early_part *p = ok ? yr_early_take(&h->early, ch) : NULL;
+        if (!p) break;
+        uv_mutex_unlock(&h->lock);   /* (the process is told without it) */
+        ok = yr_uhost_bytes(h->uh, uid, tool_tag[t], ch, p + 1, p->len);
+        free(p);
+        uv_mutex_lock(&h->lock);
+    }
     if (ok) c->tool[t] = ch;
+    else yr_early_drop(&h->early, ch);
+    yr_early_end(&h->early);
     uv_mutex_unlock(&h->lock);
-    if (!ok) yr_node_close_channel(h->node, ch);
+    if (rc != NPF_OK) return rc;
+    if (!ok) {
+        yr_node_close_channel(h->node, ch);
+        yr_uhost_forget(h->uh, uid, tool_tag[t]);
+        yr_uhost_put(h->uh, YR_UP_CLOSED, tool_tag[t], uid, NULL, 0);
+    }
     return ok ? NPF_OK : NPF_ENOENT;
 }
 
@@ -1567,6 +1604,21 @@ static int picture_stream(yr_host *h, conn *c, uint8_t fec, uint16_t age, uint32
     return rc;
 }
 
+/* bytes of one of its two channels of messages (with the lock) */
+static void conn_feed(yr_host *h, conn *c, uint32_t channel, const void *buf, size_t len) {
+    msg_ctx x = { h, c };
+    bool input = channel == c->input;
+    if (yr_msg_feed(input ? &c->input_rd : &c->main_rd, buf, len, input ? on_input : on_main, &x) < 0) {
+        c->dead = true;
+        c->why = input ? "bad input messages" : "bad messages";
+    }
+}
+
+/* ... those that came before it was known as its (host/early.h) */
+static void early_feed(yr_host *h, conn *c, uint32_t channel) {
+    for (yr_early_part *p; !c->dead && (p = yr_early_take(&h->early, channel)); free(p)) conn_feed(h, c, channel, p + 1, p->len);
+}
+
 static void decide_run(void *arg) {
     decide_job *j = arg;
     yr_host *h = j->h;
@@ -1709,15 +1761,10 @@ static void decide_run(void *arg) {
     yr_welcome_json(&wl, body, sizeof body);
     bool fine = tools || conn_encoder(h, c, err, sizeof err);
     /* (one media slot for the pointer's moves when control is granted: an older viewer just does not use it) */
+    opening(h);
     int rc = fine ? yr_node_answer(h->node, c->service, true, body, grant & YR_PERM_CONTROL ? YR_TAG_MOVES : 0,
                                    grant & YR_PERM_CONTROL ? 1 : 0, &chan)
                   : -1;
-    if (rc == NPF_OK) {   /* (known at once: the viewer's first message, its display, size and quality, comes a round trip after the
-                           * welcome; on a near path that was before the streams below were open, and it was dropped, 2026-12-24) */
-        uv_mutex_lock(&h->lock);
-        c->chan = chan;
-        uv_mutex_unlock(&h->lock);
-    }
     uint32_t media = 0, cursor = 0, input = 0;
     if (rc == NPF_OK && !tools) {
         yr_stream_opt co = { 0, 200, 0, 0 };
@@ -1750,7 +1797,12 @@ static void decide_run(void *arg) {
         } else yb_snprintf(body, sizeof body, "{\"why\":\"encoder\"}");
         yr_node_answer(h->node, c->service, false, body, 0, 0, NULL);
     }
+    if (rc == NPF_OK) open_slow();
     uv_mutex_lock(&h->lock);
+    if (rc == NPF_OK && !(yr_early_ok(&h->early, chan) && yr_early_ok(&h->early, input))) {   /* (it asks again) */
+        rc = NPF_ENOENT;
+        c->why = "it ended, or said too much, while its channels were being opened";
+    }
     if (rc == NPF_OK && (media || tools)) {
         c->set = true;
         c->chan = chan;
@@ -1758,10 +1810,18 @@ static void decide_run(void *arg) {
         c->cursor = cursor;
         c->input = input;
         c->last_rx_us = yr_now_us();
+        /* What it said already (its first message, its display, size and quality, comes a round trip after the welcome: on
+         * a near path before the streams above are there): now that all of it is there, not before. Taken with the main
+         * channel alone known, the encoder it asks for sent its first frame into no stream. Then its input */
+        early_feed(h, c, chan);
+        early_feed(h, c, input);
     } else {
         c->live = false;
         c->dead = true;
     }
+    yr_early_drop(&h->early, chan);   /* (what is left: it is not coming in, or it said something bad) */
+    yr_early_drop(&h->early, input);
+    yr_early_end(&h->early);
     int n = live_count(h), ck = h->cursor_kind;
     uint16_t uid = c->uid;
     uv_mutex_unlock(&h->lock);
@@ -1830,6 +1890,12 @@ static void hook_session(void *u, uint32_t session, bool up) {
     uv_mutex_unlock(&h->lock);
 }
 
+/* (only this side opens channels, node.h: one the viewer opens is nobody's) */
+static void hook_channel_open(void *u, uint32_t session, uint32_t service, uint32_t channel, int tag) {
+    (void)session; (void)service; (void)tag;
+    yr_node_close_channel(((yr_host *)u)->node, channel);
+}
+
 static void hook_channel_data(void *u, uint32_t channel, const void *buf, size_t len) {
     yr_host *h = u;
     uint16_t uid = 0;
@@ -1851,14 +1917,8 @@ static void hook_channel_data(void *u, uint32_t channel, const void *buf, size_t
     conn *c = by_chan(h, channel);
     if (c) {
         c->last_rx_us = yr_now_us();
-        msg_ctx x = { h, c };
-        bool input = channel == c->input;
-        int r = yr_msg_feed(input ? &c->input_rd : &c->main_rd, buf, len, input ? on_input : on_main, &x);
-        if (r < 0) {
-            c->dead = true;
-            c->why = input ? "bad input messages" : "bad messages";
-        }
-    }
+        conn_feed(h, c, channel, buf, len);
+    } else yr_early_put(&h->early, channel, buf, len);
     uv_mutex_unlock(&h->lock);
 }
 
@@ -1906,10 +1966,12 @@ static void hook_channel_closed(void *u, uint32_t channel) {
     uv_mutex_lock(&h->lock);
     conn *c = by_chan(h, channel);
     if (c && channel == c->chan) { c->dead = true; c->why = "the main channel closed"; }
+    bool known = c != NULL;
     uint16_t uid = 0;
     int tool = -1;
     for (int i = 0; channel && i < YR_HOST_CONNS; i++)
         for (int t = 0; t < TOOLS; t++) if (h->conns[i].tool[t] == channel) { h->conns[i].tool[t] = 0; tool = t; uid = h->conns[i].uid; }
+    if (!known && tool < 0) yr_early_closed(&h->early, channel);   /* (while it was being opened) */
     uv_mutex_unlock(&h->lock);
     if (tool >= 0) { yr_uhost_forget(h->uh, uid, tool_tag[tool]); yr_uhost_put(h->uh, YR_UP_CLOSED, tool_tag[tool], uid, NULL, 0); }
 }
@@ -2815,7 +2877,7 @@ yr_host *yr_host_open(const yr_host_cfg *c, char *err, size_t errcap) {
     uv_cond_init(&h->stop_cv);
     for (int i = 0; i < YR_HOST_CONNS; i++) uv_mutex_init(&h->conns[i].enc_lock);
     h->nenc = yr_venc_caps(h->enc_caps, (int)YR_COUNT(h->enc_caps));
-    static const yr_node_hooks hooks = { hook_session, hook_request, NULL, NULL, hook_channel_data, hook_channel_writable,
+    static const yr_node_hooks hooks = { hook_session, hook_request, NULL, hook_channel_open, hook_channel_data, hook_channel_writable,
                                          hook_channel_closed, hook_media_open, hook_media_frame, hook_media_closed, NULL, hook_host_ask };
     yr_node_cfg nc = c->node;
     nc.host = true;

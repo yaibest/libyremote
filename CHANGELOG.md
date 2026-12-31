@@ -3,6 +3,17 @@
 0.x: a minor version may change the interface; every such change is listed here. The newest version here is the one in
 `src/yremote/version.h` (`tools/check-deps.sh` compares them).
 
+## 0.2.2 (2026-12-31)
+
+- The host: what a viewer says on a channel in the first moment, before the host has written down whose the channel is, is
+  kept and handed on first, in order (`host/early.h`). It was dropped: a phone's list of a folder waited for good now and
+  then, typed text could be lost. Only for viewers let in, 256 KiB a channel; more than that, or the channel gone meanwhile, and it is closed, for a
+  tool to be asked for again.
+- The host: no picture is made for a viewer before its stream is there. The first one, the key frame, could go nowhere.
+- A channel the viewer opens itself is closed at once (only the host opens them).
+- `yremote_host_unit`: the host engine with a node, a user's process and an encoder of the test's.
+- `YREMOTE_TEST_OPEN_SLOW=<ms>` (tests): that long between a channel's opening and knowing whose it is.
+
 ## 0.2.1 (2026-12-31)
 
 - Structs are compared member by member, no more with `memcmp` of the whole: the bytes between the members are not

@@ -29,6 +29,7 @@ int unit_failures, unit_checks;
     X(proto_scroll_total) \
     X(proto_scroll_strips) \
     X(proto_scroll_blank) \
+    X(early)              \
     X(policy_tier)        \
     X(policy_rate)        \
     X(policy_qp)          \
