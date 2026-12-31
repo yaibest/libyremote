@@ -122,7 +122,7 @@ static bool row(cui_ctx *ui, yr_ports *p, int i, const yr_fwd_looks *l) {
         tone = KIT_TONE_ACCENT;
     } else if (state == YR_FR_ON) yb_snprintf(st, sizeof st, "%s", YRD_S(YRD_pf_ready));
     cui_push_id_int(ui, i);
-    cui_column(ui, .width = CUI_FILL, .gap = 2, .pad_y = 6) {
+    cui_column(ui, .width = CUI_FILL, .gap = 2, .pad_y = 2) {
         cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
             if (kit_switch(ui, "pf-on", r->on)) { r->on = !r->on; changed = true; }
             cui_column(ui, .width = CUI_FILL, .gap = 1) {
@@ -159,16 +159,20 @@ static bool row(cui_ctx *ui, yr_ports *p, int i, const yr_fwd_looks *l) {
     return changed;
 }
 
-static void label(cui_ctx *ui, const char *t) { kit_text(ui, t, .small = true, .tone = KIT_TONE_DIM, .nowrap = true); }
+/* one of the form's fields, its name over it; w 0: what the others leave */
+static void field(cui_ctx *ui, const char *id, const char *name, char *buf, size_t cap, float w, const char *hint) {
+    cui_box(ui, .width = w > 0 ? CUI_PX(w) : CUI_FILL)
+        kit_form(ui, name, NULL) kit_input(ui, id, buf, cap, .framed = true, .height = KIT_FIELD_H, .placeholder = hint);
+}
 
 /* the form: true when a port was added or changed */
 static bool edit(cui_ctx *ui, yr_ports *p) {
     bool done = false;
     int at = p->editing;
     bool fresh = at >= p->k.n;
-    cui_column(ui, .width = CUI_FILL, .gap = 12, .pad = KIT_SETTING_INSET, .bg = kit_c(fresh ? kit_pal()->group_bg : kit_pal()->hover), .radius = fresh ? KIT_RADIUS_CARD : KIT_RADIUS_ROW) {
+    cui_column(ui, .width = CUI_FILL, .gap = 12) {
         cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
-            label(ui, YRD_S(YRD_pf_common));
+            kit_text(ui, YRD_S(YRD_pf_common), .small = true, .tone = KIT_TONE_MUTED, .nowrap = true);
             for (int i = 0; i < (int)YR_COUNT(COMMON); i++) {
                 char id[16];
                 yb_snprintf(id, sizeof id, "pf-c%d", i);
@@ -180,10 +184,10 @@ static bool edit(cui_ctx *ui, yr_ports *p) {
             }
         }
         cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_END) {
-            cui_column(ui, .width = CUI_PX(130), .gap = 4) { label(ui, YRD_S(YRD_pf_name)); kit_input(ui, "pf-name", p->name, sizeof p->name, .framed = true, .height = 28); }
-            cui_column(ui, .width = CUI_PX(84), .gap = 4) { label(ui, YRD_S(YRD_pf_local)); kit_input(ui, "pf-local", p->local, sizeof p->local, .framed = true, .height = 28, .placeholder = "13389"); }
-            cui_column(ui, .width = CUI_FILL, .gap = 4) { label(ui, YRD_S(YRD_pf_host)); kit_input(ui, "pf-host", p->host, sizeof p->host, .framed = true, .height = 28, .placeholder = "127.0.0.1"); }
-            cui_column(ui, .width = CUI_PX(84), .gap = 4) { label(ui, YRD_S(YRD_pf_port)); kit_input(ui, "pf-port", p->port, sizeof p->port, .framed = true, .height = 28, .placeholder = "3389"); }
+            field(ui, "pf-name", YRD_S(YRD_pf_name), p->name, sizeof p->name, 130, NULL);
+            field(ui, "pf-local", YRD_S(YRD_pf_local), p->local, sizeof p->local, 84, "13389");
+            field(ui, "pf-host", YRD_S(YRD_pf_host), p->host, sizeof p->host, 0, "127.0.0.1");
+            field(ui, "pf-port", YRD_S(YRD_pf_port), p->port, sizeof p->port, 84, "3389");
         }
         uint16_t local = port_of(p->local), port = port_of(p->port);
         bool twice = false;
@@ -192,7 +196,7 @@ static bool edit(cui_ctx *ui, yr_ports *p) {
         const char *no = p->local[0] && !local ? YRD_S(YRD_pf_bad_port) : p->port[0] && !port ? YRD_S(YRD_pf_bad_port) : local && twice ? YRD_S(YRD_pf_twice)
                        : p->host[0] && !host_ok ? YRD_S(YRD_pf_bad_host) : NULL;
         cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
-            kit_text(ui, no ? no : "", .small = true, .tone = KIT_TONE_WARNING, .fill = true);
+            kit_form_hint(ui, no ? no : "", KIT_TONE_ERROR);
             if (p->k.n && kit_button(ui, "pf-cancel", YRD_S(YRD_cancel), KIT_BUTTON_GHOST, true)) p->editing = -1;
             if (kit_button(ui, "pf-save", YRD_S(fresh ? YRD_pf_add_it : YRD_pf_save), KIT_BUTTON_PRIMARY, local && port && host_ok && !twice)) {
                 yr_port_kept *r = &p->k.r[fresh ? p->k.n : at];
@@ -238,17 +242,17 @@ const yr_ports_kept *yr_ports_page(cui_ctx *ui, yr_ports *p, const char *host, b
                        : look && l.refused == YR_TOOL_LOCKED ? YRD_S(YRD_pf_locked) : look && l.refused == YR_TOOL_BUSY ? YRD_S(YRD_pf_busy)
                        : look && l.refused ? YRD_S(YRD_pf_unavailable) : look && l.up && l.there.locked ? YRD_S(YRD_pf_locked) : NULL;
         if (no) kit_alert(ui, no, NULL, KIT_TONE_WARNING);
-        if (p->editing >= p->k.n) changed = edit(ui, p) || changed;   /* (a new one: over the list) */
+        if (p->editing >= p->k.n) kit_card_box(ui) changed = edit(ui, p) || changed;   /* (a new one: over the list) */
         if (p->k.n)
-            cui_column(ui, .width = CUI_FILL, .pad_x = KIT_SETTING_INSET, .pad_y = 4, .radius = KIT_RADIUS_CARD, .bg = kit_c(kit_pal()->group_bg))
+            kit_card_box(ui, .gap = 1)
                 for (int i = 0; i < p->k.n; i++) {
                     if (i) kit_separator(ui);
                     if (p->editing == i) {   /* (its own row turned into the form) */
-                        cui_box(ui, .width = CUI_FILL, .pad_y = 8) changed = edit(ui, p) || changed;
+                        kit_well(ui) changed = edit(ui, p) || changed;
                     } else changed = row(ui, p, i, look ? &l : NULL) || changed;
                 }
-        if (p->k.n >= YR_FWD_RULES) kit_text(ui, YRD_S(YRD_pf_full), .small = true, .tone = KIT_TONE_DIM, .fill = true);
-        kit_text(ui, YRD_S(YRD_pf_note), .small = true, .tone = KIT_TONE_DIM, .fill = true);
+        if (p->k.n >= YR_FWD_RULES) kit_text(ui, YRD_S(YRD_pf_full), .small = true, .tone = KIT_TONE_MUTED, .fill = true);
+        kit_text(ui, YRD_S(YRD_pf_note), .small = true, .tone = KIT_TONE_MUTED, .fill = true);
         if (look) cui_request_wakeup(ui, 1.0f);   /* (the numbers) */
     }
     return changed ? &p->k : NULL;

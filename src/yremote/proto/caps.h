@@ -26,7 +26,10 @@ enum {
     YR_PERM_FWD = 256,        /* forward ports to it */
     YR_PERM_PRIVACY = 512,    /* its screen black while controlled */
     YR_PERM_POWER = 1024,     /* restart it, shut it down */
-    YR_PERM_TOOLS = 1984
+    YR_PERM_TOOLS = 1984,
+    /* what a one-time grant may carry at most (proto/grant.h): of the tools the files and the ports, when the program that
+     * makes it says so; terminals, the black screen and restarting never go by a grant */
+    YR_PERM_GRANTABLE = YR_PERM_ALL | YR_PERM_FS | YR_PERM_FWD
 };
 enum { YR_AUTH_NONE = 0, YR_AUTH_CODE = 1, YR_AUTH_ACCOUNT = 2, YR_AUTH_PASSWORD = 3,
        YR_AUTH_GRANT = 4 };   /* GRANT: proof is a one-time grant's token in hex (proto/grant.h) */

@@ -9,6 +9,7 @@
 #include "yremote/base/yrutil.h"
 #include "yremote/os/time.h"
 #include "yremote/proto/frame.h"
+#include "yremote/proto/grant.h"
 #include "yremote/proto/msg.h"
 #include "yremote/proto/policy.h"
 #include "yremote/session/auth.h"
@@ -24,14 +25,32 @@
 #define DECODE_SAMPLES 128
 #define INPUT_RING 256       /* inputs remembered by seq % INPUT_RING until a picture shows them */
 
+/* the way to the host, kept: what a new grant's is compared with */
+typedef struct {
+    char grant[2 * YR_GRANT_TOKEN + 1];
+    unsigned ttl_s;
+    uint64_t number;
+    char password[128];
+    char host[256];
+    uint16_t port;
+    uint8_t psk[32];
+} way_t;
+#define REGRANT_TRIES 3              /* new grants asked for in a row without one that got in: then it is said to be refused */
+
 struct yr_viewer {
     yr_viewer_cfg cfg;
     char name[128];                  /* cfg.name's copy (said again at each hello, long after open) */
-    char grant[2 * 32 + 1];          /* the one-time grant's token (hex; cfg.grant copied, the caller's may go) */
     yr_node *node;
-    uint32_t peer;
+    uint32_t peer;                   /* (set before the hooks and the decoder's thread need it; that thread's after) */
     uv_mutex_t lock;                 /* everything below, and the queue */
     uv_cond_t cv;
+    /* the one-time grant (way.grant: hex, "" none): sent: a host has had it; until: when it runs out (0 not known) */
+    way_t way;
+    bool grant_sent, grant_want, was_live;
+    int regrants;
+    uint64_t grant_until, peer_at;
+    way_t *way_new;                  /* yr_viewer_regrant's, for the decoder's thread */
+    int no;                          /* YR_NO_* */
     int state;
     char why[200];                  /* (a host's reason: "capture: <the system's words>" can be long) */
     uint32_t session, service, chan, input, video, cursor;
@@ -163,6 +182,7 @@ static void set_state(yr_viewer *v, int st, const char *why) {
     if (v->state != st || strcmp(v->why, why ? why : "")) v->told = false;   /* (told by the decode thread's loop) */
     v->state = st;
     if (st == YR_VS_LIVE) tool_ev(v, 0);   /* (what waited for it) */
+    if (st != YR_VS_REFUSED) v->no = YR_NO_NONE;
     yb_snprintf(v->why, sizeof v->why, "%s", why ? why : "");
 }
 
@@ -210,7 +230,7 @@ static size_t hello_json(yr_viewer *v, char *out, size_t cap, const char *proof_
     h.screen_h = v->cfg.screen_h;
     h.scale = v->cfg.scale > 0 ? v->cfg.scale : 1;
     if (proof_hex) { h.auth = YR_AUTH_PASSWORD; yb_snprintf(h.proof, sizeof h.proof, "%s", proof_hex); }
-    else if (v->grant[0]) { h.auth = YR_AUTH_GRANT; yb_snprintf(h.proof, sizeof h.proof, "%s", v->grant); }
+    else if (v->way.grant[0]) { h.auth = YR_AUTH_GRANT; yb_snprintf(h.proof, sizeof h.proof, "%s", v->way.grant); }
     return yr_hello_json(&h, out, cap);
 }
 
@@ -260,6 +280,27 @@ static void reask_later(yr_viewer *v, const char *why) {
     set_state(v, YR_VS_CONNECTING, why);
 }
 
+/* the grant was used (once is once): with cfg.regrant the program is asked for another; false: go on as without (under the
+ * lock) */
+static bool grant_wait(yr_viewer *v) {
+    if (!v->way.grant[0] || !v->grant_sent || !v->cfg.regrant) return false;
+    v->reask = false;
+    v->grant_want = true;
+    set_state(v, YR_VS_CONNECTING, "a new grant");
+    return true;
+}
+
+static void refuse(yr_viewer *v, int no, const char *why) {   /* (under the lock) */
+    /* (it was in before: another grant may do, a few times) */
+    bool stale = no == YR_NO_GRANT || no == YR_NO_EXPIRED || no == YR_NO_USED;
+    if (stale && v->was_live && v->regrants < REGRANT_TRIES) {
+        v->grant_sent = true;
+        if (grant_wait(v)) { v->regrants++; return; }
+    }
+    set_state(v, YR_VS_REFUSED, why);
+    v->no = no;
+}
+
 /* files taken only as asked for and given (security-review-2 V11) */
 static void files_accept(yr_viewer *v, unsigned grant) {
     unsigned g = grant & v->cfg.want;
@@ -276,16 +317,17 @@ static void hook_session(void *u, uint32_t session, bool up) {
         v->session = session;
         v->pw_tries = 0;
         v->pw_sent = false;
+        if (grant_wait(v)) { uv_mutex_unlock(&v->lock); return; }
         size_t n = hello_json(v, body, sizeof body, NULL);
         uint32_t svc = 0;
         int rc = n ? yr_node_ask(v->node, session, body, &svc) : -1;
-        if (rc == NPF_OK) { v->service = svc; set_state(v, YR_VS_ASKING, NULL); }
+        if (rc == NPF_OK) { v->service = svc; v->grant_sent = true; set_state(v, YR_VS_ASKING, NULL); }
         else { fprintf(stderr, "viewer: the host not asked (%d): again soon\n", rc); reask_later(v, "asking again"); }
     } else if (!up && session == v->session) {
         v->session = 0;
         service_reset(v);
         v->reask = false;   /* (the session's coming back asks anew) */
-        if (v->state != YR_VS_REFUSED) set_state(v, YR_VS_CONNECTING, "the connection dropped");
+        if (v->state != YR_VS_REFUSED && !v->grant_want) set_state(v, YR_VS_CONNECTING, "the connection dropped");
     }
     uv_mutex_unlock(&v->lock);
 }
@@ -332,7 +374,8 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
     yr_welcome w;
     bool ok = rc == NPF_OK && channel && yr_welcome_parse(body, strlen(body), &w);
     pw_job *job = NULL;
-    bool impostor = false;
+    bool impostor = false, little = ok && (w.grant & v->cfg.need) != v->cfg.need;
+    if (little) ok = false;
     uv_mutex_lock(&v->lock);
     if (service == v->service && v->pw_sent) {   /* (let in with the password: the host must have shown it knows it too) */
         uint8_t got[YR_CONFIRM];
@@ -341,7 +384,7 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
         v->pw_sent = false;
         if (impostor) ok = false;
     }
-    if (service == v->service && !ok && !impostor && v->cfg.access_password && v->cfg.access_password[0] && v->pw_tries < 2) {
+    if (service == v->service && !ok && !impostor && !little && v->cfg.access_password && v->cfg.access_password[0] && v->pw_tries < 2) {
         job = yb_calloc(1, sizeof *job);
         if (pw_wanted(body, job)) {
             job->v = v;
@@ -385,15 +428,22 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
             v->grant_now = w.grant;
             memcpy(v->lan, w.lan, sizeof v->lan);
             v->nlan = w.nlan;
+            v->was_live = true;
+            v->regrants = 0;
             set_state(v, YR_VS_LIVE, NULL);
         } else {
             char why[200] = "refused";
-            if (impostor) { body = NULL; yb_snprintf(why, sizeof why, "impostor"); }
+            if (impostor || little) { body = NULL; yb_snprintf(why, sizeof why, "%s", impostor ? "impostor" : "perms"); }
             const char *p = body ? strstr(body, "\"why\":\"") : NULL;
             if (p) { p += 7; const char *e = strchr(p, '"'); if (e) yb_snprintf(why, sizeof why, "%.*s", (int)(e - p), p); }
-            if (!strcmp(why, "unavailable")) { v->service = 0; reask_later(v, "the host is starting"); }   /* (its session process) */
-            else if (!p && (rc == NPF_ETIMEOUT || rc == NPF_ESTATE)) { v->service = 0; reask_later(v, "asking again"); }   /* (nobody said no: an outage took the question) */
-            else set_state(v, YR_VS_REFUSED, why);
+            const char *gw = p ? strstr(p, "\"grant\":\"") : NULL;   /* (which no it is about the grant: grant.h yr_grant_word) */
+            int gr = gw ? yr_grant_word_get(gw + 9, strcspn(gw + 9, "\"")) : YR_GRANT_NONE;
+            int no = little ? YR_NO_PERMS : !strcmp(why, "screen") ? YR_NO_SCREEN : !strcmp(why, "full") ? YR_NO_FULL
+                   : strcmp(why, "grant") ? YR_NO_OTHER : gr == YR_GRANT_EXPIRED ? YR_NO_EXPIRED : gr == YR_GRANT_USED ? YR_NO_USED
+                   : gr == YR_GRANT_WRONG_KEY ? YR_NO_KEY : YR_NO_GRANT;
+            if (!strcmp(why, "unavailable")) { v->service = 0; v->grant_sent = false; reask_later(v, "the host is starting"); }   /* (its session process) */
+            else if (!p && !impostor && !little && (rc == NPF_ETIMEOUT || rc == NPF_ESTATE)) { v->service = 0; reask_later(v, "asking again"); }   /* (nobody said no: an outage took the question) */
+            else refuse(v, no, why);
         }
     }
     int st = v->state;
@@ -401,7 +451,7 @@ static void hook_answered(void *u, uint32_t service, int rc, uint32_t channel, c
     yb_snprintf(why2, sizeof why2, "%s", v->why);
     bool sized = ok && service == v->service && v->want_w && v->want_h;
     uv_mutex_unlock(&v->lock);
-    if (impostor) yr_node_end(v->node, service);
+    if (impostor || little) yr_node_end(v->node, service);
     if (sized) view_send(v);   /* (the picture area said before the channel was there: the host fits to it now) */
     if (ok && v->xfer) {
         yr_xfer_peer_feat(v->xfer, w.feat);   /* (the host takes compressed blocks: the welcome's feat) */
@@ -939,6 +989,112 @@ static void dec_out(yr_viewer *v, past *pa, yr_vpic *pic, bool behind, uint64_t 
     else yr_vdec_release(pic);
 }
 
+/* ---- a one-time grant's way (the decoder's thread, no lock held) ---- */
+
+/* the way in ended before the host was asked anything: its one-time code used up or run out (libnpf cannot say which: by
+ * the grant's own time), or not good for a second session */
+static void way_look(yr_viewer *v) {
+    uint64_t now = yr_now_us();
+    uv_mutex_lock(&v->lock);
+    bool look = v->way.grant[0] && !v->session && v->peer && !v->way_new && !v->grant_want && v->state == YR_VS_CONNECTING && now >= v->peer_at;
+    if (look) v->peer_at = now + 500000u;
+    uv_mutex_unlock(&v->lock);
+    yr_peer_look l;
+    if (!look || !yr_node_peer(v->node, v->peer, &l) || !l.needs) return;
+    uv_mutex_lock(&v->lock);
+    if (!v->session && !v->way_new && v->state == YR_VS_CONNECTING && !grant_wait(v)) {
+        if (l.needs_code) refuse(v, !v->grant_sent && v->grant_until && now >= v->grant_until ? YR_NO_EXPIRED : YR_NO_USED, "grant");
+        else refuse(v, YR_NO_OTHER, l.why);
+    }
+    uv_mutex_unlock(&v->lock);
+}
+
+static uint32_t way_call(yr_viewer *v, const way_t *w, char *err, size_t errcap) {
+    return w->number ? yr_node_connect_number(v->node, w->number, w->password, err, errcap)
+                     : yr_node_connect_direct(v->node, w->host, w->port, w->psk, err, errcap);
+}
+
+static bool way_same(const way_t *a, const way_t *b) {
+    if (a->number || b->number) return a->number == b->number;
+    return a->port == b->port && !strcmp(a->host, b->host) && !memcmp(a->psk, b->psk, 32);
+}
+
+static void way_take(yr_viewer *v) {   /* yr_viewer_regrant */
+    char err[200] = "";
+    uv_mutex_lock(&v->lock);
+    way_t *w = v->way_new;
+    if (!w || !v->peer) { uv_mutex_unlock(&v->lock); return; }
+    v->way_new = NULL;
+    bool same = way_same(&v->way, w);
+    uint32_t session = v->session, old = v->chan;
+    v->way = *w;
+    v->grant_sent = v->grant_want = false;
+    v->grant_until = w->ttl_s ? yr_now_us() + w->ttl_s * 1000000ull : 0;
+    v->peer_at = yr_now_us() + 1000000u;
+    v->stalled = false;
+    service_reset(v);
+    v->reask = same && session;      /* (that session is this device's: the grant alone is new) */
+    v->reask_at = yr_now_us();
+    set_state(v, YR_VS_CONNECTING, "with a new grant");
+    uv_mutex_unlock(&v->lock);
+    if (same && session) { if (old) yr_node_close_channel(v->node, old); }
+    else if (!same || yr_node_peer_again(v->node, v->peer, w->number ? w->password : NULL) != NPF_OK) {
+        yr_node_disconnect(v->node, v->peer);
+        uv_mutex_lock(&v->lock);
+        if (v->session == session) v->session = 0;
+        uv_mutex_unlock(&v->lock);
+        uint32_t peer = way_call(v, w, err, sizeof err);
+        uv_mutex_lock(&v->lock);
+        v->peer = peer;
+        if (!peer) refuse(v, YR_NO_OTHER, err);
+        uv_mutex_unlock(&v->lock);
+    }
+    memset(w, 0, sizeof *w);
+    free(w);
+}
+
+static bool way_make(way_t *w, const yr_viewer_way *c) {
+    memset(w, 0, sizeof *w);
+    if (c->grant) yb_snprintf(w->grant, sizeof w->grant, "%s", c->grant);
+    w->ttl_s = c->ttl_s;
+    w->number = c->number;
+    if (c->number) { yb_snprintf(w->password, sizeof w->password, "%s", c->password ? c->password : ""); return true; }
+    if (!c->direct_host || !*c->direct_host || !c->direct_port || !c->psk || strlen(c->direct_host) >= sizeof w->host) return false;
+    yb_snprintf(w->host, sizeof w->host, "%s", c->direct_host);
+    w->port = c->direct_port;
+    memcpy(w->psk, c->psk, 32);
+    return true;
+}
+
+bool yr_viewer_regrant(yr_viewer *v, const yr_viewer_way *c) {
+    if (!c->grant || strlen(c->grant) != 2 * YR_GRANT_TOKEN || (c->number && !v->cfg.node.platform_len)) return false;
+    way_t *w = yb_calloc(1, sizeof *w);
+    if (!way_make(w, c)) { free(w); return false; }
+    uv_mutex_lock(&v->lock);
+    way_t *was = v->way_new;         /* (not taken yet: the newer one) */
+    v->way_new = w;
+    v->tool_kick = true;
+    uv_cond_signal(&v->cv);
+    uv_mutex_unlock(&v->lock);
+    if (was) memset(was, 0, sizeof *was);
+    free(was);
+    return true;
+}
+
+bool yr_viewer_wants_grant(yr_viewer *v) {
+    uv_mutex_lock(&v->lock);
+    bool w = v->grant_want && !v->way_new;
+    uv_mutex_unlock(&v->lock);
+    return w;
+}
+
+int yr_viewer_refused(yr_viewer *v) {
+    uv_mutex_lock(&v->lock);
+    int no = v->state == YR_VS_REFUSED ? v->no ? v->no : YR_NO_OTHER : YR_NO_NONE;
+    uv_mutex_unlock(&v->lock);
+    return no;
+}
+
 static void dec_run(void *arg) {
     yr_viewer *v = arg;
     char err[64];
@@ -962,6 +1118,8 @@ static void dec_run(void *arg) {
             }
         }
         tools_run(v);
+        way_take(v);
+        way_look(v);
         uv_mutex_lock(&v->lock);
         bool mw = v->moves_want && v->service && v->session;
         uint32_t msess = v->session, msvc = v->service;
@@ -1002,6 +1160,7 @@ static void dec_run(void *arg) {
             }
             if (v->reask && v->session && now >= v->reask_at) {   /* (asked off the lock: node.h) */
                 v->reask = false;
+                if (grant_wait(v)) continue;
                 uint32_t session = v->session;
                 char body[4096];
                 size_t n = hello_json(v, body, sizeof body, NULL);
@@ -1011,6 +1170,7 @@ static void dec_run(void *arg) {
                 uint32_t svc = 0;
                 int rc = n ? yr_node_ask(v->node, session, body, &svc) : -1;
                 uv_mutex_lock(&v->lock);
+                if (rc == NPF_OK) v->grant_sent = true;
                 if (rc == NPF_OK && v->session == session) { v->service = svc; set_state(v, YR_VS_ASKING, NULL); }
                 else if (v->session == session) reask_later(v, "asking again");
                 continue;
@@ -1126,7 +1286,9 @@ yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap) {
     v->mode = YR_Q_SHARP;   /* (the toolbar's default: text sharp, the frame rate gives way first) */
     v->volume = 1;
     v->cfg = *c;
-    if (c->grant) yb_snprintf(v->grant, sizeof v->grant, "%.64s", c->grant);
+    yr_viewer_way vw = { c->grant, c->grant_ttl_s, c->number, c->password, c->direct_host, c->direct_port, c->psk };
+    bool way = way_make(&v->way, &vw);
+    if (c->grant_ttl_s) v->grant_until = yr_now_us() + c->grant_ttl_s * 1000000ull;
     v->cfg.grant = NULL;
     yb_snprintf(v->name, sizeof v->name, "%s", c->name ? c->name : "");
     v->cfg.name = v->name;
@@ -1165,12 +1327,13 @@ yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap) {
     nc.hooks = &hooks;
     nc.u = v;
     uv_thread_create(&v->dec_thread, dec_run, v);
-    v->node = yr_node_open(&nc, err, errcap);
-    if (v->node) {
-        v->peer = c->number ? yr_node_connect_number(v->node, c->number, c->password, err, errcap)
-                            : yr_node_connect_direct(v->node, c->direct_host, c->direct_port, c->psk, err, errcap);
-    }
-    if (!v->node || !v->peer) { yr_viewer_close(v); return NULL; }
+    v->node = way ? yr_node_open(&nc, err, errcap) : NULL;
+    if (!way) yb_snprintf(err, errcap, "no address to go to");
+    uint32_t peer = v->node ? way_call(v, &v->way, err, errcap) : 0;
+    if (!peer) { yr_viewer_close(v); return NULL; }
+    uv_mutex_lock(&v->lock);
+    v->peer = peer;
+    uv_mutex_unlock(&v->lock);
     return v;
 }
 
@@ -1208,6 +1371,9 @@ void yr_viewer_close(yr_viewer *v) {
     yr_msg_reader_free(&v->files_rd);
     yr_msg_reader_free(&v->fwd_rd);
     yr_msg_reader_free(&v->main_rd);
+    if (v->way_new) memset(v->way_new, 0, sizeof *v->way_new);
+    free(v->way_new);
+    memset(&v->way, 0, sizeof v->way);
     free(v);
 }
 

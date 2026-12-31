@@ -269,8 +269,8 @@ static void paste_dialog(cui_ctx *ui, yr_term_tabs *t) {
     for (size_t i = 0; i < cut; i++) if ((unsigned char)t->paste[i] >= 0x20 || t->paste[i] == '\n') d[o++] = t->paste[i];
     while (o && d[o - 1] == '\n') o--;
     yb_snprintf(d + o, sizeof d - o, "%s", t->paste[n] || cut < n ? "\n…" : "");
-    kit_dialog(ui, title, &t->paste_open, .width = 460, .description = YRD_S(YRD_term_paste_d)) {
-        cui_column(ui, .width = CUI_FILL, .pad = 8, .radius = 6, .bg = kit_c(kit_pal()->editor_bg)) kit_text(ui, d, .mono = true, .small = true, .anywhere = true);
+    kit_dialog(ui, title, &t->paste_open, .description = YRD_S(YRD_term_paste_d)) {
+        kit_well(ui) kit_text(ui, d, .mono = true, .small = true, .anywhere = true);
         kit_dialog_footer(ui) {
             if (kit_button(ui, "paste-no", YRD_S(YRD_cancel), KIT_BUTTON_NEUTRAL, true)) t->paste_open = false;
             if (kit_button(ui, "paste-yes", YRD_S(YRD_term_paste_yes), KIT_BUTTON_PRIMARY, true) || cui_key_pressed(ui, CUI_KEY_ENTER)) {

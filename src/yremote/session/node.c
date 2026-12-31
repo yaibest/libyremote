@@ -341,6 +341,24 @@ void yr_node_disconnect(yr_node *n, uint32_t peer) {
     else npf_peer_remove(n->n, peer);
 }
 
+bool yr_node_peer(yr_node *n, uint32_t peer, yr_peer_look *l) {
+    memset(l, 0, sizeof *l);
+    npf_peer_info i;
+    if (n->pipe || npf_peer_get(n->n, peer, &i) != NPF_OK) return false;
+    l->up = i.session != 0;
+    l->needs = i.state == NPF_PEER_ENDED && i.needs;
+    l->needs_code = l->needs && (i.needs & (NPF_NEED_PASSWORD | NPF_NEED_PASSWORD_WRONG | NPF_NEED_PAIRING_LOST));
+    yb_snprintf(l->why, sizeof l->why, "%s", i.why);
+    return true;
+}
+
+int yr_node_peer_again(yr_node *n, uint32_t peer, const char *password) {
+    if (n->pipe) return NPF_EUNAVAIL;
+    if (!password || !*password) return npf_peer_connect_now(n->n, peer);
+    int rc = npf_peer_setopt(n->n, peer, NPF_PEER_OPT_PASSWORD, password, 0);
+    return rc == NPF_EEXIST ? NPF_OK : rc;   /* (that code's session is up already) */
+}
+
 void yr_node_network_changed(yr_node *n) {
     if (!n->pipe) npf_network_changed(n->n);
 }

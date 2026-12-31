@@ -18,9 +18,22 @@ static void drop_at(yr_grants *t, int i) {
     memset(&t->g[t->n], 0, sizeof t->g[0]);
 }
 
+static void gone(yr_grants *t, const uint8_t *token, int rc) {
+    memcpy(t->gone[t->gone_at].token, token, YR_GRANT_TOKEN);
+    t->gone[t->gone_at].rc = (uint8_t)rc;
+    t->gone_at = (t->gone_at + 1) % YR_GRANTS_GONE;
+}
+
 static void drop_expired(yr_grants *t, uint64_t now_us) {
     for (int i = t->n - 1; i >= 0; i--)
-        if (t->g[i].expires_us <= now_us) { drop_at(t, i); t->dropped++; }
+        if (t->g[i].expires_us <= now_us) { gone(t, t->g[i].token, YR_GRANT_EXPIRED); drop_at(t, i); t->dropped++; }
+}
+
+static const char *const words[] = { "", "unknown", "expired", "other", "used" };
+const char *yr_grant_word(int rc) { return rc > YR_GRANT_OK && rc <= YR_GRANT_USED ? words[rc] : words[YR_GRANT_NONE]; }
+int yr_grant_word_get(const char *w, size_t len) {
+    for (int i = YR_GRANT_NONE; i <= YR_GRANT_USED; i++) if (strlen(words[i]) == len && !memcmp(words[i], w, len)) return i;
+    return YR_GRANT_NONE;
 }
 
 void yr_grants_add(yr_grants *t, const yr_grant *g, uint64_t now_us) {
@@ -47,13 +60,19 @@ int yr_grants_take(yr_grants *t, const uint8_t token[YR_GRANT_TOKEN], const uint
     int at = -1;
     for (int i = 0; i < t->n; i++)   /* (every one compared: the time does not tell which matched) */
         if (same(t->g[i].token, token, YR_GRANT_TOKEN) && at < 0) at = i;
-    if (at < 0) { t->refused++; return YR_GRANT_NONE; }
+    if (at < 0) {
+        int was = YR_GRANT_NONE;
+        for (int i = 0; i < YR_GRANTS_GONE; i++) if (t->gone[i].rc && same(t->gone[i].token, token, YR_GRANT_TOKEN)) was = t->gone[i].rc;
+        t->refused++;
+        return was;
+    }
     yr_grant g = t->g[at];
     drop_at(t, at);
     int rc = YR_GRANT_OK;
     if (g.expires_us <= now_us) rc = YR_GRANT_EXPIRED;
     else if (!zeros(g.key, YR_GRANT_KEY) && !(key && !zeros(key, YR_GRANT_KEY) && same(g.key, key, YR_GRANT_KEY))) rc = YR_GRANT_WRONG_KEY;
-    unsigned p = g.perms & YR_PERM_ALL;
+    unsigned p = g.perms & YR_PERM_GRANTABLE;
+    gone(t, g.token, rc == YR_GRANT_EXPIRED ? YR_GRANT_EXPIRED : YR_GRANT_USED);
     memset(&g, 0, sizeof g);
     if (rc != YR_GRANT_OK) { t->refused++; return rc; }
     t->taken++;
@@ -110,6 +129,9 @@ static uint64_t uint_get(yyjson_val *o, const char *key, uint64_t hi) {
     return x > hi ? 0 : x;
 }
 
+/* (bits this version does not know, a newer program's: left out, the others kept) */
+static unsigned perms_get(yyjson_val *o, const char *key) { return (unsigned)(uint_get(o, key, UINT32_MAX) & YR_PERM_GRANTABLE); }
+
 static size_t finish(yyjson_mut_doc *d, yyjson_mut_val *root, char *out, size_t cap) {
     yyjson_mut_doc_set_root(d, root);
     size_t n = 0;
@@ -134,7 +156,7 @@ size_t yr_gask_json(const yr_gask *a, char *out, size_t cap) {
     yyjson_mut_obj_add_str(d, o, "msg", "ask");
     yyjson_mut_obj_add_uint(d, o, "id", a->id);
     if (!zeros(a->key, YR_GRANT_KEY)) add_hex(d, o, "key", a->key, YR_GRANT_KEY);
-    yyjson_mut_obj_add_uint(d, o, "perms", a->perms & YR_PERM_ALL);
+    yyjson_mut_obj_add_uint(d, o, "perms", a->perms & YR_PERM_GRANTABLE);
     if (a->who[0]) yyjson_mut_obj_add_strcpy(d, o, "who", a->who);
     return finish(d, o, out, cap);
 }
@@ -150,7 +172,7 @@ size_t yr_ggive_json(const yr_ggive *g, char *out, size_t cap) {
         return finish(d, o, out, cap);
     }
     add_hex(d, o, "token", g->token, YR_GRANT_TOKEN);
-    yyjson_mut_obj_add_uint(d, o, "perms", g->perms & YR_PERM_ALL);
+    yyjson_mut_obj_add_uint(d, o, "perms", g->perms & YR_PERM_GRANTABLE);
     yyjson_mut_obj_add_uint(d, o, "ttl", g->ttl_s);
     if (g->number) yyjson_mut_obj_add_uint(d, o, "number", g->number);
     if (g->code[0]) yyjson_mut_obj_add_strcpy(d, o, "code", g->code);
@@ -167,7 +189,7 @@ size_t yr_gviewers_json(const yr_gviewers *v, char *out, size_t cap) {
     for (int i = 0; i < v->n && i < YR_GRANT_VIEWERS_MAX; i++) {
         yyjson_mut_val *e = yyjson_mut_obj(d);
         yyjson_mut_obj_add_strcpy(d, e, "name", v->v[i].name);
-        yyjson_mut_obj_add_uint(d, e, "grant", v->v[i].grant & YR_PERM_ALL);
+        yyjson_mut_obj_add_uint(d, e, "grant", v->v[i].grant & YR_PERM_GRANTABLE);
         yyjson_mut_obj_add_int(d, e, "seconds", v->v[i].seconds < 0 ? 0 : v->v[i].seconds);
         yyjson_mut_arr_append(a, e);
     }
@@ -189,7 +211,7 @@ int yr_gmsg_parse(const char *json, size_t len, yr_gask *a, yr_ggive *g, yr_gvie
             a->id = (uint32_t)uint_get(o, "id", UINT32_MAX);
             yyjson_val *k = yyjson_obj_get(o, "key");
             if (k && !hex_get(k, a->key, YR_GRANT_KEY)) kind = YR_GMSG_NONE;   /* (a bad key is not "any key") */
-            a->perms = (unsigned)uint_get(o, "perms", YR_PERM_ALL);
+            a->perms = perms_get(o, "perms");
             str_get(o, "who", a->who, sizeof a->who);
         }
     } else if (m && !strcmp(m, "give")) {
@@ -200,7 +222,7 @@ int yr_gmsg_parse(const char *json, size_t len, yr_gask *a, yr_ggive *g, yr_gvie
             g->ok = yyjson_get_bool(yyjson_obj_get(o, "ok"));
             if (g->ok) {
                 if (!hex_get(yyjson_obj_get(o, "token"), g->token, YR_GRANT_TOKEN)) g->ok = false;
-                g->perms = (unsigned)uint_get(o, "perms", YR_PERM_ALL);
+                g->perms = perms_get(o, "perms");
                 g->ttl_s = (uint32_t)uint_get(o, "ttl", 3600);
                 g->number = uint_get(o, "number", UINT64_MAX);
                 str_get(o, "code", g->code, sizeof g->code);
@@ -225,7 +247,7 @@ int yr_gmsg_parse(const char *json, size_t len, yr_gask *a, yr_ggive *g, yr_gvie
                 if (!yyjson_is_obj(e)) continue;
                 yr_gviewer *x = &v->v[v->n++];
                 str_get(e, "name", x->name, sizeof x->name);
-                x->grant = (unsigned)uint_get(e, "grant", YR_PERM_ALL);
+                x->grant = perms_get(e, "grant");
                 x->seconds = (int)uint_get(e, "seconds", 100u * 365 * 86400);
             }
         }

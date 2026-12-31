@@ -86,6 +86,17 @@ void yr_node_network_changed(yr_node *n);
  * without a word): session (0 none) ended, the sockets opened again, peer called now. Not from a hook, no lock held */
 void yr_node_renew(yr_node *n, uint32_t session, uint32_t peer);
 
+/* how the way to a peer stands. needs: it cannot get there by itself any more: a pairing password or a share code refused, or
+ * none given to a host that does not know this device (why: libnpf's word: "wrong_share_code", used up, run out or never
+ * made; "wrong_password", "not_paired", "pairing_lost"), or something about the account (needs_code false). Not from a hook */
+typedef struct {
+    bool up, needs, needs_code;
+    char why[64];
+} yr_peer_look;
+bool yr_node_peer(yr_node *n, uint32_t peer, yr_peer_look *l);
+/* a new password or share code for a peer by number (NULL: none, a direct one too): called at once. 0 or an NPF_E* */
+int yr_node_peer_again(yr_node *n, uint32_t peer, const char *password);
+
 /* viewer: asks the session's host for the service; the answer comes to hooks.answered. 0 or an NPF_E* */
 int yr_node_ask(yr_node *n, uint32_t session, const char *body_json, uint32_t *service);
 /* host: answers a request; accept gives the viewer `nslots` media slots of `slot_tag`, the main channel in *channel */
@@ -172,7 +183,7 @@ int yr_node_pairings_clear(yr_node *n);
  * none (direct only, the service's pipe) */
 bool yr_node_self_key(yr_node *n, uint8_t key[32]);
 /* platform, a host: a share code for one session, used once, no record left (libnpf's temp share code), alive ttl_s
- * (60 s for a grant). fn(u, code or NULL, why) comes once on libnpf's thread. 0 or an NPF_E* (fn not called then) */
+ * (a grant's life and YR_GRANT_DOOR_S). fn(u, code or NULL, why) comes once on libnpf's thread. 0 or an NPF_E* (fn not called then) */
 typedef void (*yr_node_share_fn)(void *u, const char *code, const char *why);
 int yr_node_share_once(yr_node *n, int ttl_s, const char *label, yr_node_share_fn fn, void *u);
 

@@ -3,8 +3,8 @@
 # where, the commit. tools/fetch-deps.sh reads it. The commits are the ones YRemote pins: they go up with its.
 #
 # CUI and YKit (yremote_ui), libnpf (the sessions), ybase (the base): yaibest's forks and libraries
-cui https://github.com/yaibest/CUI.git e7b4f3af375761bb25a1e1ffb9c544a33d0fedf6
-ykit https://github.com/yaibest/ykit.git e1043233396da111340b198894ae30480caf9baa
+cui https://github.com/yaibest/CUI.git b1e1bc46364ac4982852519c81c4648029dfc482
+ykit https://github.com/yaibest/ykit.git 806d49e0d499cdffaf1316ded5eef638b8519901
 libnpf https://github.com/yaibest/libnpf.git 2d6ec591a0b56cac1af858345904452454b19799
 ybase https://github.com/yaibest/ybase.git 4dd11a34f525bb8e2d923e8e392b09e6a63d1b3d
 # the vendored C libraries from ycode's third_party/ (one copy of each, the bytes ycode and YRemote ship): libuv 1.53.0

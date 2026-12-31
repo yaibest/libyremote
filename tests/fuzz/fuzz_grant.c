@@ -12,5 +12,6 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) {
     yr_gnode nd; yr_gclaim c;
     if (yr_gnode_parse((const char *)d, n, &nd) && (m = yr_gnode_json(&nd, out, sizeof out)) && !yr_gnode_parse(out, m, &nd)) abort();
     if (yr_gclaim_parse((const char *)d, n, &c) && !((m = yr_gclaim_json(&c, out, sizeof out)) && yr_gclaim_parse(out, m, &c))) abort();
+    if (n) (void)yr_grant_word(yr_grant_word_get((const char *)d, n));
     return 0;
 }

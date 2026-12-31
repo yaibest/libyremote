@@ -177,7 +177,7 @@ void yr_desk_keep_frame(cui_ctx *ui, yr_desk *d) {
     char nm[128], t[220];
     name_of(d, d->front, nm, sizeof nm);
     YRD_F(t, sizeof t, T[what], KIT_TS("name", nm));
-    kit_dialog(ui, t, &d->power_open, .width = 420, .description = YRD_S(N[what])) {
+    kit_dialog(ui, t, &d->power_open, .description = YRD_S(N[what])) {
         kit_dialog_footer(ui) {
             if (kit_button(ui, "power-no", YRD_S(YRD_cancel), KIT_BUTTON_NEUTRAL, true)) d->power_open = false;
             if (kit_button(ui, "power-yes", YRD_S(Y[what]), KIT_BUTTON_DANGER, true)) {

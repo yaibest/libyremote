@@ -16,6 +16,17 @@
 
 typedef struct yr_phone yr_phone;
 
+/* a one-time grant and the way it goes (docs/grants.md): what an app has once its own program at that computer had a grant
+ * made (service/granted.h) and handed the "give" message over, whole and unread. By number when the give has one and the
+ * platform is known here; else straight to host, at the give's port with its key */
+typedef struct {
+    const char *give;                /* the message, JSON (proto/grant.h) */
+    size_t give_len;
+    const char *platform_json;       /* the platform's config; NULL: straight only. (yr_phone_regrant: the one it was opened with) */
+    size_t platform_len;
+    const char *host;                /* the address the app reaches that computer at; NULL: by number only */
+} yr_phone_way;
+
 typedef struct {
     const char *data_dir;            /* this computer's: libnpf's identity and pins */
     const char *name;                /* this phone's name, in the host's prompt */
@@ -31,6 +42,9 @@ typedef struct {
     int touch;                       /* YR_TOUCH_* */
     bool sound;
     bool tools_only;                 /* no picture yet, only the files and the terminals (yr_phone_picture_on brings it) */
+    const yr_phone_way *way;         /* by a one-time grant: host .. access_password above are not looked at. NULL: by those */
+    bool regrant;                    /* viewer.h yr_viewer_cfg.regrant: looks.wants_grant, then yr_phone_regrant */
+    unsigned want, need;             /* YR_PERM_*: asked for (0: all but the ports); of no use without (YR_NO_PERMS), 0 any */
     /* something to look at (yr_phone_look, yr_phone_picture): called from any thread, does no more than wake the interface */
     void (*news)(void *u);
     void (*sign)(void *u, int what); /* YR_TS_*, in a call of the interface's */
@@ -38,12 +52,17 @@ typedef struct {
     void *u;
 } yr_phone_cfg;
 
+/* NULL: err says why ("grant: <why>": the give is a no, or not one; "way": it has none this phone can go) */
 yr_phone *yr_phone_open(const yr_phone_cfg *c, char *err, size_t errcap);
+/* another grant: looks.wants_grant, after a refusal, or one that lets more. The files' tasks go on. false: err as above */
+bool yr_phone_regrant(yr_phone *p, const yr_phone_way *w, char *err, size_t errcap);
 void yr_phone_close(yr_phone *p);    /* waits for its threads: some 10 ms */
 
 typedef struct {
     int state;                       /* YR_VS_* */
     char why[200];
+    int refused;                     /* YR_NO_* (viewer.h): which no, when REFUSED */
+    bool wants_grant;                /* it waits for yr_phone_regrant (cfg.regrant) */
     char host_name[YR_NAME_MAX];
     unsigned grant;                  /* YR_PERM_* */
     int host_os;                     /* YR_OS_* */

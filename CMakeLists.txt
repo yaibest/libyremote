@@ -38,7 +38,7 @@ endif()
 # the oldest this version is tested with (0.x: an older minor may have another interface)
 yremote_need(ybase src/base/ybase.h YBASE 0.9.0)
 if(YREMOTE_LIB_UI)
-    yremote_need(ykit include/ykit/version.h YKIT 0.32.0)
+    yremote_need(ykit include/ykit/version.h YKIT 0.33.0)
 endif()
 
 # ---- libyremote's own third party (only it uses them) ----

@@ -247,14 +247,15 @@ static void ask(yr_host *h, const yr_granted_opts *o, const yr_gask *a) {
     memset(&g, 0, sizeof g);
     yr_random(g.token, sizeof g.token);
     memcpy(g.key, a->key, sizeof g.key);
-    g.perms = (a->perms & YR_PERM_ALL) | YR_PERM_VIEW;
-    g.expires_us = yr_now_us() + YR_GRANT_TTL_S * 1000000ull;
+    g.perms = (a->perms & YR_PERM_GRANTABLE) | YR_PERM_VIEW;
+    unsigned ttl = o->ttl_s ? o->ttl_s : YR_GRANT_TTL_S;
+    g.expires_us = yr_now_us() + ttl * 1000000ull;
     share_wait *w = yb_calloc(1, sizeof *w);
     w->give.id = a->id;
     w->give.ok = true;
     memcpy(w->give.token, g.token, sizeof g.token);
     w->give.perms = g.perms;
-    w->give.ttl_s = YR_GRANT_TTL_S;
+    w->give.ttl_s = ttl;
     if (o->direct_port && o->psk) {
         w->give.port = o->direct_port;
         memcpy(w->give.psk, o->psk, 32);
@@ -265,10 +266,10 @@ static void ask(yr_host *h, const yr_granted_opts *o, const yr_gask *a) {
     yr_host_grant(h, &g);
     memset(&g, 0, sizeof g);
     /* the platform, the node in an account: a share code for one session, used once, no record left (on_share, later) */
-    if (w->give.number && online && yr_node_account(yr_host_node(h)) && yr_node_share_once(yr_host_node(h), YR_GRANT_TTL_S, a->who, on_share, w) == 0) return;
+    if (w->give.number && online && yr_node_account(yr_host_node(h)) && yr_node_share_once(yr_host_node(h), (int)(ttl + YR_GRANT_DOOR_S), a->who, on_share, w) == 0) return;
     if (w->give.number && online) {
         /* no account (share codes need one), or the service's node (no share codes over its pipe): the node's pairing
-         * password, a new one unless one was made within the last grant's life (two asks close together share it;
+         * password, a new one unless the last grant's is still taken (two asks close together share it;
          * nobody else ever learns it). libnpf's pairing it makes is removed once nobody watches (pairings_clear): no
          * lasting pairing here, and the grant is still asked every time */
         uint64_t now = yr_now_us();
@@ -281,7 +282,7 @@ static void ask(yr_host *h, const yr_granted_opts *o, const yr_gask *a) {
             memset(r, 0, sizeof r);
             if (yr_node_pairing_set(yr_host_node(h), PW.code) != 0) { PW.code[0] = 0; w->give.number = 0; }
         }
-        PW.until = now + YR_GRANT_TTL_S * 1000000ull;
+        PW.until = now + (ttl + YR_GRANT_DOOR_S) * 1000000ull;
         if (PW.code[0]) yb_snprintf(w->give.code, sizeof w->give.code, "%s", PW.code);
     } else w->give.number = 0;
     if (w->give.number) { give_done(w); return; }
@@ -378,10 +379,13 @@ int yr_granted_run(const yr_granted_opts *o) {
     yr_host_name(name, sizeof name);
     hc.name = name;
     hc.source = o->source ? o->source : yr_source_screen();
-    hc.hooks.inject = g_inject;
+    hc.hooks.inject = o->inject ? o->inject : g_inject;
     hc.hooks.viewers = g_viewers;
     hc.hooks.clip = g_clip;
     hc.grant_only = true;
+    /* the tools a grant can bring: open here, for whoever's grant names them (the program decides each time). The ports: this
+     * computer's own only (access.fwd_lan stays off) */
+    hc.access.tools = YR_PERM_FS | YR_PERM_FWD;
     hc.screen_check = !o->source;
     static char logp[1100];
     yb_snprintf(logp, sizeof logp, "%s/records.jsonl", o->dir ? o->dir : ".");

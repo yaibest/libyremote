@@ -1601,8 +1601,8 @@ static void decide_run(void *arg) {
             }
             if (rc != YR_GRANT_OK) {
                 grant = 0;
-                yb_snprintf(pw_why, sizeof pw_why, "{\"why\":\"grant\"}");
-                fprintf(stderr, "yremote host: refused: %s\n", rc == YR_GRANT_EXPIRED ? "the grant expired"
+                yb_snprintf(pw_why, sizeof pw_why, "{\"why\":\"grant\",\"grant\":\"%s\"}", yr_grant_word(rc));
+                fprintf(stderr, "yremote host: refused: %s\n", rc == YR_GRANT_EXPIRED ? "the grant expired" : rc == YR_GRANT_USED ? "the grant was used before"
                         : rc == YR_GRANT_WRONG_KEY ? "the grant is another viewer's" : "no grant");
             }
             break;

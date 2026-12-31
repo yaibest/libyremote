@@ -1094,16 +1094,16 @@ static void tabbar(cui_ctx *ui, yr_desk_conn *c, const yr_viewer_stats *st, floa
     }
 }
 
+#define OVER_W 300.0f
+
 /* a card over the picture: a title, a line under it, a meter while something goes (pct < 0 none) */
 static void over_card(cui_ctx *ui, const char *title, const char *sub, int pct, float k) {
-    const kit_palette *p = kit_pal();
-    cui_column(ui, .width = CUI_PX(300), .pad = 12, .gap = 6, .radius = 10, .bg = kit_c(p->popup_bg), .border = 1, .border_color = kit_c(p->border),
-               .elevation = CUI_ELEVATION_FLOATING, .opacity = k > 0.01f ? k : 0.01f) {
+    cui_box(ui, .width = CUI_PX(OVER_W)) kit_card_box(ui, .floating = true, .gap = 6, .opacity = k > 0.01f ? k : 0.01f) {
         kit_text(ui, title, .medium = true, .nowrap = true);
         if (pct >= 0) {
             char id[16];
             yb_snprintf(id, sizeof id, "meter");
-            kit_meter(ui, id, (float)pct / 100.0f, 276);
+            kit_meter(ui, id, (float)pct / 100.0f, OVER_W - 2 * KIT_CARD_PAD);
         }
         if (sub && sub[0]) kit_text(ui, sub, .tone = KIT_TONE_MUTED, .small = true, .fill = true);
     }
@@ -1151,7 +1151,7 @@ static void state_card(cui_ctx *ui, yr_desk_conn *c, double now) {
     const char *power = yr_desk_power_text(c, now);
     const char *sub = power ? power : over ? yr_desk_why_text(c->why) : c->state == YR_VS_ASKING ? YRD_S(YRD_asking_body)
                     : secs >= STATE_LONG ? with_app(YRD_st_long) : c->was_live && !picture ? YRD_S(YRD_reconnect_body) : YRD_S(YRD_connecting_body);
-    cui_column(ui, .width = CUI_PX(STATE_W), .pad = 28, .gap = 6, .align = CUI_ALIGN_CENTER, .radius = 14, .bg = kit_c(p->popup_bg), .border = 1,
+    cui_column(ui, .width = CUI_PX(STATE_W), .pad = 28, .gap = 6, .align = CUI_ALIGN_CENTER, .radius = KIT_RADIUS_DIALOG, .bg = kit_c(p->popup_bg), .border = 1,
                .border_color = kit_c(p->popup_border), .elevation = CUI_ELEVATION_FLOATING) {
         link_paint l = { over, refused, now };
         cui_canvas(ui, "state-link", CUI_PX(176), CUI_PX(52), paint_link, &l, sizeof l);
@@ -1357,14 +1357,12 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
         yb_snprintf(an, sizeof an, "%s", c->ask_name);
         uv_mutex_unlock(&D->lock);
         if (ask && c->v) {
-            const kit_palette *pl = kit_pal();
             char t[260], sz[32], n1[128];
             yr_desk_size_text(sz, sizeof sz, as);
             yb_snprintf(n1, sizeof n1, "%s", c->name);
             YRD_F(t, sizeof t, YRD_file_ask, KIT_TS("who", n1), KIT_TS("name", an), KIT_TS("size", sz));
             cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_END, .justify = CUI_JUSTIFY_END, .pad = 14)
-                cui_column(ui, .width = CUI_PX(320), .pad = 12, .gap = 8, .radius = 10, .bg = kit_c(pl->popup_bg), .border = 1,
-                           .border_color = kit_c(pl->border), .elevation = CUI_ELEVATION_FLOATING) {
+                cui_box(ui, .width = CUI_PX(320)) kit_card_box(ui, .floating = true) {
                     kit_text(ui, t, .medium = true);
                     kit_text(ui, YRD_S(YRD_file_ask_note), .tone = KIT_TONE_MUTED, .small = true);
                     cui_row(ui, .width = CUI_FILL, .gap = 8, .justify = CUI_JUSTIFY_END) {

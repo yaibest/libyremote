@@ -655,7 +655,7 @@ static const char *const t_en_US[377] = {
     "The last picture is kept; it carries on from here once back",
     "Reconnecting\342\200\246",
     "Refused",
-    "As that computer has it (\001w\002 \303\227 \001h\002)",
+    "Default (\001w\002 \303\227 \001h\002)",
     "For Windows' sign-in and security screens",
     "That computer is not Windows, or has no background service",
     "Send",

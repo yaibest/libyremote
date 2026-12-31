@@ -32,6 +32,8 @@ Data folders, program names and versions go in through each part's `*_cfg` / opt
 | `yremote/viewer/viewer.h` | connect to a host, the picture, input, clipboard, files, sound |
 | `yremote/host/host.h` | the host engine |
 | `yremote/service/service.h` | the system service and its session process |
+| `yremote/service/granted.h` | a host that only one-time grants let in, for a program that trusts its devices already ([docs/grants.md](docs/grants.md)) |
+| `yremote/viewer/phone.h` | the viewer for a phone's app: fingers, keyboard, the newest picture; by a one-time grant too |
 | `yremote/ui/remote_view.h` | the CUI part showing a viewer's picture |
 | `yremote/proto/caps.h`, `yremote/proto/input.h` | what those need |
 | `yremote/version.h` | the library's version, `YREMOTE_LIB_VERSION_MAJOR` / `MINOR` / `PATCH` (`CHANGELOG.md`) |

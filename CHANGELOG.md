@@ -3,6 +3,31 @@
 0.x: a minor version may change the interface; every such change is listed here. The newest version here is the one in
 `src/yremote/version.h` (`tools/check-deps.sh` compares them).
 
+## 0.2.0 (2026-12-31)
+
+One-time grants for phones, and with the files and the ports (`docs/grants.md`). Nothing a program does now changes unless
+it asks for it.
+
+- A grant may carry `YR_PERM_FS` and `YR_PERM_FWD` when the ask names them (`YR_PERM_GRANTABLE`; `yr_granted_run` opens
+  these two and no other tool, the ports of that computer only). Terminals, the black screen and restarting never. Bits a
+  version does not know are left out of a message's `perms`; the whole number was before, which gave a look-only grant.
+- Why a grant is refused: `YR_GRANT_USED` beside `_EXPIRED`, `_WRONG_KEY`, `_NONE`; told to the viewer in the refusal's
+  `"grant"` (`"why":"grant"` as before); `yr_viewer_refused` / `yr_phone_looks.refused` (`YR_NO_*`). **`yr_grants_take` says
+  `YR_GRANT_USED` where it said `_NONE` for a token used before.**
+- By number, a one-time code that is used up or run out is `YR_VS_REFUSED` now, `why` `"grant"`; the viewer stayed
+  `YR_VS_CONNECTING` for good before. Only for a viewer opened with a grant. The code lives `YR_GRANT_DOOR_S` (60 s) longer
+  than the grant, so that the host is asked and says which it was.
+- `yr_viewer_cfg.regrant`, `yr_viewer_wants_grant`, `yr_viewer_regrant`: another grant for a viewer that lost its connection
+  or wants more, its tasks and ports kept. `yr_viewer_cfg.need`: less than that is refused here (`YR_NO_PERMS`).
+  `yr_viewer_cfg.grant_ttl_s`.
+- `yr_phone_cfg.way`: in by a one-time grant (the "give" message as it came), by number or straight; `yr_phone_regrant`,
+  `yr_phone_cfg.want`, `.need`, `.regrant`.
+- `yr_granted_opts.inject`, `.ttl_s`: a test's.
+- `yr_node_peer`, `yr_node_peer_again`.
+- The look only, by YKit's rules for what floats and for forms: the dialogs take a size of YKit's; the ports' fields, form
+  and list are its parts; the hidden files' row in the files' menu has its icon; the resolutions' first row is
+  "Default (…)" in English, the whole of it is shown. **YKit 0.33.0 is the oldest that will do.** Tested with 0.34.0.
+
 ## 0.1.1 (2026-12-29)
 
 - `yr_platform_fetch` (and `yr_book_platform_use`) by an address: a platform older than 0.1.6 answers with ycode's config

@@ -19,6 +19,8 @@
 #ifndef YR_GRANTED_H
 #define YR_GRANTED_H
 
+#include "yremote/proto/input.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -33,6 +35,9 @@ typedef struct {
     const char *files_dir;        /* the files the viewers send: NULL the person's downloads */
     int in_fd, out_fd;            /* the program's messages (in: asks, drops; out: gives, viewers); -1: standard in/out */
     struct yr_source *source;     /* NULL: the screen */
+    /* a test's: the viewers' input to it, not into this computer (NULL: into it); a grant's life (0: YR_GRANT_TTL_S) */
+    void (*inject)(void *u, const yr_input *e);
+    unsigned ttl_s;
     const char *app_name;         /* the node's (libnpf's app_name); NULL "yremote" */
     /* the service mode (service.h: a session process of the system's service): the node over the service's pipe (its
      * direct port and key are the service's: direct_port and psk say them for the gives), and the program's messages

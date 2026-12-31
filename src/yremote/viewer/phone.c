@@ -1,8 +1,10 @@
 #include "yremote/viewer/phone.h"
 #include "yremote/base/keys.h"
 #include "yremote/base/yrutil.h"
+#include "yremote/proto/grant.h"
 #include "yremote/proto/keymap.h"
 #include "yremote/proto/keystate.h"
+#include "yremote/session/auth.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -39,6 +41,7 @@ struct yr_phone {
     uint16_t want_w, want_h, said_w, said_h;
     double want_t;                  /* want_* since then; < 0: from the next tick */
     bool away, covered;
+    bool platform;                  /* opened with a platform's config */
 };
 
 static void news(yr_phone *p) { if (p->cfg.news) p->cfg.news(p->cfg.u); }
@@ -173,6 +176,41 @@ static void let_go(yr_phone *p) {
     give(p, &e);
 }
 
+/* the give read, and the way chosen. psk: 32 bytes, tok: the token in hex, both kept while w is used */
+static bool way_read(const yr_phone_way *c, bool platform, yr_ggive *g, char tok[2 * YR_GRANT_TOKEN + 1], yr_viewer_way *w, char *err, size_t errcap) {
+    memset(w, 0, sizeof *w);
+    if (yr_gmsg_parse(c->give, c->give_len, NULL, g, NULL) != YR_GMSG_GIVE) { yb_snprintf(err, errcap, "grant: bad"); return false; }
+    if (!g->ok) { yb_snprintf(err, errcap, "grant: %s", g->why); return false; }
+    yr_hex_put(g->token, YR_GRANT_TOKEN, tok);
+    w->grant = tok;
+    w->ttl_s = g->ttl_s;
+    if (g->number && g->code[0] && platform) {
+        w->number = g->number;
+        w->password = g->code;
+        return true;
+    }
+    if (g->port && g->has_psk && c->host && *c->host) {
+        w->direct_host = c->host;
+        w->direct_port = g->port;
+        w->psk = g->psk;
+        return true;
+    }
+    yb_snprintf(err, errcap, "way");
+    return false;
+}
+
+bool yr_phone_regrant(yr_phone *p, const yr_phone_way *c, char *err, size_t errcap) {
+    yr_ggive g;
+    char tok[2 * YR_GRANT_TOKEN + 1];
+    yr_viewer_way w;
+    bool ok = way_read(c, p->platform, &g, tok, &w, err, errcap);
+    if (ok && !yr_viewer_regrant(p->v, &w)) { ok = false; yb_snprintf(err, errcap, "way"); }
+    memset(&g, 0, sizeof g);
+    memset(tok, 0, sizeof tok);
+    if (ok) news(p);
+    return ok;
+}
+
 yr_phone *yr_phone_open(const yr_phone_cfg *c, char *err, size_t errcap) {
     yr_phone *p = yb_calloc(1, sizeof *p);
     p->cfg = *c;
@@ -195,7 +233,25 @@ yr_phone *yr_phone_open(const yr_phone_cfg *c, char *err, size_t errcap) {
     vc.node.app_name = "yremote";
     vc.node.platform_json = c->platform_json;
     vc.node.platform_len = c->platform_len;
-    if (c->number) {
+    yr_ggive g;
+    char tok[2 * YR_GRANT_TOKEN + 1] = "";
+    memset(&g, 0, sizeof g);
+    if (c->way) {
+        yr_viewer_way w;
+        p->platform = c->way->platform_json && c->way->platform_len;
+        if (!way_read(c->way, p->platform, &g, tok, &w, err, errcap)) { p->cfg.data_dir = NULL; memset(&g, 0, sizeof g); yr_phone_close(p); return NULL; }
+        vc.node.platform_json = p->platform ? c->way->platform_json : NULL;
+        vc.node.platform_len = p->platform ? c->way->platform_len : 0;
+        vc.grant = w.grant;
+        vc.grant_ttl_s = w.ttl_s;
+        vc.regrant = c->regrant;
+        vc.number = w.number;
+        vc.password = w.password;
+        vc.direct_host = w.direct_host;
+        vc.direct_port = w.direct_port;
+        vc.psk = w.psk;
+        p->password[0] = 0;
+    } else if (c->number) {
         vc.number = c->number;
         vc.password = c->code;
     } else {
@@ -207,7 +263,9 @@ yr_phone *yr_phone_open(const yr_phone_cfg *c, char *err, size_t errcap) {
     vc.name = p->name;
     vc.access_password = p->password[0] ? p->password : NULL;   /* (the engine keeps the pointer) */
     vc.files_dir = c->data_dir;      /* (no file is asked for: nothing lands there) */
-    vc.want = YR_PERM_VIEW | YR_PERM_CONTROL | YR_PERM_CLIP | YR_PERM_LOGIN | YR_PERM_FS | YR_PERM_TERM | (c->sound ? YR_PERM_AUDIO : 0);
+    vc.want = (c->want ? c->want & ~(unsigned)YR_PERM_AUDIO : YR_PERM_VIEW | YR_PERM_CONTROL | YR_PERM_CLIP | YR_PERM_LOGIN | YR_PERM_FS | YR_PERM_TERM) |
+              (c->sound ? YR_PERM_AUDIO : 0);
+    vc.need = c->need;
     vc.no_pic = c->tools_only;
     vc.play_audio = c->sound;
     vc.hooks = (yr_viewer_hooks){ .state = hook_state, .welcome = hook_welcome, .displays = hook_displays, .picture = hook_picture,
@@ -215,6 +273,10 @@ yr_phone *yr_phone_open(const yr_phone_cfg *c, char *err, size_t errcap) {
                                   .fs = hook_fs, .term = hook_term, .tasks = hook_tasks, .u = p };
     p->v = yr_viewer_open(&vc, err, errcap);
     memset(psk, 0, sizeof psk);
+    memset(&g, 0, sizeof g);
+    memset(tok, 0, sizeof tok);
+    p->platform = vc.node.platform_len != 0;
+    p->cfg.way = NULL;
     p->cfg.data_dir = p->cfg.name = p->cfg.host = p->cfg.key = p->cfg.platform_json = p->cfg.code = p->cfg.access_password = NULL;
     if (!p->v) { yr_phone_close(p); return NULL; }
     return p;
@@ -248,6 +310,8 @@ void yr_phone_look(yr_phone *p, yr_phone_looks *l) {
     p->tasks_new = false;
     uv_mutex_unlock(&p->lock);
     l->grant = yr_viewer_grant(p->v);
+    l->refused = yr_viewer_refused(p->v);
+    l->wants_grant = yr_viewer_wants_grant(p->v);
     l->mods = yr_latch_down(&p->latch);
     l->locked = p->latch.locked;
     unsigned feat = 0;

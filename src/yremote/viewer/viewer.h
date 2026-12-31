@@ -33,6 +33,21 @@
 
 enum { YR_VS_CONNECTING = 0, YR_VS_ASKING, YR_VS_LIVE, YR_VS_REFUSED, YR_VS_CLOSED };
 
+/* YR_VS_REFUSED: which no it is (yr_viewer_refused), for a program to tell its person apart; hooks.state's why has the
+ * host's word */
+enum {
+    YR_NO_NONE = 0,
+    YR_NO_OTHER,                     /* anything else: see the word */
+    YR_NO_GRANT,                     /* no such grant there: never made, by another run of the host, too long ago to know, or an
+                                      * older host that does not say */
+    YR_NO_EXPIRED,                   /* the grant ran out before it got there */
+    YR_NO_USED,                      /* it was used before */
+    YR_NO_KEY,                       /* it was made for another device */
+    YR_NO_PERMS,                     /* it lets less than this program needs (cfg.need) */
+    YR_NO_SCREEN,                    /* the host may not record its screen */
+    YR_NO_FULL                       /* too many are connected there */
+};
+
 typedef struct {
     uint32_t frame;
     uint64_t t_capture_host, t_encoded_host;   /* the host's clock */
@@ -74,7 +89,13 @@ typedef struct {
     const char *name;                /* this device's name, in the host's prompt */
     const char *access_password;     /* the host's access password, when it has one (NULL: none known) */
     const char *grant;               /* a one-time grant's token in hex (proto/grant.h), given in the hello; NULL none */
+    unsigned grant_ttl_s;            /* how long it is good from now on (the give's ttl); 0 not known */
+    /* a grant is good once, and an answer or a connection lost, a picture asked for later, the app back from away all ask
+     * again: false: that is refused then (YR_NO_USED), for the program to begin anew. true: the viewer stays (its tasks,
+     * its forwarded ports), CONNECTING, and says so (yr_viewer_wants_grant) until yr_viewer_regrant */
+    bool regrant;
     unsigned want;                   /* YR_PERM_* */
+    unsigned need;                   /* YR_PERM_* it is of no use without: given less, it is refused here (YR_NO_PERMS); 0 any */
     const char *files_dir;           /* files the host sends land here: NULL the person's downloads */
     bool ask_files;                  /* a file the host sends by itself waits for yr_viewer_file_answer (hooks.file: YR_XFER_ASKED);
                                       * false: taken (a program with nobody to ask) */
@@ -90,6 +111,22 @@ typedef struct yr_viewer yr_viewer;
 yr_viewer *yr_viewer_open(const yr_viewer_cfg *c, char *err, size_t errcap);
 void yr_viewer_close(yr_viewer *v);
 int yr_viewer_state(yr_viewer *v);
+int yr_viewer_refused(yr_viewer *v);      /* YR_NO_*; NONE unless it is YR_VS_REFUSED */
+/* cfg.regrant: it is waiting for another grant (hooks.state is called as it begins to). And one given, now or after a
+ * refusal, or while it is live (one that lets more): asked with it over the session there is, else the host called anew.
+ * number and password (the share code), or direct_host, direct_port and psk; the platform's config stays the one it was
+ * opened with. Copied; does not wait. false: not a way this viewer can go */
+typedef struct {
+    const char *grant;
+    unsigned ttl_s;
+    uint64_t number;
+    const char *password;
+    const char *direct_host;
+    uint16_t direct_port;
+    const uint8_t *psk;
+} yr_viewer_way;
+bool yr_viewer_wants_grant(yr_viewer *v);
+bool yr_viewer_regrant(yr_viewer *v, const yr_viewer_way *w);
 /* A phone (docs/design/mobile.md "离开和回来"). back: the app is in front again after away_s seconds (by the wall clock: this
  * library's stops while a phone sleeps). Away a moment: nothing. Longer: the host asked whether it is there, and everything
  * begun anew when nothing comes in YR_BACK_LOOK_US. YR_BACK_ASK_S and more: the host has let go of a viewer that said

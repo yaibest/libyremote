@@ -26,14 +26,19 @@ void test_proto_grants(void) {
     memset(tok, 7, 32);
     CHECK_EQ(yr_grants_take(&t, tok, k1, 10, &p), YR_GRANT_OK);
     CHECK_EQ(p, (unsigned)(YR_PERM_VIEW | YR_PERM_CONTROL));
-    CHECK_EQ(yr_grants_take(&t, tok, k1, 10, &p), YR_GRANT_NONE);   /* used twice */
+    CHECK_EQ(yr_grants_take(&t, tok, k1, 10, &p), YR_GRANT_USED);   /* used twice */
+    CHECK_EQ(yr_grants_take(&t, tok, k1, 5000, &p), YR_GRANT_USED);   /* and for good, past its time too */
     CHECK_EQ(p, 0u);
     /* another key: refused, and gone anyway */
     g = mk(8, 1, YR_PERM_ALL, 1000);
     yr_grants_add(&t, &g, 0);
     memset(tok, 8, 32);
     CHECK_EQ(yr_grants_take(&t, tok, k2, 10, &p), YR_GRANT_WRONG_KEY);
-    CHECK_EQ(yr_grants_take(&t, tok, k1, 10, &p), YR_GRANT_NONE);
+    CHECK_EQ(yr_grants_take(&t, tok, k1, 10, &p), YR_GRANT_USED);
+    memset(tok, 0x77, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, k1, 10, &p), YR_GRANT_NONE);   /* never made */
+    memset(tok, 0, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, k1, 10, &p), YR_GRANT_NONE);   /* (the empty places of what is remembered are no token) */
     /* a key unknown (a direct session) is not k1's */
     g = mk(9, 1, YR_PERM_ALL, 1000);
     yr_grants_add(&t, &g, 0);
@@ -50,10 +55,17 @@ void test_proto_grants(void) {
     yr_grants_add(&t, &g, 0);
     memset(tok, 11, 32);
     CHECK_EQ(yr_grants_take(&t, tok, NULL, 100, &p), YR_GRANT_EXPIRED);
-    /* the permissions never past YR_PERM_ALL */
+    CHECK_EQ(yr_grants_take(&t, tok, NULL, 100, &p), YR_GRANT_EXPIRED);
+    /* the files and the ports, when it says so; the other tools never, whatever it says */
     g = mk(12, 0, 0xffffffffu, 1000);
     yr_grants_add(&t, &g, 0);
     memset(tok, 12, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, NULL, 10, &p), YR_GRANT_OK);
+    CHECK_EQ(p, (unsigned)(YR_PERM_ALL | YR_PERM_FS | YR_PERM_FWD));
+    CHECK_EQ(p & (YR_PERM_TERM | YR_PERM_PRIVACY | YR_PERM_POWER), 0u);
+    g = mk(13, 0, YR_PERM_ALL, 1000);
+    yr_grants_add(&t, &g, 0);
+    memset(tok, 13, 32);
     CHECK_EQ(yr_grants_take(&t, tok, NULL, 10, &p), YR_GRANT_OK);
     CHECK_EQ(p, (unsigned)YR_PERM_ALL);
     /* full: the oldest goes; expired ones go first */
@@ -70,6 +82,21 @@ void test_proto_grants(void) {
     g = mk(99, 0, YR_PERM_VIEW, 5000);
     yr_grants_add(&t, &g, 2000);   /* the expired ones dropped first */
     CHECK_EQ(t.n, 1);
+    memset(tok, 25, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, NULL, 2000, &p), YR_GRANT_EXPIRED);   /* (dropped as it ran out: said all the same) */
+    /* what became of them is remembered for the last YR_GRANTS_GONE */
+    for (int i = 0; i < YR_GRANTS_GONE; i++) {
+        g = mk((uint8_t)(100 + i), 0, YR_PERM_VIEW, 5000);
+        yr_grants_add(&t, &g, 2000);
+        memset(tok, 100 + i, 32);
+        CHECK_EQ(yr_grants_take(&t, tok, NULL, 2000, &p), YR_GRANT_OK);
+    }
+    CHECK_EQ(yr_grants_take(&t, tok, NULL, 2000, &p), YR_GRANT_USED);
+    memset(tok, 25, 32);
+    CHECK_EQ(yr_grants_take(&t, tok, NULL, 2000, &p), YR_GRANT_NONE);
+    for (int rc = YR_GRANT_NONE; rc <= YR_GRANT_USED; rc++) CHECK_EQ(yr_grant_word_get(yr_grant_word(rc), strlen(yr_grant_word(rc))), rc);
+    CHECK_EQ(yr_grant_word_get("", 0), YR_GRANT_NONE);
+    CHECK_EQ(yr_grant_word_get("used\"", 5), YR_GRANT_NONE);
 }
 
 void test_proto_grant_msgs(void) {
@@ -90,6 +117,14 @@ void test_proto_grant_msgs(void) {
     CHECK_EQ(yr_gmsg_parse(buf, n, &a2, NULL, NULL), YR_GMSG_ASK);
     uint8_t z[32] = { 0 };
     CHECK(!memcmp(a2.key, z, 32));
+    /* the tools a grant may carry, and no other; a bit nobody knows yet costs none of the others */
+    any.perms = 0xffffffffu;
+    n = yr_gask_json(&any, buf, sizeof buf);
+    CHECK_EQ(yr_gmsg_parse(buf, n, &a2, NULL, NULL), YR_GMSG_ASK);
+    CHECK_EQ(a2.perms, (unsigned)YR_PERM_GRANTABLE);
+    const char *more = "{\"msg\":\"ask\",\"id\":1,\"perms\":1048705}";   /* 1 << 20 | TERM | VIEW */
+    CHECK_EQ(yr_gmsg_parse(more, strlen(more), &a2, NULL, NULL), YR_GMSG_ASK);
+    CHECK_EQ(a2.perms, (unsigned)YR_PERM_VIEW);
     /* a bad key is not "any" */
     const char *bad = "{\"msg\":\"ask\",\"id\":1,\"key\":\"zz\",\"perms\":1}";
     CHECK_EQ(yr_gmsg_parse(bad, strlen(bad), &a2, NULL, NULL), YR_GMSG_NONE);

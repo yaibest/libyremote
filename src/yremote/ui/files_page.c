@@ -478,7 +478,7 @@ static void pane_menu(cui_ctx *ui, yr_files *f, int side) {
         free(t);
     }
     kit_menu_separator(ui);
-    if (kit_menu_item(ui, YRD_S(YRD_files_hidden), .checked = p->hidden)) p->hidden = !p->hidden;
+    if (kit_menu_item(ui, YRD_S(YRD_files_hidden), .icon = CUI_ICON_EYE, .checked = p->hidden)) p->hidden = !p->hidden;
     if (kit_menu_item(ui, YRD_S(YRD_files_reload), .icon = CUI_ICON_REFRESH_CW, .shortcut = "F5")) p->gen++;
     kit_menu_separator(ui);
     if (kit_menu_item(ui, YRD_S(side ? YRD_files_trash_there : YRD_files_trash_here), .icon = CUI_ICON_TRASH_2, .danger = true, .disabled = !n)) trash_begin(ui, f, side);
@@ -492,7 +492,7 @@ static void pane_build(cui_ctx *ui, yr_files *f, int side, const char *host, flo
     bool over = (f->drag && f->drag_from != side) || (side == 1 && cui_file_drag_active(ui));
     cui_vec2 m = cui_file_drag_active(ui) ? cui_file_drag_pos(ui) : cui_mouse_pos(ui);
     over = over && in(m, p->rect);
-    cui_column(ui, .width = w > 0 ? CUI_PX(w) : CUI_FILL, .height = CUI_FILL, .gap = 6, .pad = 8, .radius = 10, .border = 1,
+    cui_column(ui, .width = w > 0 ? CUI_PX(w) : CUI_FILL, .height = CUI_FILL, .gap = 6, .pad = 8, .radius = KIT_RADIUS_POPUP, .border = 1,
                .border_color = kit_c(over ? pl->accent : pl->editor_bg)) {
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 6) {
             kit_text(ui, side ? host : YRD_S(YRD_files_here), .medium = true, .nowrap = true, .tone = f->front == side ? 0 : KIT_TONE_MUTED);
@@ -721,7 +721,7 @@ static void trash_dialog(cui_ctx *ui, yr_files *f, const char *host) {
     else YRD_F(t, sizeof t, YRD_trash_many, KIT_TN("n", f->ntrash));
     if (f->trash_remote) YRD_F(d, sizeof d, YRD_trash_note_there, KIT_TS("name", host));
     else yb_snprintf(d, sizeof d, "%s", YRD_S(YRD_trash_note_here));
-    kit_dialog(ui, t, &f->trash_open, .width = 420, .description = d) {
+    kit_dialog(ui, t, &f->trash_open, .description = d) {
         kit_dialog_footer(ui) {
             if (kit_button(ui, "trash-no", YRD_S(YRD_cancel), KIT_BUTTON_NEUTRAL, true)) f->trash_open = false;
             if (kit_button(ui, "trash-yes", YRD_S(YRD_trash_yes), KIT_BUTTON_DANGER, true) || cui_key_pressed(ui, CUI_KEY_ENTER)) {
