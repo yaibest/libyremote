@@ -17,6 +17,11 @@ one that called `cui_app_set_low_latency` itself for the picture leaves that to 
 - macOS's encoder has two pictures inside at most, the newest waits outside: where it cannot keep up (3298 x 1854 in motion)
   captured to decoded went from 98 to 42 ms at the same 50 fps. `yr_venc_encode` says 1 when one took another's place.
 - From a relay to a direct path: the pictures as large as asked, until that path has shown what it carries (`yr_fit_anew`).
+- The log keeps what the way to the other side hangs on (`npf: ... nat: udp=1 map=EIM ...`, each punching round's plan, the
+  direct path, the card the sockets go out on): a few lines a connection.
+- The process's UDP hook keeps the system's route only while direct-only nodes are all that is open. It counted this library's
+  platform nodes alone: a program with one of its own (ycode) had that one's sockets, opened again after the last picture was
+  closed, go into a VPN's tunnel.
 - `ui/desk`: frames go out as soon as drawn while a live picture is on the page (was the program's to do; ycode did not).
   The details have a row for decoded to screen, and say whether the picture is 1:1.
 
