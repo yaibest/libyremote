@@ -39,7 +39,8 @@ CMake 目标：每层一个静态库（`yr_base` … `yr_service`），程序链
 
 - `tests/run.sh`：分层检查、单元测试（ASan/UBSan）、fuzz 种子；后面的参数交给 `yremote_unit`，没有硬件编码器的机器用 `-video_codec -video_rate -video_floor -video_colour -video_crowd`。共用库从 `YREMOTE_DEPS_DIR` 找，默认是库所在的目录（程序的 `third_party/`）；单独检出时先由 `tools/fetch-deps.sh` 按 `deps.lock` 拉到 `build/deps/`。
 - `yremote_host_unit`（`tests/unit/host_unit.c`）：把 `host/host.c` 整个包进来，节点、用户的进程、编码器都是测试自己的，用来定“什么时候到什么”；不要网络、屏幕和编码器，三个系统都跑。
-- CI（`.github/workflows/ci.yml`）：macOS、Linux 跑 `tests/run.sh`，Windows 用 VS 2022 构建并跑单元测试，再用 MinGW-w64 交叉构建（ycode 的 Windows 版用它，只构建不跑）。会编码的三个测试不在 CI 里跑，原因写在文件开头。
+- `yremote_view_unit`（`tests/unit/view_unit.c`）：画面画进窗口（CUI 的软件渲染），100–200 % 各种缩放下和原图逐像素比；macOS、Windows 跑，不要编码器和窗口。
+- CI（`.github/workflows/ci.yml`）：macOS、Linux 跑 `tests/run.sh`，Windows 用 VS 2022 构建并跑单元测试，再用 MinGW-w64 交叉构建（ycode 的 Windows 版用它，只构建不跑）。会编码的五个测试不在 CI 里跑，原因写在文件开头。
 - **版本**：`src/yremote/version.h`（`YREMOTE_LIB_VERSION_*`）和 `CHANGELOG.md` 最新的一节一致，`tools/check-deps.sh` 查。0.x 期间 minor 升级可以不兼容；改了对外的接口就升版本，并写进 `CHANGELOG.md`。
 - **依赖的版本**：`deps.lock` 跟着 YRemote 钉的提交走，YRemote 升了指针这里也升。用到共用库的新接口时，把 `CMakeLists.txt` 里 `yremote_need` 的最低版本一起升。
 - 手机的构建由 yremote-kit 的 `tools/build-engine.sh` 做（YRemote 里是 `tools/build-phone.sh`）；改了 `os/`、`session/`、`viewer/` 后跑一次，两个平台都要能过。

@@ -47,8 +47,9 @@ jobs:
         shell: bash
       - run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
       - run: cmake --build build --config Release -- /m /v:minimal
-      - run: build\Release\yremote_unit.exe -video_codec -video_rate -video_floor -video_colour
+      - run: build\Release\yremote_unit.exe -video_codec -video_rate -video_floor -video_colour -video_crowd
       - run: build\Release\yremote_host_unit.exe
+      - run: build\Release\yremote_view_unit.exe
 
   mingw:
     runs-on: ubuntu-24.04

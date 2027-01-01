@@ -17,5 +17,6 @@ quiet cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DYREMOTE_ASAN=ON ${YREMOTE_D
 quiet cmake --build build -j"${JOBS:-8}"
 build/yremote_unit "$@"
 build/yremote_host_unit
+[ "$(uname)" != Darwin ] || build/yremote_view_unit   # (an image is the system's: not on Linux)
 tools/fuzz.sh replay
 echo "libyremote ok"
