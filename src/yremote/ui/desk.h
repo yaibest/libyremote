@@ -156,6 +156,16 @@ typedef struct {
     bool (*tools)(void *u, int slot, yr_desk_tools *t);
 } yr_desk_host;
 
+/* decoded -> handed to the screen, of the pictures shown last (the details' row; plans/09 S1) */
+#define YR_PRESENT_N 128              /* the oldest goes */
+typedef struct {
+    uint64_t dec, take;               /* the picture in the frame just built: when it was decoded, and taken here; 0 none */
+    float ms[YR_PRESENT_N], take_ms[YR_PRESENT_N];
+    int n, slot;
+    double at;                        /* p50, p95 worked out then: once a second */
+    float p50, p95;
+} yr_present;
+
 typedef struct yr_desk {
     yr_desk_host host;
     yr_desk_conn conns[YR_DESK_CONNS];
@@ -187,6 +197,8 @@ typedef struct yr_desk {
     int tab_key;                      /* a key the terminal would have taken: 1 the next tab, 2 close it */
     bool grab, grab_tried_once;
     double grab_tried;
+    bool pic_on, low;                 /* a live picture is in the frame being built; its frames go out as soon as drawn */
+    yr_present present;
 } yr_desk;
 
 void yr_desk_init(yr_desk *d, const yr_desk_host *h);

@@ -3,6 +3,23 @@
 0.x: a minor version may change the interface; every such change is listed here. The newest version here is the one in
 `src/yremote/version.h` (`tools/check-deps.sh` compares them).
 
+## 0.3.2 (2027-01-02)
+
+The picture as the other screen shows it: its colours, every pixel in its place, sooner. What a program does stays as it was;
+one that called `cui_app_set_low_latency` itself for the picture leaves that to the desk now.
+
+- Colours. macOS: captured as sRGB, no more in the display's own (its ICC profile's), and the stream says what its numbers
+  mean (BT.709, 16-235, sRGB). Windows: both sides of the video processor are told the same; unsaid, NVIDIA's left white at
+  235, everything grey. What the driver makes of four known colours is logged once (`mf: colours, ...`).
+- The picture lies on whole pixels of the screen, and one made for its area is not stretched (`viewer/place.h`, tested to the
+  pixel by `yremote_view_unit`). A viewer says the size of its area when it changed at all, and the host follows (4 % and 8 %
+  were let be: soft text).
+- macOS's encoder has two pictures inside at most, the newest waits outside: where it cannot keep up (3298 x 1854 in motion)
+  captured to decoded went from 98 to 42 ms at the same 50 fps. `yr_venc_encode` says 1 when one took another's place.
+- From a relay to a direct path: the pictures as large as asked, until that path has shown what it carries (`yr_fit_anew`).
+- `ui/desk`: frames go out as soon as drawn while a live picture is on the page (was the program's to do; ycode did not).
+  The details have a row for decoded to screen, and say whether the picture is 1:1.
+
 ## 0.3.1 (2026-12-31)
 
 - 0.3.0 and 0.2.2 in one: they were made side by side, and 0.3.0 as first made has none of 0.2.1's and 0.2.2's fixes. No

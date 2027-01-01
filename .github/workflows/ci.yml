@@ -2,7 +2,7 @@
 # layers, the unit tests with ASan and UBSan, the fuzz seeds); Windows is built with Visual Studio 2022, as YRemote is,
 # and runs the unit tests; and it is built with MinGW-w64, as ycode is.
 # Not run here:
-#   - video_codec, video_rate, video_floor (they encode): GitHub's Windows machines have no hardware encoder, and the
+#   - video_codec, video_rate, video_floor, video_colour, video_crowd (they encode): GitHub's Windows machines have no hardware encoder, and the
 #     encoder of its Macs stops answering at times; Linux has no codec yet and does not build them. tests/run.sh on a Mac.
 #   - ASan, UBSan and the fuzz seeds on Windows: YREMOTE_ASAN and YREMOTE_FUZZ are for clang and gcc
 #   - what MinGW-w64 built: Visual Studio's build runs the same tests
@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
-      - run: JOBS=4 tests/run.sh -video_codec -video_rate -video_floor
+      - run: JOBS=4 tests/run.sh -video_codec -video_rate -video_floor -video_colour -video_crowd
 
   windows:
     runs-on: windows-2022   # (Visual Studio 2022)
@@ -47,7 +47,7 @@ jobs:
         shell: bash
       - run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
       - run: cmake --build build --config Release -- /m /v:minimal
-      - run: build\Release\yremote_unit.exe -video_codec -video_rate -video_floor
+      - run: build\Release\yremote_unit.exe -video_codec -video_rate -video_floor -video_colour
       - run: build\Release\yremote_host_unit.exe
 
   mingw:

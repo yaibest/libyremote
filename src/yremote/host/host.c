@@ -734,8 +734,15 @@ static void on_picture(void *u, void *image, uint64_t t_capture) {
             c->odd_kbps = odd;
             yr_venc_rate(c->enc, kbps, cap, fps);
         }
-        if (c->enc) yr_venc_encode(c->enc, image, t, seq, mode);
+        bool instead = c->enc && yr_venc_encode(c->enc, image, t, seq, mode) == 1;
         uv_mutex_unlock(&c->enc_lock);
+        if (instead) {   /* (the one before it was left out, as if it had not been given: not one its encoder gave up for want of rate.
+                          * yr_stall counts it still: an encoder that has stopped takes none of them) */
+            uv_mutex_lock(&h->lock);
+            if (c->give.in) c->give.in--;
+            if (c->over.in) c->over.in--;
+            uv_mutex_unlock(&h->lock);
+        }
     }
 }
 
@@ -804,12 +811,14 @@ static void pick_box(yr_host *h, int d, uint16_t *bw, uint16_t *bh) {
     *bh = (uint16_t)hh;
 }
 
-/* the box moved enough to be worth a key frame: 8 % either way, or to or from no limit */
-static bool box_moved(uint16_t aw, uint16_t ah, uint16_t bw, uint16_t bh) {
-    if ((aw == 0) != (bw == 0) || (ah == 0) != (bh == 0)) return true;
-    if (aw && (aw > bw ? aw - bw : bw - aw) * 100 > (uint32_t)aw * 8) return true;
-    if (ah && (ah > bh ? ah - bh : bh - ah) * 100 > (uint32_t)ah * 8) return true;
-    return false;
+/* the box moved: display d's pictures come out at another size in it (the engine's lock). Any other: a viewer says a size once it
+ * stands, and a picture of a few pixels less is stretched there and soft (docs/plans/16 A3; it took 8 % until then). A key frame,
+ * BOX_EVERY_US apart at least */
+static bool box_moved(const yr_host *h, int d, uint16_t aw, uint16_t ah, uint16_t bw, uint16_t bh) {
+    if (aw == bw && ah == bh) return false;
+    uint32_t w0, h0, w1, h1;
+    if (!box_fitted(h, d, aw, ah, &w0, &h0) || !box_fitted(h, d, bw, bh, &w1, &h1)) return true;   /* (to or from no limit, or a display not known) */
+    return (w0 & ~1u) != (w1 & ~1u) || (h0 & ~1u) != (h1 & ~1u);
 }
 
 /* The source runs while anyone watches; restarted for another display. Started and stopped with the engine's lock
@@ -826,7 +835,7 @@ static void source_apply(yr_host *h) {
     uint16_t bw = 0, bh = 0;
     if (want >= 0) pick_box(h, want, &bw, &bh);
     uint64_t now = yr_now_us();
-    bool reshape = running && want == display && !h->src_restart && box_moved(h->box_w, h->box_h, bw, bh) &&
+    bool reshape = running && want == display && !h->src_restart && box_moved(h, display, h->box_w, h->box_h, bw, bh) &&
                    now - h->box_at >= BOX_EVERY_US;
     uv_mutex_unlock(&h->lock);
     if (reshape) {   /* (a viewer's window changed: the same stream fitted again, else started again below) */
@@ -2106,6 +2115,7 @@ static void path_left(conn *c, uint64_t now) {
 static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *si, bool have_si, const yr_media_stats *msp,
                       bool have_ms) {
     bool left = have_si && c->path != si->path && c->path != YR_PATH_NONE && (si->path == YR_PATH_UDP_RELAY || si->path == YR_PATH_WS_RELAY);
+    if (have_si && si->path == YR_PATH_P2P && (c->path == YR_PATH_UDP_RELAY || c->path == YR_PATH_WS_RELAY)) yr_fit_anew(&c->fit, now);
     if (have_si) { c->path = si->path; c->rtt_ms = si->rtt_ms; }
     if (left) path_left(c, now);
     if (have_si && c->told && si->rtt_ms >= 0) yr_uhost_put_u32(h->uh, YR_UP_RTT, c->uid, (uint32_t)si->rtt_ms, NULL);   /* (files give way to the picture) */
@@ -2271,6 +2281,7 @@ static bool tick_conn(yr_host *h, conn *c, uint64_t now, const yr_session_info *
     uint32_t fw = 0, fh = 0, carry = c->cap_kbps > t.max_kbps ? t.max_kbps : c->cap_kbps;
     bool asked_less = c->want_kbps && carry && c->want_kbps < carry;
     if (asked_less) carry = c->want_kbps;
+    else if (c->fit.from_us && (!ms.bw_bytes_s || ms.bw_age_ms == 0xffffffffu || ms.bw_age_ms * 1000ull > now - c->fit.from_us)) carry = 0;   /* (measured on the relay it came from) */
     if (c->mode == YR_Q_ORIGINAL || c->paused || getenv("YREMOTE_NO_FIT") || !box_fitted(h, c->display, c->want_w, c->want_h, &fw, &fh)) {
         if (!c->paused) memset(&c->fit, 0, sizeof c->fit);
     } else if (yr_fit_tick(&c->fit, fw * fh, carry, asked_less || !ms.app_limited || now < c->cong_until, now)) {

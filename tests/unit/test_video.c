@@ -10,6 +10,9 @@
 #include "yremote/proto/policy.h"
 
 #include <stdlib.h>
+#ifdef __APPLE__
+#include <CoreVideo/CoreVideo.h>
+#endif
 
 #define W 1280
 #define H 720
@@ -22,6 +25,7 @@ typedef struct {
     size_t params_len;
     bool key, refresh, ltr;
     uint32_t token;
+    uint64_t t;
 } outf;
 
 static outf outs[N + 8];
@@ -40,6 +44,7 @@ static void got(void *u, const yr_venc_out *o) {
     f->refresh = o->refresh;
     f->ltr = o->ltr;
     f->token = o->ltr_token;
+    f->t = o->t_capture;
 }
 
 /* an editor-like picture that scrolls a little every frame */
@@ -204,6 +209,121 @@ static void floors(uint8_t codec, const char *name) {
 void test_video_floor(void) {
     floors(YR_CODEC_H264, "H.264");
     floors(YR_CODEC_HEVC, "HEVC");
+}
+
+/* Known colours through the encoder and the decoder come out as they went in (docs/plans/16 A1, A2). tag: the picture says it is
+ * sRGB, as a captured one does: then an encoder told that its stream is otherwise converts, and the picture is darker by up to 12 */
+static void colours(uint8_t codec, uint8_t chroma, const char *name, int w, int h, bool tag) {
+    static const uint8_t want[][3] = { { 255, 255, 255 }, { 0, 0, 0 }, { 40, 44, 52 }, { 127, 127, 127 }, { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 },
+                                       { 97, 175, 239 }, { 229, 192, 123 }, { 235, 235, 235 }, { 16, 16, 16 }, { 200, 60, 90 } };
+    enum { BANDS = sizeof want / sizeof want[0], OFF = 4 };   /* (8 bits twice, and the encoder's own rounding) */
+    for (int i = 0; i < nouts; i++) free(outs[i].data);
+    nouts = 0;
+    yr_venc_cfg c = { codec, chroma, (uint16_t)w, (uint16_t)h, 60, 40000, 0, 0, true, 0 };
+    char err[128] = "";
+    yr_venc *e = yr_venc_open(&c, got, NULL, err, sizeof err);
+    CHECK(e != NULL);
+    if (!e) { fprintf(stderr, "  %s: %s\n", name, err); return; }
+    size_t px = (size_t)w * (size_t)h * 4;
+    uint8_t *in = yb_malloc(px), *back = yb_malloc(px);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            uint8_t *q = in + ((size_t)y * (size_t)w + (size_t)x) * 4;
+            const uint8_t *s = want[x * BANDS / w];
+            q[0] = s[2]; q[1] = s[1]; q[2] = s[0]; q[3] = 255;
+        }
+    yr_vdec *d = yr_vdec_open(err, sizeof err);
+    bool seen = false;
+    int worst = 0, at = 0;
+    for (int i = 0; i < 6 && !seen; i++) {   /* (a decoder that holds one back gives it with the next) */
+        void *img = yr_image_from_bgra(in, w, h, w * 4);
+#ifdef __APPLE__
+        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if (tag) CVBufferSetAttachment(img, kCVImageBufferCGColorSpaceKey, srgb, kCVAttachmentMode_ShouldPropagate);
+        CGColorSpaceRelease(srgb);
+#endif
+        CHECK_EQ(yr_venc_encode(e, img, 1000000u + (uint64_t)i * 16667u, 0, i ? YR_ENC_NORMAL : YR_ENC_KEY), 0);
+        yr_venc_flush(e);
+        yr_image_release(img);
+        yr_vpic pic;
+        if (nouts <= i || yr_vdec_decode(d, codec, chroma, outs[i].params, outs[i].params_len, outs[i].data, outs[i].len, &pic)) continue;
+        seen = pic.w == w && pic.h == h && yr_vpic_rgba(&pic, back, px);
+        yr_vdec_release(&pic);
+    }
+    CHECK(seen);
+    for (int b = 0; seen && b < BANDS; b++) {
+        const uint8_t *q = back + ((size_t)(h / 2) * (size_t)w + (size_t)((b * 2 + 1) * w / (BANDS * 2))) * 4;
+        for (int k = 0; k < 3; k++) {
+            int o = abs(q[k] - want[b][k]);
+            if (o > worst) { worst = o; at = b; }
+        }
+    }
+    printf("  %s%s, %dx%d: the worst of %d colours %d off (%d %d %d)\n", name, tag ? ", said to be sRGB" : "", w, h, BANDS, worst, want[at][0], want[at][1], want[at][2]);
+    CHECK(worst <= OFF);
+    free(in);
+    free(back);
+    yr_vdec_close(d);
+    yr_venc_close(e);
+}
+
+void test_video_colour(void) {
+    for (int tag = 0; tag < 2; tag++) {
+        colours(YR_CODEC_H264, YR_CHROMA_420, "H.264", W, H, tag);
+        colours(YR_CODEC_HEVC, YR_CHROMA_420, "HEVC", W, H, tag);
+        colours(YR_CODEC_HEVC, YR_CHROMA_420, "HEVC", 640, 360, tag);   /* (a decoder told nothing takes a small one for BT.601) */
+    }
+    yr_codec_cap cap[8];
+    int n = yr_venc_caps(cap, 8);
+    for (int i = 0; i < n; i++) if (cap[i].chroma == YR_CHROMA_444) colours(cap[i].codec, YR_CHROMA_444, "HEVC 4:4:4", W, H, true);
+}
+
+/* Pictures faster than any encoder takes them: what it does not begin is replaced by the next, and said to be; every other comes
+ * out, in order, the last one among them; a key frame asked for with one that was replaced is one all the same (docs/plans/16 B1) */
+static void crowd(uint8_t codec, const char *name) {
+    enum { ALL = 40 };
+    for (int i = 0; i < nouts; i++) free(outs[i].data);
+    nouts = 0;
+    yr_venc_cfg c = { codec, YR_CHROMA_420, W, H, 60, 20000, 0, 0, true, 0 };
+    char err[128] = "";
+    yr_venc *e = yr_venc_open(&c, got, NULL, err, sizeof err);
+    CHECK(e != NULL);
+    if (!e) { fprintf(stderr, "  %s: %s\n", name, err); return; }
+    uint8_t *px = yb_malloc((size_t)W * H * 4);
+    paint(px, 0);
+    void *img[2] = { yr_image_from_bgra(px, W, H, W * 4), NULL };
+    paint(px, 9);
+    img[1] = yr_image_from_bgra(px, W, H, W * 4);
+    int instead = 0;
+    for (int i = 0; i < ALL; i++) {
+        int r = yr_venc_encode(e, img[i & 1], 1000000u + (uint64_t)i * 1000u, 0, i == 0 || i == ALL / 2 ? YR_ENC_KEY : YR_ENC_NORMAL);
+        CHECK(r == 0 || r == 1);
+        instead += r == 1;
+    }
+    yr_venc_flush(e);
+    int keys = 0;
+    for (int i = 0; i < nouts; i++) {
+        keys += outs[i].key;
+        if (i) CHECK(outs[i].t > outs[i - 1].t);
+    }
+    printf("  %s: %d pictures at once: %d came out, %d replaced, %d key frames\n", name, ALL, nouts, instead, keys);
+    CHECK_EQ(nouts + instead, ALL);
+    CHECK(nouts && outs[nouts - 1].t == 1000000u + (ALL - 1) * 1000u);
+    CHECK_EQ(keys, 2);
+    for (int k = 0; k < 2; k++) yr_image_release(img[k]);
+    free(px);
+    /* (closed with one inside and one waiting: neither is missed) */
+    for (int i = 0; i < 3; i++) {
+        void *m = yr_image_from_bgra((px = yb_calloc(1, (size_t)W * H * 4)), W, H, W * 4);
+        yr_venc_encode(e, m, 2000000u + (uint64_t)i * 1000u, 0, YR_ENC_NORMAL);
+        yr_image_release(m);
+        free(px);
+    }
+    yr_venc_close(e);
+}
+
+void test_video_crowd(void) {
+    crowd(YR_CODEC_H264, "H.264");
+    crowd(YR_CODEC_HEVC, "HEVC");
 }
 
 /* the list a viewer is given and the one the injection counts by: the same displays, in the same order */

@@ -105,10 +105,15 @@ void yr_over_tick(yr_over *o, uint32_t kbps, uint64_t now_us);   /* kbps: what t
 #define YR_FIT_ROOM_US 10000000u     /* room for half as much again this long: larger ones */
 #define YR_FIT_SEEN_US 10000000u     /* a rate counts as the path's limit this long after it was seen to be it */
 #define YR_FIT_MIN_PX (854u * 480u)
+#define YR_FIT_NEW_US 10000000u      /* a path just taken: nothing of it counts yet (yr_fit_anew) */
 typedef struct {
     uint32_t px;             /* the pictures at most this many pixels, 0 no limit */
     uint64_t thin_us, room_us, limited_us;   /* since when; when the path last showed its limit; 0 not now */
+    uint64_t from_us;        /* on this path since then; 0 from the start */
 } yr_fit;
+/* off a relay, onto a path of its own: as large as asked again, and no smaller until this path has shown what it carries. What was
+ * known is the relay's: 1260 kbit/s of it made 3346 x 1882 into 2228 x 1254 on a direct path of 50 Mbit/s (docs/plans/16 B2) */
+void yr_fit_anew(yr_fit *f, uint64_t now_us);
 /* one tick: full, the pixels the viewer's pictures would have; kbps, what the path carries for the pictures (0: not
  * known); limited, that is the path's limit and not just what was sent. True when px changed */
 bool yr_fit_tick(yr_fit *f, uint32_t full, uint32_t kbps, bool limited, uint64_t now_us);

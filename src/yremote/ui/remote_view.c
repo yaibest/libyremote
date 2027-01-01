@@ -6,6 +6,7 @@
 
 #include "yremote/base/yrutil.h"
 #include "yremote/base/codec.h"
+#include "yremote/viewer/place.h"
 #include "yremote/proto/caps.h"
 
 #include <cui/cui_app.h>
@@ -131,13 +132,27 @@ uint8_t *yr_remote_view_pixels(yr_remote_view *v, int *w, int *h) {
 }
 
 typedef struct {
-    cui_texture t;
+    cui_texture t;                /* 0: none yet */
+    int w, h;                     /* its pixels */
+    bool fit;
     cui_color tint, ring;
     float pu, pv, pw, ph, poff;   /* a predicted scroll: the part (0..1 of the picture) and how far down it goes */
 } pic_paint;
 
-static void paint_pic(cui_ctx *ui, cui_rect rect, void *user) {
+/* the picture in the area laid out for it (points): on this screen's pixels (viewer/place.h) */
+static cui_rect pic_rect(cui_ctx *ui, cui_rect area, int w, int h, bool fit, bool *own, int *px) {
+    float s = cui_dpi_scale(ui) > 0 ? cui_dpi_scale(ui) : 1;
+    yr_px p = yr_place((yr_area){ area.x * s, area.y * s, area.w * s, area.h * s }, w, h, fit, own);
+    *px = p.w;
+    return (cui_rect){ (float)p.x / s, (float)p.y / s, (float)p.w / s, (float)p.h / s };
+}
+
+static void paint_pic(cui_ctx *ui, cui_rect area, void *user) {
     pic_paint *p = user;
+    bool own;
+    int px;
+    if (!p->t) return;
+    cui_rect rect = pic_rect(ui, area, p->w, p->h, p->fit, &own, &px);
     cui_draw_image(ui, p->t, rect, (cui_rect){ 0, 0, 1, 1 }, CUI_CORNERS(0), p->tint);
     float off = p->poff < 0 ? -p->poff : p->poff;
     if (p->poff != 0 && off < p->ph) {   /* (the part shifted over itself; the strip it leaves shows the old picture) */
@@ -164,23 +179,23 @@ static void paint_pre(cui_ctx *ui, cui_rect r, void *user) {
 
 #define AREA_SETTLE_S 0.4   /* a window being resized: its size told once it stood this long */
 
-/* the picture area in this screen's pixels, told to the host when it settled and moved enough (the host fits its
- * capture into it, never larger than its display: a sharp picture with the bits spent where they show) */
-static void area_tell(cui_ctx *ui, yr_remote_view *v, float width, float height) {
+/* the whole pixels of this screen in the picture's area, told to the host once they settled (the host fits its capture into them,
+ * never larger than its display: a sharp picture with the bits spent where they show). Any change is said: a picture made for a
+ * few pixels less is stretched, and soft (docs/plans/16 A3) */
+static void area_tell(cui_ctx *ui, yr_remote_view *v, cui_rect area) {
     if (!v->v) return;
+    if (area.w <= 0 || area.h <= 0) { cui_request_wakeup(ui, 0.02f); return; }   /* (not laid out yet: the next frame knows) */
     float s = cui_dpi_scale(ui) > 0 ? cui_dpi_scale(ui) : 1;
     uint16_t w = YR_DIM_MAX, h = YR_DIM_MAX;   /* (1:1: the display's own) */
     if (v->fit) {
-        float fw = width * s, fh = height * s;
-        w = (uint16_t)(fw < 16 ? 16 : fw > YR_DIM_MAX - 1 ? YR_DIM_MAX - 1 : fw);
-        h = (uint16_t)(fh < 16 ? 16 : fh > YR_DIM_MAX - 1 ? YR_DIM_MAX - 1 : fh);
+        yr_px in = yr_place_inside((yr_area){ area.x * s, area.y * s, area.w * s, area.h * s });
+        w = (uint16_t)(in.w < 16 ? 16 : in.w > YR_DIM_MAX - 1 ? YR_DIM_MAX - 1 : in.w);
+        h = (uint16_t)(in.h < 16 ? 16 : in.h > YR_DIM_MAX - 1 ? YR_DIM_MAX - 1 : in.h);
     }
     double now = cui_time(ui);
     if (w != v->pend_w || h != v->pend_h) { v->pend_w = w; v->pend_h = h; v->pend_t = now; }
     if (now - v->pend_t < AREA_SETTLE_S) { cui_request_wakeup(ui, (float)AREA_SETTLE_S); return; }
-    bool moved = !v->sent_w || (w >= YR_DIM_MAX) != (v->sent_w >= YR_DIM_MAX) ||
-                 abs((int)w - v->sent_w) * 100 > v->sent_w * 4 || abs((int)h - v->sent_h) * 100 > v->sent_h * 4;
-    if (!moved) return;
+    if (w == v->sent_w && h == v->sent_h) return;
     v->sent_w = w;
     v->sent_h = h;
     yr_viewer_size(v->v, w, h);
@@ -190,34 +205,27 @@ static void mods_sync(yr_remote_view *v);
 
 void yr_remote_view_build(cui_ctx *ui, yr_remote_view *v, float width, float height) {
     take(ui, v);
-    area_tell(ui, v, width, height);
     cui_texture t = v->tex[v->ti] ? v->tex[v->ti] : v->soft;
-    if (!t || !v->w || !v->h) {
-        if (!v->dim) cui_skeleton(ui, CUI_PX(width), height);   /* (no picture yet: a placeholder, never a blank frame; not live: the page's card says it) */
-        return;
-    }
-    /* the picture's points: pixels over the window's scale, fitted (aspect kept) or 1:1 */
-    float s = cui_dpi_scale(ui) > 0 ? cui_dpi_scale(ui) : 1;
-    float iw = (float)v->w / s, ih = (float)v->h / s;
-    if (v->fit && iw > 0 && ih > 0) {   /* (up as well as down: a picture smaller than the area fills it, aspect kept; the
-                                         * host sends one the area's size once it has heard it, area_tell) */
-        float k = width / iw < height / ih ? width / iw : height / ih;
-        iw *= k;
-        ih *= k;
-    }
+    if (!v->w || !v->h) t = 0;
     /* (a canvas: its own rectangle, for the pointer; cui_last_rect after an image gave the widget before it, the
      * Disconnect button, so no click ever landed on the picture: 2026-12-19) */
     if (v->view_only && v->focused) { v->focused = false; yr_remote_view_release(v); }
-    pic_paint pp = { t, v->dim ? CUI_RGBA(0x8a8a8aff) : CUI_RGBA(0xffffffff), v->focused ? v->ring : CUI_RGBA(0x00000000),
+    pic_paint pp = { t, v->w, v->h, v->fit, v->dim ? CUI_RGBA(0x8a8a8aff) : CUI_RGBA(0xffffffff), v->focused ? v->ring : CUI_RGBA(0x00000000),
                      v->pred_hint.x / 65535.0f, v->pred_hint.y / 65535.0f, v->pred_hint.w / 65535.0f, v->pred_hint.h / 65535.0f,
                      v->h ? (float)(v->pred_off / v->h) : 0 };
-    cui_rect r = { 0, 0, 0, 0 };
+    cui_rect area = { 0, 0, 0, 0 }, r = { 0, 0, 0, 0 };
     bool over = false;   /* the pointer is on the picture itself, not on a menu or a dialog over it (2026-12-23: a click in one went through) */
-    cui_box(ui, .width = CUI_PX(width), .height = CUI_PX(height), .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
-        cui_canvas_result cr = cui_canvas(ui, "remote-picture", CUI_PX(iw), CUI_PX(ih), paint_pic, &pp, sizeof pp);
-        r = cr.rect;
+    /* (the canvas is the whole area and the picture is placed in it as it is drawn, where the area's place on the screen is known:
+     * laid out in its middle it came to lie between two pixels) */
+    cui_box(ui, .dir = CUI_STACK, .width = CUI_PX(width), .height = CUI_PX(height)) {
+        cui_canvas_result cr = cui_canvas_ex(ui, "remote-picture", CUI_PX(width), CUI_PX(height), paint_pic, &pp, sizeof pp, &(cui_canvas_opts){ .no_input = !t });
+        area = cr.rect;
         over = cr.hovered || cr.pressed;
+        if (!t && !v->dim) cui_skeleton(ui, CUI_PX(width), height);   /* (no picture yet: a placeholder, never a blank frame; not live: the page's card says it) */
     }
+    area_tell(ui, v, area);
+    if (!t) return;
+    if (area.w > 0) r = pic_rect(ui, area, v->w, v->h, v->fit, &v->own_px, &v->drawn_w);
     v->last_rect = r;
     if (yr_remote_view_typing(v)) {   /* (the input method's window, and what it composes: at the last click, where the caret most likely is) */
         cui_set_text_input_rect(ui, (cui_rect){ v->ime_x, v->ime_y, 1, PRE_SIZE + 6 });

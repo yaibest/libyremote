@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <initguid.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxgi1_2.h>
 #include <d3d10.h>
 #include <mfapi.h>
@@ -246,7 +247,34 @@ typedef struct {
     int w, h;
 } vproc;
 
-static bool vproc_open(vproc *p, int w, int h, int ow, int oh) {
+/* What the numbers mean, said for both sides of a video processor: BT.709's matrix, YUV 16-235, RGB 0-255. Left unsaid, each
+ * driver chooses: Intel's makes 16-235 to 0-255 as it should, NVIDIA's left white at 235 and black at 16, the whole picture under
+ * a grey veil (a 5060 Ti, 2026-12-31). Nor may it smooth or sharpen by itself: this is text. Two ways to say it, Windows 10's and
+ * the first one; which of them this driver listens to is tried once (vp_way) */
+enum { VP_SPACE1, VP_SPACE0, VP_UNSAID, VP_WAYS };
+
+static void vp_colours(ID3D11VideoContext *x, ID3D11VideoProcessor *vp, bool yuv_in, bool yuv_out, int way) {
+    ID3D11VideoContext_VideoProcessorSetStreamAutoProcessingMode(x, vp, 0, FALSE);
+    if (way == VP_UNSAID) return;
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE in, out;
+    memset(&in, 0, sizeof in);
+    memset(&out, 0, sizeof out);
+    in.YCbCr_Matrix = out.YCbCr_Matrix = 1;   /* (BT.709; RGB_Range 0 is 0-255) */
+    in.Nominal_Range = yuv_in ? D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235 : D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+    out.Nominal_Range = yuv_out ? D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235 : D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+    ID3D11VideoContext_VideoProcessorSetStreamColorSpace(x, vp, 0, &in);
+    ID3D11VideoContext_VideoProcessorSetOutputColorSpace(x, vp, &out);
+    ID3D11VideoContext1 *x1 = NULL;
+    if (way != VP_SPACE1 || FAILED(ID3D11VideoContext_QueryInterface(x, &IID_ID3D11VideoContext1, (void **)&x1))) return;
+    ID3D11VideoContext1_VideoProcessorSetStreamColorSpace1(x1, vp, 0, yuv_in ? DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+    ID3D11VideoContext1_VideoProcessorSetOutputColorSpace1(x1, vp, yuv_out ? DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+    ID3D11VideoContext1_Release(x1);
+}
+
+static int vp_way(bool decode);
+
+/* way: VP_*, or -1 for the one that works here */
+static bool vproc_open_way(vproc *p, int w, int h, int ow, int oh, bool yuv_in, bool yuv_out, int way) {
     memset(p, 0, sizeof *p);
     if (FAILED(ID3D11Device_QueryInterface(g_dev, &IID_ID3D11VideoDevice, (void **)&p->vdev))) return false;
     if (FAILED(ID3D11DeviceContext_QueryInterface(g_ctx, &IID_ID3D11VideoContext, (void **)&p->vctx))) return false;
@@ -260,9 +288,14 @@ static bool vproc_open(vproc *p, int w, int h, int ow, int oh) {
     cd.Usage = D3D11_VIDEO_USAGE_OPTIMAL_SPEED;
     if (FAILED(ID3D11VideoDevice_CreateVideoProcessorEnumerator(p->vdev, &cd, &p->en))) return false;
     if (FAILED(ID3D11VideoDevice_CreateVideoProcessor(p->vdev, p->en, 0, &p->vp))) return false;
+    vp_colours(p->vctx, p->vp, yuv_in, yuv_out, way >= 0 ? way : vp_way(yuv_in));
     p->w = w;
     p->h = h;
     return true;
+}
+
+static bool vproc_open(vproc *p, int w, int h, int ow, int oh, bool yuv_out) {
+    return vproc_open_way(p, w, h, ow, oh, false, yuv_out, yuv_out ? -1 : VP_SPACE1);
 }
 
 static void vproc_close(vproc *p) {
@@ -313,6 +346,88 @@ static ID3D11Texture2D *nv12_texture(int w, int h) {
         if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &d, NULL, &t))) return NULL;
     }
     return t;
+}
+
+/* four known colours (white, black, an editor's background, red) in bands through a processor, and read back: how far the worst
+ * of them is off, of 255; -1 when it could not be tried. says: what they came out as, for the log */
+#define TRY_PX 64
+static int vp_try(bool decode, int way, char *says, size_t cap) {
+    static const uint8_t rgb[4][3] = { { 255, 255, 255 }, { 0, 0, 0 }, { 40, 44, 52 }, { 255, 0, 0 } };
+    static const uint8_t yuv[4][3] = { { 235, 128, 128 }, { 16, 128, 128 }, { 54, 132, 126 }, { 63, 102, 240 } };
+    uint8_t nv[TRY_PX * TRY_PX * 3 / 2], bg[TRY_PX * TRY_PX * 4];
+    for (int y = 0; y < TRY_PX; y++)
+        for (int x = 0; x < TRY_PX; x++) {
+            int b = x * 4 / TRY_PX;
+            nv[y * TRY_PX + x] = yuv[b][0];
+            if (y < TRY_PX / 2) nv[(TRY_PX + y) * TRY_PX + x] = yuv[b][1 + (x & 1)];
+            uint8_t *q = bg + (y * TRY_PX + x) * 4;
+            q[0] = rgb[b][2]; q[1] = rgb[b][1]; q[2] = rgb[b][0]; q[3] = 255;
+        }
+    int off = -1;
+    vproc p;
+    ID3D11Texture2D *in = NULL, *out = NULL, *stage = NULL;
+    bool ok = vproc_open_way(&p, TRY_PX, TRY_PX, TRY_PX, TRY_PX, decode, !decode, way);
+    if (ok) {
+        in = decode ? nv12_texture(TRY_PX, TRY_PX) : bgra_texture(TRY_PX, TRY_PX, bg, TRY_PX * 4);
+        out = decode ? bgra_texture(TRY_PX, TRY_PX, NULL, 0) : nv12_texture(TRY_PX, TRY_PX);
+        ok = in && out;
+    }
+    if (ok) {
+        if (decode) ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)in, 0, NULL, nv, TRY_PX, 0);
+        D3D11_TEXTURE2D_DESC d;
+        ID3D11Texture2D_GetDesc(out, &d);
+        d.Usage = D3D11_USAGE_STAGING;
+        d.BindFlags = 0;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ok = SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &d, NULL, &stage)) && vproc_blt(&p, in, out);
+    }
+    D3D11_MAPPED_SUBRESOURCE ms;
+    if (ok) {
+        ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)stage, (ID3D11Resource *)out);
+        ok = SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)stage, 0, D3D11_MAP_READ, 0, &ms));
+    }
+    if (ok) {
+        int got[4][3];
+        off = 0;
+        for (int b = 0; b < 4; b++) {
+            int x = b * TRY_PX / 4 + TRY_PX / 8, y = TRY_PX / 2;
+            const uint8_t *m = ms.pData, *q = m + (size_t)y * ms.RowPitch + (size_t)x * (decode ? 4 : 1);
+            const uint8_t *c = m + (size_t)(TRY_PX + y / 2) * ms.RowPitch + (size_t)(x & ~1);
+            for (int k = 0; k < 3; k++) {
+                got[b][k] = decode ? q[2 - k] : k ? c[k - 1] : q[0];
+                int e = abs(got[b][k] - (decode ? rgb : yuv)[b][k]);
+                if (e > off) off = e;
+            }
+        }
+        ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)stage, 0);
+        yb_snprintf(says, cap, "white %d %d %d, black %d %d %d, 40 44 52 as %d %d %d, red %d %d %d", got[0][0], got[0][1], got[0][2], got[1][0],
+                    got[1][1], got[1][2], got[2][0], got[2][1], got[2][2], got[3][0], got[3][1], got[3][2]);
+    }
+    if (stage) ID3D11Texture2D_Release(stage);
+    if (in) ID3D11Texture2D_Release(in);
+    if (out) ID3D11Texture2D_Release(out);
+    vproc_close(&p);
+    return off;
+}
+
+/* the way to say the colours that this computer's driver listens to, found out at the first use (a few ms) and logged: what a
+ * viewer with wrong colours is asked for. None right: the least wrong. Under the device's lock */
+#define TRY_OFF 6   /* (of 255: rounding, twice) */
+static int vp_way(bool decode) {
+    static int known[2] = { -1, -1 };
+    if (known[decode] >= 0) return known[decode];
+    static const char *names[VP_WAYS] = { "as Windows 10's colour spaces", "as the first colour spaces", "unsaid" };
+    int best = VP_SPACE1, best_off = 256;
+    char says[200] = "", line[320];
+    for (int w = 0; w < VP_WAYS; w++) {
+        int off = vp_try(decode, w, says, sizeof says);
+        if (off < 0) yb_snprintf(line, sizeof line, "colours, %s, %s: not tried", decode ? "NV12 to BGRA" : "BGRA to NV12", names[w]);
+        else yb_snprintf(line, sizeof line, "colours, %s, %s: %d off (%s)", decode ? "NV12 to BGRA" : "BGRA to NV12", names[w], off, says);
+        fprintf(stderr, "mf: %s\n", line);
+        if (off >= 0 && off < best_off) { best = w; best_off = off; }
+        if (off >= 0 && off <= TRY_OFF) break;
+    }
+    return known[decode] = best;
 }
 
 /* ---- Annex B <-> AVCC ---- */
@@ -465,6 +580,15 @@ static IMFMediaType *video_type(const GUID *sub, int w, int h, int fps, uint32_t
     return t;
 }
 
+/* what the numbers mean, for an encoder that writes it into its stream: as video_vt.m's */
+static void type_colours(IMFMediaType *t) {
+    if (!t) return;
+    IMFMediaType_SetUINT32(t, &MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+    IMFMediaType_SetUINT32(t, &MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_sRGB);
+    IMFMediaType_SetUINT32(t, &MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+    IMFMediaType_SetUINT32(t, &MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+}
+
 /* Intel's encoder, at a constant rate, keeps the one it started with: from BEGIN_STREAMING on IsModifiable and SetValue say
  * S_FALSE and nothing changes, so until 2026-12-25 a Windows host sent at the rate its encoder was opened for, whatever the
  * path. At a variable one it takes another in the stream; as long as none comes its frames are the same to the byte. One
@@ -514,6 +638,8 @@ static yr_venc *enc_open(const yr_venc_cfg *c, bool steady, yr_venc_fn fn, void 
     UINT32 profile = hevc ? eAVEncH265VProfile_Main_420_8 : eAVEncH264VProfile_High;
     IMFMediaType *ot = video_type(hevc ? &MFVideoFormat_HEVC : &MFVideoFormat_H264, c->w, c->h, c->fps, start, profile);
     IMFMediaType *it = video_type(&MFVideoFormat_NV12, c->w, c->h, c->fps, 0, 0);
+    type_colours(ot);
+    type_colours(it);
     hr = ot ? IMFTransform_SetOutputType(e->mft, e->out_id, ot, 0) : E_FAIL;
     if (SUCCEEDED(hr)) hr = it ? IMFTransform_SetInputType(e->mft, e->in_id, it, 0) : E_FAIL;
     if (ot) IMFMediaType_Release(ot);
@@ -555,11 +681,11 @@ static yr_venc *enc_open(const yr_venc_cfg *c, bool steady, yr_venc_fn fn, void 
     if (!e->vbr && !enc_rate_moves(e)) mf_log("the encoder keeps the rate it was opened for");
     IMFTransform_ProcessMessage(e->mft, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
     yr_win_lock();
-    bool vp = vproc_open(&e->vp, c->w, c->h, c->w, c->h);
+    bool vp = vproc_open(&e->vp, c->w, c->h, c->w, c->h, true);
     for (int i = 0; i < 4 && vp; i++) vp = (e->nv12[i] = nv12_texture(c->w, c->h)) != NULL;
     if (vp && e->scene_on) {
         /* Reuse both textures. Only the small BGRA surface ever crosses to the CPU. */
-        if (vproc_open(&e->thumb, c->w, c->h, YR_SCENE_W, YR_SCENE_H))
+        if (vproc_open(&e->thumb, c->w, c->h, YR_SCENE_W, YR_SCENE_H, false))
             e->thumb_tex = bgra_texture(YR_SCENE_W, YR_SCENE_H, NULL, 0);
         if (e->thumb_tex) {
             D3D11_TEXTURE2D_DESC d;
@@ -1005,6 +1131,7 @@ static bool dec_gpu_ready(yr_vdec *d) {
         RECT src = { 0, 0, d->w, d->h };
         ID3D11VideoContext_VideoProcessorSetStreamSourceRect(d->vctx, d->vp, 0, TRUE, &src);
         ID3D11VideoContext_VideoProcessorSetStreamFrameFormat(d->vctx, d->vp, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+        vp_colours(d->vctx, d->vp, true, false, vp_way(true));
         d->vp_aw = d->aw;
         d->vp_ah = d->ah;
         d->vp_w = d->w;

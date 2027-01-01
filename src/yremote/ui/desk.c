@@ -299,6 +299,8 @@ void yr_desk_init(yr_desk *d, const yr_desk_host *h) {
 }
 
 void yr_desk_free(yr_desk *d) {
+    if (d->low && d->host.app) cui_app_set_low_latency(d->host.app, false);
+    d->low = false;
     for (int i = 0; i < YR_DESK_CONNS; i++) yr_desk_close(d, i);
     yr_local_fs_close(d->local);
     d->local = NULL;
@@ -759,7 +761,56 @@ int yr_desk_ports_of(const yr_desk *d, int slot) {
     return -1;
 }
 
+static int by_ms(const void *a, const void *b) {
+    float x = *(const float *)a, y = *(const float *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* how long a picture takes from decoded to handed to the screen: a frame built here is presented by the next cui_app_frame,
+ * so the one of the last frame is known now. YREMOTE_PRESENT_LOG: on stderr too, every 2 s */
+static void present_measure(yr_desk *d) {
+    yr_present *p = &d->present;
+    double at = cui_app_last_present(d->host.app);   /* (the clock of yr_now_us) */
+    if (p->dec && at * 1e6 > (double)p->take) {
+        int i = p->n++ % YR_PRESENT_N;
+        p->ms[i] = (float)((at * 1e6 - (double)p->dec) / 1000);
+        p->take_ms[i] = (float)((double)(p->take - p->dec) / 1000);
+    }
+    p->dec = 0;
+    if (d->front < 0 || !d->conns[d->front].used) { p->n = 0; p->p50 = p->p95 = 0; return; }
+    if (p->slot != d->front) { p->slot = d->front; p->n = 0; p->p50 = p->p95 = 0; }
+    yr_remote_view *v = &d->conns[d->front].view;
+    if (v->drawn_dec_us) { p->dec = v->drawn_dec_us; p->take = v->drawn_take_us; v->drawn_dec_us = 0; }
+    static int log = -1;
+    if (log < 0) log = getenv("YREMOTE_PRESENT_LOG") != NULL;
+    if (p->n < 8 || at - p->at < (log ? 2 : 1)) return;
+    p->at = at;
+    int n = p->n < YR_PRESENT_N ? p->n : YR_PRESENT_N;
+    float t[YR_PRESENT_N];
+    memcpy(t, p->ms, sizeof t[0] * (size_t)n);
+    qsort(t, (size_t)n, sizeof t[0], by_ms);
+    p->p50 = t[n / 2];
+    p->p95 = t[n * 95 / 100];
+    if (!log) return;
+    memcpy(t, p->take_ms, sizeof t[0] * (size_t)n);
+    qsort(t, (size_t)n, sizeof t[0], by_ms);
+    fprintf(stderr, "yremote: decoded -> presented p50 %.1f p95 %.1f ms; decoded -> taken p50 %.1f p95 %.1f (the last %d)\n", p->p50, p->p95,
+            t[n / 2], t[n * 95 / 100], n);
+}
+
+/* while a live picture is on the page its frames go out as soon as they are drawn: with vsync on, decoded to handed over took 27 ms
+ * instead of 1 (102windev, plans/09 S1). Here and not in the program: ycode did not know of it (docs/plans/16 A4). Off again with
+ * another page in front. YREMOTE_VSYNC: left as it was, to compare */
+static void present_follow(yr_desk *d) {
+    bool low = d->pic_on && !getenv("YREMOTE_VSYNC");
+    d->pic_on = false;
+    if (low == d->low) return;
+    cui_app_set_low_latency(d->host.app, low);
+    d->low = low;
+}
+
 void yr_desk_frame(cui_ctx *ui, yr_desk *d) {
+    if (d->host.app) { present_measure(d); present_follow(d); }
     for (int i = 0; i < YR_DESK_CONNS; i++) if (d->conns[i].used && d->conns[i].closing) yr_desk_close(d, i);   /* (after the frame that drew it) */
 #ifdef YR_HAVE_TERM
     for (int i = 0; i < YR_DESK_CONNS; i++) if (d->terms[i]) yr_term_tabs_frame(d->terms[i]);

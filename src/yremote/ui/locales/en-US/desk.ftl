@@ -82,6 +82,7 @@ d-picture = Picture
 d-codec = Codec
 d-quality = Quality
 d-decode = Decoding
+d-present = Decoded to screen
 d-input = Input delay
 d-loss = Lost / skipped
 d-total = Capture to screen

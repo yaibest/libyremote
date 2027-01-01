@@ -20,6 +20,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Pictures inside the encoder at once. VideoToolbox takes in as many as it is given, and where it cannot keep up (3298 x 1854 in
+ * motion: 50 a second of 60, an M4) each new one waited behind five others: captured -> decoded 98 ms. With two inside 43 ms, and as
+ * many a second (one inside: 38, but 42 a second). One that finds no room waits outside, the newest only, and goes in once there has
+ * been room for WAIT_MS with no newer one: given at once it would be the older one that is sent (55 ms), and never given the last
+ * picture of a motion would be missing (docs/plans/16 B1) */
+#define INSIDE_MAX 2
+#define WAIT_MS 10
 #define ENC_RING 64     /* frames in the encoder, by sequence: their capture time, input and mode */
 #define ACKS_MAX 16     /* tokens acknowledged since the last frame: more than that, the oldest go (a later one does) */
 #define QP_NONE 51      /* the coarsest there is: no cap (policy.h YR_QP_NONE) */
@@ -34,7 +41,16 @@ struct yr_venc {
     int min_qp, top_qp;                          /* the floor asked for, 0 none; the cap the session has (top_qp) */
     uint32_t seq;
     struct { uint64_t t_capture; uint32_t input_seq; int mode; } ring[ENC_RING];
-    pthread_mutex_t lock;                        /* acks: from any thread to the next encode */
+    pthread_mutex_t sub;                         /* one call into the session at a time: the waiting picture goes in on q (taken with no other lock) */
+    void *q;                                     /* a dispatch queue: the waiting one goes in on it */
+    pthread_mutex_t lock;                        /* acks: from any thread to the next encode; and the next lines */
+    int refs;                                    /* the caller's, and the timer's (later): who leaves last frees it */
+    bool later;                                  /* a look at wait is on its way (WAIT_MS) */
+    int inside;                                  /* given to the session and not come out (or given up) yet */
+    CVPixelBufferRef wait;                       /* the newest, INSIDE_MAX being inside (retained); NULL none */
+    uint64_t wait_t;
+    uint32_t wait_input;
+    int wait_mode;
     uint32_t acks[ACKS_MAX];
     int nacks;
     uint8_t *buf, *pbuf;
@@ -68,8 +84,11 @@ static size_t params_of(CMFormatDescriptionRef fd, bool hevc, uint8_t *out, size
     return at;
 }
 
+static void one_out(yr_venc *e);
+
 static void enc_cb(void *ref, void *src, OSStatus st, VTEncodeInfoFlags flags, CMSampleBufferRef sb) {
     yr_venc *e = ref;
+    one_out(e);   /* (first: the encoder goes on while this one is sent) */
     if (st != noErr || !sb || (flags & kVTEncodeInfo_FrameDropped)) return;
     uint32_t seq = (uint32_t)(uintptr_t)src;
     yr_venc_out o;
@@ -192,7 +211,10 @@ yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, s
     e->fn = fn;
     e->u = u;
     e->pbuf = yb_malloc(1024);
+    e->refs = 1;
     pthread_mutex_init(&e->lock, NULL);
+    pthread_mutex_init(&e->sub, NULL);
+    e->q = (__bridge_retained void *)dispatch_queue_create("yremote.encode", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     @autoreleasepool {
         NSDictionary *spec = @{ (id)kVTVideoEncoderSpecification_EnableLowLatencyRateControl : @YES,
                                 (id)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder : @YES };
@@ -204,8 +226,8 @@ yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, s
                                                  (__bridge CFDictionaryRef)attrs, NULL, enc_cb, e, &e->s);
         if (st != noErr) {
             yb_snprintf(err, errcap, "VTCompressionSessionCreate: %d", (int)st);
-            free(e->pbuf);
-            free(e);
+            e->s = NULL;
+            yr_venc_close(e);
             return NULL;
         }
         VTSessionSetProperty(e->s, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
@@ -214,6 +236,12 @@ yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, s
                              c->codec == YR_CODEC_HEVC ? (c->chroma == YR_CHROMA_444 ? HEVC_MAIN444
                                                                                      : kVTProfileLevel_HEVC_Main_AutoLevel)
                                                        : kVTProfileLevel_H264_High_AutoLevel);   /* (low latency: High only) */
+        /* what the numbers in the stream mean, said in it: BT.709's matrix, 16-235 (the encoder's own way), the pictures sRGB.
+         * The transfer function must be the pictures' (capture_sck.m): told BT.709's, the encoder converts to it, and everything
+         * between black and white is darker by up to 12 (test_video_colour) */
+        VTSessionSetProperty(e->s, kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
+        VTSessionSetProperty(e->s, kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_sRGB);
+        VTSessionSetProperty(e->s, kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2);
         set_num(e->s, kVTCompressionPropertyKey_ExpectedFrameRate, c->fps);
         if (getenv("YREMOTE_VT_SPEED"))   /* (the lab: speed over quality, macOS 13+) */
             VTSessionSetProperty(e->s, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue);
@@ -230,6 +258,7 @@ yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, s
 bool yr_venc_has_ltr(const yr_venc *e) { return e->ltr; }
 
 void yr_venc_rate(yr_venc *e, uint32_t kbps, uint32_t frame_cap, uint16_t fps) {
+    pthread_mutex_lock(&e->sub);
     set_num(e->s, kVTCompressionPropertyKey_AverageBitRate, (double)kbps * 1000);
     if (frame_cap && fps) {
         /* DataRateLimits: at most frame_cap bytes in one frame's time */
@@ -241,6 +270,7 @@ void yr_venc_rate(yr_venc *e, uint32_t kbps, uint32_t frame_cap, uint16_t fps) {
     e->cfg.kbps = kbps;
     e->cfg.frame_cap = frame_cap;
     e->cfg.fps = fps;
+    pthread_mutex_unlock(&e->sub);
 }
 
 /* the session's cap: the one asked for, or the floor where that is coarser (never one under the other in between) */
@@ -252,14 +282,16 @@ static bool top_qp(yr_venc *e, int top) {
 }
 
 bool yr_venc_max_qp(yr_venc *e, int max_qp) {   /* (taken in the session, no key frame: docs/lab.md, 2026-12-23) */
-    if (!top_qp(e, max_qp < e->min_qp ? e->min_qp : max_qp)) return false;
-    e->cfg.max_qp = max_qp;
-    return true;
+    pthread_mutex_lock(&e->sub);
+    bool ok = top_qp(e, max_qp < e->min_qp ? e->min_qp : max_qp);
+    if (ok) e->cfg.max_qp = max_qp;
+    pthread_mutex_unlock(&e->sub);
+    return ok;
 }
 
 bool yr_venc_rate_anew(const yr_venc *e) { (void)e; return false; }
 
-bool yr_venc_min_qp(yr_venc *e, int min_qp) {   /* (as the cap, in low-latency mode too, H.264 and HEVC: docs/lab.md, 2026-12-24) */
+static bool low_qp(yr_venc *e, int min_qp) {   /* (as the cap, in low-latency mode too, H.264 and HEVC: docs/lab.md, 2026-12-24) */
     if (@available(macOS 13.0, *)) {
         int cap = e->cfg.max_qp > 0 ? e->cfg.max_qp : QP_NONE;
         if (min_qp > e->top_qp && !top_qp(e, min_qp)) return false;
@@ -272,6 +304,13 @@ bool yr_venc_min_qp(yr_venc *e, int min_qp) {   /* (as the cap, in low-latency m
     return false;
 }
 
+bool yr_venc_min_qp(yr_venc *e, int min_qp) {
+    pthread_mutex_lock(&e->sub);
+    bool ok = low_qp(e, min_qp);
+    pthread_mutex_unlock(&e->sub);
+    return ok;
+}
+
 bool yr_venc_drops(void) { return true; }
 
 void yr_venc_ack(yr_venc *e, uint32_t token) {
@@ -281,7 +320,8 @@ void yr_venc_ack(yr_venc *e, uint32_t token) {
     pthread_mutex_unlock(&e->lock);
 }
 
-int yr_venc_encode(yr_venc *e, void *image, uint64_t t_capture, uint32_t input_seq, int mode) {
+static int give(yr_venc *e, CVPixelBufferRef image, uint64_t t_capture, uint32_t input_seq, int mode) {
+    pthread_mutex_lock(&e->sub);
     uint32_t seq = ++e->seq;
     e->ring[seq % ENC_RING].t_capture = t_capture;
     e->ring[seq % ENC_RING].input_seq = input_seq;
@@ -303,23 +343,110 @@ int yr_venc_encode(yr_venc *e, void *image, uint64_t t_capture, uint32_t input_s
             pthread_mutex_unlock(&e->lock);
         }
         CMTime pts = CMTimeMake((int64_t)t_capture, 1000000);
-        st = VTCompressionSessionEncodeFrame(e->s, (CVPixelBufferRef)image, pts, kCMTimeInvalid,
+        st = VTCompressionSessionEncodeFrame(e->s, image, pts, kCMTimeInvalid,
                                              props.count ? (__bridge CFDictionaryRef)props : NULL, (void *)(uintptr_t)seq, NULL);
     }
-    return st == noErr ? 0 : -1;
+    pthread_mutex_unlock(&e->sub);
+    if (st == noErr) return 0;
+    one_out(e);   /* (no callback comes for it) */
+    return -1;
 }
 
-void yr_venc_flush(yr_venc *e) { VTCompressionSessionCompleteFrames(e->s, kCMTimeInvalid); }
+/* the waiting one, when there is room for it */
+static void give_waiting(yr_venc *e) {
+    pthread_mutex_lock(&e->lock);
+    CVPixelBufferRef p = e->inside < INSIDE_MAX ? e->wait : NULL;
+    uint64_t t = e->wait_t;
+    uint32_t input = e->wait_input;
+    int mode = e->wait_mode;
+    if (p) { e->wait = NULL; e->inside++; }
+    pthread_mutex_unlock(&e->lock);
+    if (!p) return;
+    give(e, p, t, input, mode);
+    CVPixelBufferRelease(p);
+}
 
-void yr_venc_close(yr_venc *e) {
-    if (!e) return;
-    VTCompressionSessionCompleteFrames(e->s, kCMTimeInvalid);
-    VTCompressionSessionInvalidate(e->s);
-    CFRelease(e->s);
+static void leave(yr_venc *e) {
+    pthread_mutex_lock(&e->lock);
+    bool last = --e->refs == 0;
+    pthread_mutex_unlock(&e->lock);
+    if (!last) return;
+    dispatch_queue_t q = (__bridge_transfer dispatch_queue_t)e->q;
+    (void)q;   /* (let go here) */
+    pthread_mutex_destroy(&e->sub);
     pthread_mutex_destroy(&e->lock);
     free(e->buf);
     free(e->pbuf);
     free(e);
+}
+
+static void later(void *ref) {
+    yr_venc *e = ref;
+    pthread_mutex_lock(&e->lock);
+    e->later = false;
+    pthread_mutex_unlock(&e->lock);
+    give_waiting(e);
+    leave(e);
+}
+
+/* one came out, or was given up: there is room */
+static void one_out(yr_venc *e) {
+    pthread_mutex_lock(&e->lock);
+    e->inside--;
+    bool look = e->wait && !e->later;
+    if (look) { e->later = true; e->refs++; }
+    pthread_mutex_unlock(&e->lock);
+    if (look) dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, WAIT_MS * (int64_t)NSEC_PER_MSEC), (__bridge dispatch_queue_t)e->q, e, later);
+}
+
+static int mode_rank(int mode) { return mode == YR_ENC_KEY ? 2 : mode == YR_ENC_REF_LTR ? 1 : 0; }
+
+int yr_venc_encode(yr_venc *e, void *image, uint64_t t_capture, uint32_t input_seq, int mode) {
+    pthread_mutex_lock(&e->lock);
+    bool instead = e->wait != NULL, room = e->inside < INSIDE_MAX;
+    if (instead) {   /* (the one that waited is left out; was it to be a key frame, this one is) */
+        CVPixelBufferRelease(e->wait);
+        e->wait = NULL;
+        if (mode_rank(e->wait_mode) > mode_rank(mode)) mode = e->wait_mode;
+    }
+    if (room) e->inside++;
+    else {
+        e->wait = CVPixelBufferRetain((CVPixelBufferRef)image);
+        e->wait_t = t_capture;
+        e->wait_input = input_seq;
+        e->wait_mode = mode;
+    }
+    pthread_mutex_unlock(&e->lock);
+    if (room && give(e, (CVPixelBufferRef)image, t_capture, input_seq, mode)) return -1;
+    return instead;
+}
+
+/* until none is inside or waiting (a few rounds do; never for ever: a session may lose one and say nothing) */
+void yr_venc_flush(yr_venc *e) {
+    for (int i = 0; i < 4; i++) {
+        VTCompressionSessionCompleteFrames(e->s, kCMTimeInvalid);
+        give_waiting(e);
+        pthread_mutex_lock(&e->lock);
+        bool idle = !e->inside && !e->wait;
+        pthread_mutex_unlock(&e->lock);
+        if (idle) return;
+    }
+}
+
+void yr_venc_close(yr_venc *e) {
+    if (!e) return;
+    pthread_mutex_lock(&e->lock);
+    if (e->wait) CVPixelBufferRelease(e->wait);   /* (nobody waits for it any more; the timer finds none) */
+    e->wait = NULL;
+    pthread_mutex_unlock(&e->lock);
+    if (e->s) {
+        dispatch_sync((__bridge dispatch_queue_t)e->q, ^{});   /* (one on its way in; none comes after it) */
+        VTCompressionSessionCompleteFrames(e->s, kCMTimeInvalid);
+        VTCompressionSessionInvalidate(e->s);
+        CFRelease(e->s);
+        e->s = NULL;
+    }
+    leave(e);
 }
 
 /* ---- decoder ---- */

@@ -3,7 +3,7 @@
 # shared libraries from YREMOTE_DEPS_DIR (default: the folder around it, a program's third_party/; checked out alone,
 # they are fetched first: tools/fetch-deps.sh). The program's end-to-end checks (YRemote's tools/lab/*-check.sh) are the
 # program's.
-# Usage: tests/run.sh [arguments of yremote_unit]    (-video_codec -video_rate -video_floor: no hardware encoder here)
+# Usage: tests/run.sh [arguments of yremote_unit]    (-video_codec -video_rate -video_floor -video_colour -video_crowd: no hardware encoder here)
 #   JOBS (8)
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

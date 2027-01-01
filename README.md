@@ -44,7 +44,7 @@ The other headers are the library's own and may change.
 
 ```
 tests/run.sh               the dependencies, a build, the layering check, unit tests (ASan/UBSan), fuzz seeds
-tests/run.sh -video_codec -video_rate -video_floor     the same without a hardware encoder
+tests/run.sh -video_codec -video_rate -video_floor -video_colour -video_crowd     the same without a hardware encoder
 tools/fuzz.sh 60 fuzz_msg  fuzz one target for 60 s (needs a clang with libFuzzer)
 ```
 

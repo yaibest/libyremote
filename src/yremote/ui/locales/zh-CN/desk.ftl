@@ -81,6 +81,7 @@ d-picture = 画面
 d-codec = 编码
 d-quality = 画质
 d-decode = 解码
+d-present = 解码到上屏
 d-input = 输入延迟
 d-loss = 丢失 / 跳过
 d-total = 截屏到解码

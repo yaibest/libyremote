@@ -68,6 +68,7 @@ enum {
     YRD_d_loss,
     YRD_d_path,
     YRD_d_picture,
+    YRD_d_present,
     YRD_d_quality,
     YRD_d_rate,
     YRD_d_rtt,

@@ -64,6 +64,8 @@ typedef struct {
     double lock_t;            /* Caps Lock or Num Lock pressed then: this keyboard's state read again a while after it */
     float ime_x, ime_y;       /* (keymap->text) the last click: where the input method's window goes */
     uint8_t host_os;          /* proto/caps.h's YR_OS_*, from the welcome (the key mapping's "auto") */
+    bool own_px;              /* one pixel of the picture is one of this screen's, nothing stretched (viewer/place.h) */
+    int drawn_w;              /* how wide it was drawn, in this screen's pixels */
     cui_rect last_rect;       /* where the picture was drawn last frame (window coordinates; w 0 none) */
     int last_display;         /* the last move sent: the display shown then, and where on it */
     uint16_t last_x, last_y;

@@ -139,6 +139,19 @@ void test_policy_fit(void) {
     yr_fit g = { 0 };
     for (int i = 0; i < 80; i++) CHECK(!yr_fit_tick(&g, full, 300, false, t += s / 4));
     CHECK(!yr_fit_tick(&g, full, 0, true, t += s / 4));                                       /* not known */
+    /* from a relay to a path of its own: as asked at once, and the first ten seconds there say nothing; one as thin as the relay
+     * was makes them smaller then as on any */
+    yr_fit r = { 0 };
+    for (int i = 0; i < 40 && !r.px; i++) yr_fit_tick(&r, full, 1127, true, t += s / 4);
+    CHECK(r.px && r.px < full);
+    yr_fit_anew(&r, t);
+    CHECK_EQ(r.px, 0);
+    for (int i = 0; i < 39; i++) CHECK(!yr_fit_tick(&r, full, 1260, true, t += s / 4));
+    for (int i = 0; i < 40; i++) CHECK(!yr_fit_tick(&r, full, 20000, true, t += s / 4));
+    yr_fit_anew(&r, t);
+    int ticks = 0;
+    while (ticks < 100 && !yr_fit_tick(&r, full, 1127, true, t += s / 4)) ticks++;
+    CHECK(ticks >= 59 && ticks <= 62 && r.px && r.px < full);
     /* a very poor path: not under YR_FIT_MIN_PX, and a small window left alone */
     yr_fit m = { 0 };
     bool moved = false;

@@ -286,7 +286,7 @@ static cui_canvas_result chip(cui_ctx *ui, const char *id, const char *text, int
 
 /* ---- the connection's details: the status chip's hover card, and the picture's corner (D->stats_corner) ---- */
 
-#define DETAIL_ROWS 11
+#define DETAIL_ROWS 12
 typedef struct { char k[40], v[72]; } detail_row;
 
 /* the rows for a connection (labels in the interface's words): their count */
@@ -297,13 +297,17 @@ static int details(const yr_desk_conn *c, const yr_viewer_stats *st, detail_row 
     ROW(YRD_d_rtt, "%d ms", st->rtt_ms > 0 ? st->rtt_ms : 0);
     ROW(YRD_d_fps, "%.0f fps", c->fps);
     ROW(YRD_d_rate, "%.2f Mbit/s", c->mbps);
-    if (c->view.w && c->view.h) ROW(YRD_d_picture, "%d × %d", c->view.w, c->view.h);
+    if (c->view.w && c->view.h) {   /* (1:1: one pixel of it is one here; else how much it is stretched, which softens text) */
+        if (c->view.own_px) ROW(YRD_d_picture, "%d × %d · 1:1", c->view.w, c->view.h);
+        else ROW(YRD_d_picture, "%d × %d · %.1f %%", c->view.w, c->view.h, 100.0 * c->view.drawn_w / c->view.w);
+    }
     ROW(YRD_d_codec, "%s%s", c->codec == YR_CODEC_HEVC ? "HEVC" : c->codec == YR_CODEC_H264 ? "H.264" : "VP9",
         c->chroma == YR_CHROMA_444 ? " 4:4:4" : " 4:2:0");
     static const int qn[3] = { YRD_q_smooth, YRD_q_sharp, YRD_q_original };
     int q = c->v ? yr_viewer_mode_get(c->v) : 1;
     ROW(YRD_d_quality, "%s", YRD_S(qn[q >= 0 && q <= 2 ? q : 1]));
     ROW(YRD_d_decode, "%.1f ms", st->decode_p50);
+    if (D->present.p50 > 0) ROW(YRD_d_present, "%.1f ms (%.0f ms p95)", D->present.p50, D->present.p95);
     if (st->inputs_seen) ROW(YRD_d_input, "%.0f ms (%.0f ms max)", st->input_p50, st->input_max);
     ROW(YRD_d_loss, "%llu / %llu", (unsigned long long)st->losses_told, (unsigned long long)st->skipped);
     double tot = c->view.last_total_ms;   /* (capture -> decoded holds only on one clock, this computer's own) */
@@ -1327,7 +1331,10 @@ void yr_desk_page(cui_ctx *ui, yr_desk *d, float w, float h, bool immersive) {
                 demo_paint dp = { D, D->front };
                 cui_canvas(ui, "demo-pic", CUI_FILL, CUI_FILL, paint_demo, &dp, sizeof dp);
             }
-        } else yr_remote_view_build(ui, &c->view, w, sh);
+        } else {
+            yr_remote_view_build(ui, &c->view, w, sh);
+            D->pic_on = c->state == YR_VS_LIVE && c->view.shown;
+        }
         if (tool) cui_box_end(ui);
         if (D->stats_corner && c->page == YR_DTAB_PIC && c->state == YR_VS_LIVE && c->view.last_rect.w > 0) {
             corner_paint cp;

@@ -47,7 +47,8 @@ int yr_venc_caps(yr_codec_cap *out, int max);
 yr_venc *yr_venc_open(const yr_venc_cfg *c, yr_venc_fn fn, void *u, char *err, size_t errcap);
 bool yr_venc_has_ltr(const yr_venc *e);
 /* encodes one image. mode: YR_ENC_NORMAL, YR_ENC_KEY, YR_ENC_REF_LTR (a refresh from an acknowledged reference).
- * 0, or -1 when the encoder refused the frame */
+ * 0; 1: it took the place of one given before that had not been begun, and that one never comes out; or -1 when the encoder
+ * refused the frame */
 int yr_venc_encode(yr_venc *e, void *image, uint64_t t_capture, uint32_t input_seq, int mode);
 void yr_venc_ack(yr_venc *e, uint32_t token);   /* the viewer has this LTR: may be referenced (any thread) */
 #define YR_SCENE_W 64

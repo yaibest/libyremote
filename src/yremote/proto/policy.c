@@ -120,7 +120,13 @@ void yr_over_tick(yr_over *o, uint32_t kbps, uint64_t now_us) {
     o->since_us = now_us;
 }
 
+void yr_fit_anew(yr_fit *f, uint64_t now_us) {
+    memset(f, 0, sizeof *f);
+    f->from_us = now_us;
+}
+
 bool yr_fit_tick(yr_fit *f, uint32_t full, uint32_t kbps, bool limited, uint64_t now_us) {
+    if (f->from_us && now_us - f->from_us < YR_FIT_NEW_US) kbps = 0;
     if (!full || !kbps) { f->thin_us = f->room_us = 0; return false; }
     if (limited) f->limited_us = now_us;
     uint32_t cur = f->px && f->px < full ? f->px : full;

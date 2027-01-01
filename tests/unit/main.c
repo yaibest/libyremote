@@ -1,5 +1,5 @@
 /* yremote_unit [name ...]: runs every test, or the ones named; -name: all but that one (a machine without a hardware
- * encoder: -video_codec -video_rate -video_floor). Exits 1 when a check failed. */
+ * encoder: -video_codec -video_rate -video_floor -video_colour -video_crowd). Exits 1 when a check failed. */
 #include "unit.h"
 #include "yremote/base/ident.h"
 #include "yremote/service/user_host.h"
@@ -83,6 +83,7 @@ int unit_failures, unit_checks;
     X(viewer_touch_mouse) \
     X(viewer_touch_fill)  \
     X(viewer_touch_pan)   \
+    X(viewer_place)       \
     X(viewer_keypad)      \
     X(viewer_shortcuts)   \
     X(proto_keys_phone)   \
@@ -96,7 +97,7 @@ int unit_failures, unit_checks;
     VIDEO(X)
 
 #ifdef YR_HAVE_VIDEO
-#define VIDEO(X) X(video_codec) X(video_rate) X(video_floor) X(video_displays)
+#define VIDEO(X) X(video_codec) X(video_rate) X(video_floor) X(video_colour) X(video_crowd) X(video_displays)
 #else
 #define VIDEO(X)
 #endif
